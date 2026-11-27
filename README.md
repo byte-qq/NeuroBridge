@@ -2,7 +2,7 @@
 
 **Lightweight Forge 1.20.1 client automation mod & embedded MCP (JSON-RPC 2.0) server** that lets AI agents control Minecraft directly through JavaScript (`mc.*`, `br.*`), GUI interaction, and Baritone pathfinding.
 
-Created by **byte-qq & Gemini** · MIT License
+Created by **byte-qq**, **Gemini** & **OpenAI Codex** · MIT License
 
 ---
 
