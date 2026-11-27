@@ -992,7 +992,7 @@ public final class PlayerApi {
             for (Direction d : Direction.values()) {
                 BlockPos neighbor = targetPos.relative(d.getOpposite());
                 BlockState ns = MC.level.getBlockState(neighbor);
-                if (ns.isAir() || ns.liquid()) continue;
+                if (ns.isAir() || ns.liquid() || ns.canBeReplaced()) continue;
                 double fx = neighbor.getX() + 0.5 + d.getStepX() * 0.5;
                 double fy = neighbor.getY() + 0.5 + d.getStepY() * 0.5;
                 double fz = neighbor.getZ() + 0.5 + d.getStepZ() * 0.5;
@@ -1051,7 +1051,12 @@ public final class PlayerApi {
         if (placePos == null) return false;
         setPitch(cx, thisObj, new Object[]{90}, funObj);
         PlayerController.get().setJumpOnce();
-        ScriptEngine.waitTicks(3);
+        for (int t = 0; t < 7; t++) {
+            ScriptEngine.waitTicks(1);
+            boolean cleared = ScriptEngine.submitToGameThread(() ->
+                    MC.player != null && MC.player.getY() >= placePos.getY() + 1.02);
+            if (cleared) break;
+        }
         Scriptable r = placeBlockAt(cx, thisObj, new Object[]{placePos.getX(), placePos.getY(), placePos.getZ(), slot}, funObj);
         return Boolean.TRUE.equals(r.get(cx, "success", r));
     }
