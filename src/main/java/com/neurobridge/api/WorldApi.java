@@ -27,6 +27,9 @@ import net.minecraft.world.level.block.CraftingTableBlock;
 import net.minecraft.world.level.block.ShulkerBoxBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.Property;
+import net.minecraft.world.level.chunk.ChunkStatus;
+import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.EntityHitResult;
@@ -37,6 +40,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
+import java.util.PriorityQueue;
 import java.util.function.Predicate;
 
 /**
@@ -127,41 +131,85 @@ public final class WorldApi {
     }
 
     /**
-     * Expands outward in Chebyshev rings (and vertically from player Y) so frequent blocks
-     * like stone/dirt never hit the cap in a distant corner and skip blocks right under the player.
+     * Searches loaded sections within the radius cube, closest possible match first.
+     * Call on the game thread so the chunk cache and section palettes stay consistent.
      */
     public static List<BlockPos> findMatchingBlocksList(Predicate<BlockState> predicate, int radius, int maxCount) {
-        List<BlockPos> matches = new ArrayList<>();
-        if (MC.level == null || MC.player == null || maxCount <= 0) return matches;
+        if (MC.level == null || MC.player == null || maxCount <= 0) return List.of();
         int clampedR = Math.max(1, Math.min(radius, 96));
         BlockPos center = MC.player.blockPosition();
-        int yMin = Math.max(MC.level.getMinBuildHeight(), center.getY() - clampedR);
-        int yMax = Math.min(MC.level.getMaxBuildHeight() - 1, center.getY() + clampedR);
-        int collectLimit = Math.max(maxCount * 4, 512);
-        BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+        int minX = center.getX() - clampedR;
+        int maxX = center.getX() + clampedR;
+        int minY = Math.max(MC.level.getMinBuildHeight(), center.getY() - clampedR);
+        int maxY = Math.min(MC.level.getMaxBuildHeight() - 1, center.getY() + clampedR);
+        int minZ = center.getZ() - clampedR;
+        int maxZ = center.getZ() + clampedR;
+        if (minY > maxY) return List.of();
 
-        for (int r = 0; r <= clampedR && matches.size() < collectLimit; r++) {
-            for (int dy = -r; dy <= r && matches.size() < collectLimit; dy++) {
-                int wy = center.getY() + dy;
-                if (wy < yMin || wy > yMax) continue;
-                boolean yOnShell = Math.abs(dy) == r;
-                for (int dx = -r; dx <= r && matches.size() < collectLimit; dx++) {
-                    boolean xOnShell = Math.abs(dx) == r;
-                    for (int dz = -r; dz <= r && matches.size() < collectLimit; dz++) {
-                        if (r > 0 && !yOnShell && !xOnShell && Math.abs(dz) != r) continue;
-                        cursor.set(center.getX() + dx, wy, center.getZ() + dz);
-                        if (predicate.test(MC.level.getBlockState(cursor))) {
-                            matches.add(cursor.immutable());
+        List<SearchSection> sections = new ArrayList<>();
+        var chunks = MC.level.getChunkSource();
+        for (int chunkX = minX >> 4; chunkX <= maxX >> 4; chunkX++) {
+            for (int chunkZ = minZ >> 4; chunkZ <= maxZ >> 4; chunkZ++) {
+                LevelChunk chunk = chunks.getChunk(chunkX, chunkZ, ChunkStatus.FULL, false);
+                if (chunk == null) continue;
+                int x = chunkX << 4;
+                int z = chunkZ << 4;
+                for (int sectionY = minY >> 4; sectionY <= maxY >> 4; sectionY++) {
+                    int y = sectionY << 4;
+                    LevelChunkSection section = chunk.getSection(chunk.getSectionIndex(y));
+                    // LevelChunk reports regular air for an entirely empty section.
+                    boolean empty = section.hasOnlyAir();
+                    if (empty ? !predicate.test(Blocks.AIR.defaultBlockState()) : !section.maybeHas(predicate)) {
+                        continue;
+                    }
+                    sections.add(new SearchSection(section, empty,
+                            Math.max(minX, x), Math.min(maxX, x + 15),
+                            Math.max(minY, y), Math.min(maxY, y + 15),
+                            Math.max(minZ, z), Math.min(maxZ, z + 15)));
+                }
+            }
+        }
+
+        sections.sort(Comparator.comparingDouble(section -> section.distanceSquared(center.getX(), center.getY(), center.getZ())));
+        Comparator<BlockPos> nearestFirst = Comparator
+                .<BlockPos>comparingDouble(pos -> pos.distSqr(center))
+                .thenComparingInt(BlockPos::getX)
+                .thenComparingInt(BlockPos::getY)
+                .thenComparingInt(BlockPos::getZ);
+        PriorityQueue<BlockPos> matches = new PriorityQueue<>(nearestFirst.reversed());
+        BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+        for (SearchSection section : sections) {
+            if (matches.size() == maxCount
+                    && section.distanceSquared(center.getX(), center.getY(), center.getZ()) > matches.element().distSqr(center)) {
+                break;
+            }
+            for (int x = section.minX(); x <= section.maxX(); x++) {
+                for (int y = section.minY(); y <= section.maxY(); y++) {
+                    for (int z = section.minZ(); z <= section.maxZ(); z++) {
+                        cursor.set(x, y, z);
+                        if (matches.size() == maxCount && nearestFirst.compare(cursor, matches.element()) >= 0) continue;
+                        if (!section.empty() && !predicate.test(section.blocks().getBlockState(x & 15, y & 15, z & 15))) {
+                            continue;
                         }
+                        if (matches.size() == maxCount) matches.remove();
+                        matches.add(cursor.immutable());
                     }
                 }
             }
         }
-        matches.sort(Comparator.comparingDouble(p -> p.distSqr(center)));
-        if (matches.size() > maxCount) {
-            return matches.subList(0, maxCount);
+        List<BlockPos> ordered = new ArrayList<>(matches);
+        ordered.sort(nearestFirst);
+        return ordered;
+    }
+
+    private record SearchSection(LevelChunkSection blocks, boolean empty,
+                                 int minX, int maxX, int minY, int maxY, int minZ, int maxZ) {
+        double distanceSquared(int x, int y, int z) {
+            double dx = Math.max(0, Math.max(minX - x, x - maxX));
+            double dy = Math.max(0, Math.max(minY - y, y - maxY));
+            double dz = Math.max(0, Math.max(minZ - z, z - maxZ));
+            return dx * dx + dy * dy + dz * dz;
         }
-        return matches;
     }
 
     private static NativeArray toJsBlockList(Context cx, Scriptable scope, List<BlockPos> list, boolean includeId) {
@@ -181,12 +229,14 @@ public final class WorldApi {
     }
 
     public static Scriptable findBlocks(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        String filter = normalizeBlockFilter(cx.toString(args[0]));
+        ResourceLocation id = ResourceLocation.tryParse(normalizeBlockFilter(cx.toString(args[0])));
         int radius = args.length > 1 ? ((Number) args[1]).intValue() : 16;
         int maxCount = args.length > 2 ? ((Number) args[2]).intValue() : 2000;
 
         return ScriptEngine.submitToGameThread(() -> {
-            List<BlockPos> found = findMatchingBlocksList(st -> blockId(st.getBlock()).equals(filter), radius, maxCount);
+            Block block = id == null ? null : BuiltInRegistries.BLOCK.getOptional(id).orElse(null);
+            if (block == null) return (NativeArray) cx.newArray(thisObj, 0);
+            List<BlockPos> found = findMatchingBlocksList(st -> st.is(block), radius, maxCount);
             return toJsBlockList(cx, thisObj, found, false);
         });
     }
