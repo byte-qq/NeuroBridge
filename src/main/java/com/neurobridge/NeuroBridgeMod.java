@@ -47,6 +47,8 @@ public final class NeuroBridgeMod {
         if (event.phase == TickEvent.Phase.START) {
             ScriptEngine.get().onClientTick();
             PlayerController.get().onClientTick();
+        } else {
+            ScriptEngine.get().onClientTickEnd();
         }
     }
 

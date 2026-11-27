@@ -41,6 +41,7 @@ public final class McRootApi {
                 throw new RuntimeException("Script interrupted", e);
             }
         }
+        ScriptEngine.resetScriptBudget();
     }
 
     public static void log(Context cx, Scriptable thisObj, Object[] args, Function funObj) {

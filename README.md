@@ -41,7 +41,7 @@ Created by **byte-qq & Gemini** · MIT License
 | `/nb start` / `stop` / `restart` | Control the local MCP TCP server |
 | `/nb port <1024-65535>` | Change MCP port and save config |
 | `/nb eval <js>` | Run inline JS script asynchronously |
-| `/nb abort` | Abort currently running script & clear movement overrides |
+| `/nb abort` | Cancel the active script and stop navigation started through `br.*` |
 | `/nb eat` / `/nb sleep` | Trigger smart eating or walk-and-sleep in nearest bed |
 
 ---
@@ -59,7 +59,9 @@ Default endpoint: `127.0.0.1:25566` (TCP, newline-delimited JSON-RPC 2.0).
 
 ## JS Scripting API Quick Reference
 
-Scripts run on a dedicated Rhino worker thread with game-thread synchronization (`mc.waitTick`, `mc.sleep`).
+Scripts run on a dedicated Rhino worker thread. `mc.waitTick(n)` waits for completed client ticks, and `mc.sleep(ms)` waits for elapsed time. Rhino interrupts JavaScript that runs for 10 seconds without yielding.
+
+Baritone navigation can continue after a successful script. Use `/nb abort` or `script/abort` to stop navigation started through the script API.
 
 - **`mc.player`**: `forward/back/left/right/jump/sneak/sprint`, `lookAt`, `lookAtBlock`, `distanceTo`, `eyeDistanceTo`, `chat`, `command`, `attack`, `attackNearestHostile`, `interactBlock`, `useItem(slot, sneak)`, `eat`, `eatSmart`, `sleepAt`, `sleepNearestBed`, `skipNight`, `wakeUp`, `collectNearbyDrops`, `breakBlockAt(x, y, z, autoTool?)`, `placeBlockAt(x, y, z, slot?)`, `canSeeBlock`, `getHealth`, `getHunger`, `getPos`
 - **`mc.world`**: `getBlock`, `getBlockInfo`, `findBlocks`, `findBlocksByTag`, `findBlocksInBox`, `findBeds`, `findContainers`, `isSafeStand`, `rayTrace`, `getNearbyEntities`, `getHostileMobs`, `getDroppedItems`, `getDayTime`, `isDay`, `isNight`, `getBiome`, `getDimension`

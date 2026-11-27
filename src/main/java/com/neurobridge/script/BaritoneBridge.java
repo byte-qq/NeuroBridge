@@ -104,6 +104,7 @@ public final class BaritoneBridge {
             Minecraft mc = Minecraft.getInstance();
             if (mc.player == null || mc.player.connection == null) return false;
             mc.player.connection.sendChat(full);
+            trackCommand(cmd);
             return true;
         });
     }
@@ -114,7 +115,9 @@ public final class BaritoneBridge {
             return ScriptEngine.submitToGameThread(() -> {
                 try {
                     Object mgr = br.getClass().getMethod("getCommandManager").invoke(br);
-                    return (boolean) mgr.getClass().getMethod("execute", String.class).invoke(mgr, cmd);
+                    boolean executed = (boolean) mgr.getClass().getMethod("execute", String.class).invoke(mgr, cmd);
+                    if (executed) trackCommand(cmd);
+                    return executed;
                 } catch (Exception e) {
                     LOGGER.warn("Native Baritone command failed, falling back to chat: {}", e.getMessage());
                     return false;
@@ -125,6 +128,15 @@ public final class BaritoneBridge {
             return sendChatFallback(cmd);
         }
         throw new RuntimeException("Baritone is not installed.");
+    }
+
+    private static void trackCommand(String command) {
+        String verb = command.strip().replaceFirst("^#", "").split("\\s+", 2)[0];
+        switch (verb.toLowerCase(java.util.Locale.ROOT)) {
+            case "goto", "path", "mine", "follow", "farm", "explore", "build", "tunnel", "come",
+                    "axis", "thisway", "surface", "resume" -> ScriptEngine.claimNavigation();
+            case "cancel", "stop", "forcecancel" -> ScriptEngine.clearNavigationOwner();
+        }
     }
 
     // ==================== JS API ====================
@@ -170,6 +182,7 @@ public final class BaritoneBridge {
                             .newInstance(new net.minecraft.core.BlockPos(x, y, z), radius);
                     Object cgp = br.getClass().getMethod("getCustomGoalProcess").invoke(br);
                     cgp.getClass().getMethod("setGoalAndPath", goalIface).invoke(cgp, goal);
+                    ScriptEngine.claimNavigation();
                     return true;
                 } catch (Exception e) {
                     LOGGER.warn("Native GoalNear failed, falling back to #goto: {}", e.getMessage());
@@ -223,6 +236,7 @@ public final class BaritoneBridge {
                         }
                     };
                     followMethod.invoke(followProc, pred);
+                    ScriptEngine.claimNavigation();
                     return true;
                 } catch (Exception e) {
                     return execCommand("follow " + target);
@@ -284,6 +298,7 @@ public final class BaritoneBridge {
                 try {
                     Object pb = br.getClass().getMethod("getPathingBehavior").invoke(br);
                     pb.getClass().getMethod("cancelEverything").invoke(pb);
+                    ScriptEngine.clearNavigationOwner();
                     try {
                         Object ioh = br.getClass().getMethod("getInputOverrideHandler").invoke(br);
                         ioh.getClass().getMethod("clearAllKeys").invoke(ioh);

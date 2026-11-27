@@ -24,6 +24,8 @@ import java.util.function.Supplier;
 public final class ScriptEngine {
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final ScriptEngine INSTANCE = new ScriptEngine();
+    private static final long MAX_JS_SLICE_NANOS = TimeUnit.SECONDS.toNanos(10);
+    private static final long GAME_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(15);
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "NeuroBridge-Script");
@@ -31,13 +33,15 @@ public final class ScriptEngine {
         return t;
     });
     private final ConcurrentLinkedDeque<Runnable> gameQueue = new ConcurrentLinkedDeque<>();
+    private final ThreadLocal<ScriptRun> currentRun = new ThreadLocal<>();
+    private final Object tickMonitor = new Object();
+    private long clientTicks;
 
     private ScriptableObject globalScope;
     private boolean initialized;
 
-    private volatile boolean running;
-    private volatile boolean aborted;
-    private volatile Future<?> activeFuture;
+    private volatile ScriptRun activeRun;
+    private volatile ScriptRun navigationOwner;
     private volatile String lastResult = "";
     private volatile String lastError = "";
     private volatile long startedAtMs;
@@ -105,11 +109,12 @@ public final class ScriptEngine {
     }
 
     public boolean isRunning() {
-        return running;
+        return activeRun != null;
     }
 
     public boolean isAborted() {
-        return aborted || Thread.currentThread().isInterrupted();
+        ScriptRun run = currentRun.get();
+        return Thread.currentThread().isInterrupted() || (run != null && run.cancelled);
     }
 
     public String getLastResult() {
@@ -154,73 +159,154 @@ public final class ScriptEngine {
      */
     public synchronized Future<String> startScript(String code) {
         if (!initialized) initialize();
-        if (running) {
+        if (!initialized) throw new IllegalStateException("Script engine failed to initialize.");
+        if (activeRun != null) {
             throw new IllegalStateException("Another script is already running. Abort it first.");
         }
-        this.aborted = false;
-        this.running = true;
+        ScriptRun run = new ScriptRun();
+        this.activeRun = run;
         this.lastResult = "";
         this.lastError = "";
         this.startedAtMs = System.currentTimeMillis();
         this.finishedAtMs = 0L;
         this.logBuffer = new StringBuilder();
 
-        Future<String> future = executor.submit(() -> {
-            Context cx = Context.enter();
-            try {
-                Scriptable execScope = cx.newObject(globalScope);
-                execScope.setPrototype(globalScope);
-                execScope.setParentScope(null);
-
-                Object res = cx.evaluateString(execScope, code, "<mcp>", 1, null);
-                String str = (res == null || res == Undefined.instance) ? "undefined" : cx.toString(res);
-                String logs = drainLogs();
-                String out = logs.isEmpty() ? str : (logs + str);
-                this.lastResult = out;
-                return out;
-            } catch (Throwable t) {
-                Throwable root = (t instanceof WrappedException we) ? we.getWrappedException()
-                        : (t instanceof InvocationTargetException ite && ite.getCause() != null) ? ite.getCause()
-                        : t;
-                String msg = root.getClass().getSimpleName() + ": " + root.getMessage();
-                this.lastError = msg;
-                throw new RuntimeException(msg, root);
-            } finally {
-                runOnGameThread(() -> PlayerController.get().stopAll());
-                this.running = false;
-                this.finishedAtMs = System.currentTimeMillis();
-            }
-        });
-        this.activeFuture = future;
-        return future;
+        executor.execute(() -> evaluate(run, code));
+        return run.result;
     }
 
-    public synchronized boolean abort() {
-        if (!running) return false;
-        this.aborted = true;
-        Future<?> fut = this.activeFuture;
-        if (fut != null) {
-            fut.cancel(true);
+    private void evaluate(ScriptRun run, String code) {
+        synchronized (this) {
+            run.worker = Thread.currentThread();
         }
-        runOnGameThread(() -> PlayerController.get().stopAll());
+        currentRun.set(run);
+        String output = "";
+        Throwable error = null;
+        try {
+            checkCancelled(run);
+            Context cx = new InterruptibleContext(run);
+            Scriptable execScope = cx.newObject(globalScope);
+            execScope.setPrototype(globalScope);
+            execScope.setParentScope(null);
+            Object res = cx.evaluateString(execScope, code, "<mcp>", 1, null);
+            checkCancelled(run);
+            String result = (res == null || res == Undefined.instance) ? "undefined" : cx.toString(res);
+            output = drainLogs() + result;
+        } catch (Throwable t) {
+            error = (t instanceof WrappedException we) ? we.getWrappedException()
+                    : (t instanceof InvocationTargetException ite && ite.getCause() != null) ? ite.getCause()
+                    : t;
+        } finally {
+            currentRun.remove();
+            synchronized (this) {
+                run.worker = null;
+            }
+            String result = output;
+            Throwable failure = error;
+            gameQueue.add(() -> finishRun(run, result, failure));
+        }
+    }
+
+    private void finishRun(ScriptRun run, String result, Throwable failure) {
+        boolean cancelled;
+        String message;
+        synchronized (this) {
+            cancelled = run.cancelled;
+            try {
+                releaseInput(run, cancelled || failure != null);
+            } catch (Exception cleanupError) {
+                LOGGER.warn("Could not release script input", cleanupError);
+                if (failure == null) failure = cleanupError;
+            }
+            message = cancelled ? "Script aborted"
+                    : failure == null ? "" : failure.getClass().getSimpleName() + ": " + failure.getMessage();
+            this.lastResult = message.isEmpty() ? result : "";
+            this.lastError = message;
+            this.finishedAtMs = System.currentTimeMillis();
+            this.activeRun = null;
+        }
+        if (!message.isEmpty()) run.result.completeExceptionally(new RuntimeException(message, failure));
+        else run.result.complete(result);
+    }
+
+    public boolean abort() {
+        ScriptRun run;
+        ScriptRun navigator;
+        synchronized (this) {
+            run = activeRun;
+            navigator = navigationOwner;
+            if (run != null) {
+                run.cancelled = true;
+                if (run.worker != null) run.worker.interrupt();
+            }
+        }
+        if (run == null && navigator == null) return false;
+        runUnownedOnGameThread(() -> {
+            if (run != null && activeRun == run) releaseInput(run, true);
+            if (navigator != null && (run == null || navigator != run)) stopNavigation(navigator);
+        });
         return true;
     }
 
+    static void claimNavigation() {
+        INSTANCE.navigationOwner = INSTANCE.currentRun.get();
+    }
+
+    static void clearNavigationOwner() {
+        INSTANCE.navigationOwner = null;
+    }
+
+    private void stopNavigation(ScriptRun run) {
+        if (navigationOwner != run) return;
+        navigationOwner = null;
+        try {
+            BaritoneBridge.cancelInternal();
+        } catch (RuntimeException e) {
+            LOGGER.warn("Could not cancel script navigation", e);
+        }
+    }
+
+    private void releaseInput(ScriptRun run, boolean stopNavigation) {
+        try {
+            if (!run.inputReleased) {
+                run.inputReleased = true;
+                PlayerController.get().stopAll();
+            }
+        } finally {
+            if (stopNavigation) stopNavigation(run);
+        }
+    }
+
     public static void runOnGameThread(Runnable task) {
+        ScriptRun owner = INSTANCE.currentRun.get();
+        runUnownedOnGameThread(() -> {
+            if (owner == null || !owner.cancelled) withRun(owner, () -> {
+                task.run();
+                return null;
+            });
+        });
+    }
+
+    private static void runUnownedOnGameThread(Runnable task) {
         Minecraft mc = Minecraft.getInstance();
         if (mc.isSameThread()) {
-            task.run();
+            withRun(null, () -> {
+                task.run();
+                return null;
+            });
         } else {
             INSTANCE.gameQueue.add(task);
         }
     }
 
     public static <T> T submitToGameThread(Supplier<T> supplier) {
+        ScriptRun owner = INSTANCE.currentRun.get();
+        checkCancelled(owner);
         Minecraft mc = Minecraft.getInstance();
         if (mc.isSameThread()) {
             return supplier.get();
         }
-        FutureTask<T> task = new FutureTask<>(supplier::get);
+        FutureTask<T> task = new FutureTask<>(() -> withRun(owner, supplier));
         INSTANCE.gameQueue.add(task);
         try {
             return task.get(15, TimeUnit.SECONDS);
@@ -237,6 +323,20 @@ public final class ScriptEngine {
         } catch (ExecutionException e) {
             Throwable cause = e.getCause() != null ? e.getCause() : e;
             throw new RuntimeException(cause.getMessage(), cause);
+        } finally {
+            resetScriptBudget();
+        }
+    }
+
+    private static <T> T withRun(ScriptRun run, Supplier<T> action) {
+        checkCancelled(run);
+        ScriptRun previous = INSTANCE.currentRun.get();
+        INSTANCE.currentRun.set(run);
+        try {
+            return action.get();
+        } finally {
+            if (previous == null) INSTANCE.currentRun.remove();
+            else INSTANCE.currentRun.set(previous);
         }
     }
 
@@ -260,43 +360,96 @@ public final class ScriptEngine {
         }
     }
 
+    public void onClientTickEnd() {
+        synchronized (tickMonitor) {
+            clientTicks++;
+            tickMonitor.notifyAll();
+        }
+    }
+
     public static void waitTicks(int ticks) {
         if (ticks <= 0) return;
-        for (int i = 0; i < ticks; i++) {
-            if (INSTANCE.isAborted()) {
-                throw new RuntimeException("Script aborted");
+        if (Minecraft.getInstance().isSameThread()) throw new IllegalStateException("Cannot wait on the game thread");
+        ScriptEngine engine = INSTANCE;
+        ScriptRun run = engine.currentRun.get();
+        try {
+            synchronized (engine.tickMonitor) {
+                long observed = engine.clientTicks;
+                long target = observed + ticks;
+                long deadline = System.nanoTime() + GAME_TIMEOUT_NANOS;
+                while (engine.clientTicks < target) {
+                    checkCancelled(run);
+                    if (engine.clientTicks != observed) {
+                        observed = engine.clientTicks;
+                        deadline = System.nanoTime() + GAME_TIMEOUT_NANOS;
+                    }
+                    long remaining = deadline - System.nanoTime();
+                    if (remaining <= 0) throw new IllegalStateException("Timed out waiting for client ticks");
+                    TimeUnit.NANOSECONDS.timedWait(engine.tickMonitor, remaining);
+                }
+                checkCancelled(run);
             }
-            try {
-                Thread.sleep(50L);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new RuntimeException("Script interrupted", e);
-            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new RuntimeException("Script interrupted", e);
+        } finally {
+            resetScriptBudget();
         }
     }
 
     public static boolean waitForBreak(BlockPos pos) {
         Minecraft mc = Minecraft.getInstance();
-        for (int i = 0; i < 200; i++) {
-            if (INSTANCE.isAborted()) {
-                runOnGameThread(() -> PlayerController.get().stopBreaking());
-                throw new RuntimeException("Script aborted");
+        try {
+            for (int i = 0; i < 200; i++) {
+                if (submitToGameThread(() -> mc.level != null && mc.level.getBlockState(pos).isAir())) return true;
+                waitTicks(1);
             }
-            boolean done = submitToGameThread(() ->
-                    mc.level == null || mc.level.getBlockState(pos).isAir());
-            if (done) {
-                runOnGameThread(() -> PlayerController.get().stopBreaking());
-                return true;
-            }
-            try {
-                Thread.sleep(50L);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                runOnGameThread(() -> PlayerController.get().stopBreaking());
-                throw new RuntimeException("Script interrupted", e);
+            return false;
+        } finally {
+            runOnGameThread(() -> PlayerController.get().stopBreaking());
+        }
+    }
+
+    public static void resetScriptBudget() {
+        ScriptRun run = INSTANCE.currentRun.get();
+        if (run != null) run.jsDeadline = System.nanoTime() + MAX_JS_SLICE_NANOS;
+    }
+
+    private static void checkCancelled(ScriptRun run) {
+        if (Thread.currentThread().isInterrupted() || (run != null && run.cancelled)) {
+            throw new ScriptStopped("Script aborted");
+        }
+    }
+
+    private static final class ScriptRun {
+        final CompletableFuture<String> result = new CompletableFuture<>();
+        volatile boolean cancelled;
+        Thread worker;
+        long jsDeadline;
+        boolean inputReleased;
+    }
+
+    private static final class InterruptibleContext extends Context {
+        private final ScriptRun run;
+
+        InterruptibleContext(ScriptRun run) {
+            this.run = run;
+            setInstructionObserverThreshold(10_000);
+            resetScriptBudget();
+        }
+
+        @Override
+        protected void observeInstructionCount(int instructionCount) {
+            checkCancelled(run);
+            if (System.nanoTime() - run.jsDeadline >= 0) {
+                throw new ScriptStopped("JavaScript ran for 10 seconds without yielding to the game");
             }
         }
-        runOnGameThread(() -> PlayerController.get().stopBreaking());
-        return false;
+    }
+
+    private static final class ScriptStopped extends Error {
+        ScriptStopped(String message) {
+            super(message);
+        }
     }
 }

@@ -51,7 +51,9 @@ public final class NeuroCommand {
                         })))
                 .then(Commands.literal("abort").executes(ctx -> {
                     boolean ok = ScriptEngine.get().abort();
-                    ctx.getSource().sendSuccess(() -> Component.literal(ok ? "§e[NeuroBridge] Script aborted" : "§7[NeuroBridge] No script running"), false);
+                    ctx.getSource().sendSuccess(() -> Component.literal(ok
+                            ? "§e[NeuroBridge] Cancellation requested"
+                            : "§7[NeuroBridge] No script or script navigation running"), false);
                     return 1;
                 }))
                 .then(Commands.literal("eat").executes(ctx -> runQuickScript(ctx.getSource(), "eatSmart", "mc.log(JSON.stringify(mc.player.eatSmart()))")))

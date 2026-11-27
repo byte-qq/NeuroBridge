@@ -23,8 +23,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Base64;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.concurrent.*;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Clean TCP JSON-RPC 2.0 MCP server on 127.0.0.1:25566 (auto-started on client init).
@@ -34,10 +35,11 @@ public final class McpServer {
     private static final Gson GSON = new GsonBuilder().disableHtmlEscaping().create();
     private static final McpServer INSTANCE = new McpServer();
 
-    private final AtomicBoolean running = new AtomicBoolean(false);
+    private final Set<Socket> clients = new HashSet<>();
     private volatile ServerSocket serverSocket;
     private volatile int activePort;
     private ExecutorService clientPool;
+    private long lifecycleVersion;
 
     private McpServer() {}
 
@@ -46,68 +48,96 @@ public final class McpServer {
     }
 
     public boolean isRunning() {
-        return running.get();
+        return serverSocket != null;
     }
 
     public int getPort() {
         return activePort;
     }
 
-    public CompletableFuture<Boolean> start(String host, int port) {
+    public synchronized CompletableFuture<Boolean> start(String host, int port) {
+        long version = ++lifecycleVersion;
         return CompletableFuture.supplyAsync(() -> {
-            stop();
             try {
                 InetAddress addr = InetAddress.getByName(host);
-                this.serverSocket = new ServerSocket(port, 50, addr);
-                this.activePort = port;
-                this.running.set(true);
-                this.clientPool = Executors.newCachedThreadPool(r -> {
-                    Thread t = new Thread(r, "NeuroBridge-MCP-Client");
-                    t.setDaemon(true);
-                    return t;
-                });
-
-                Thread acceptThread = new Thread(() -> {
-                    while (running.get() && serverSocket != null && !serverSocket.isClosed()) {
-                        try {
-                            Socket sock = serverSocket.accept();
-                            sock.setTcpNoDelay(true);
-                            clientPool.submit(() -> handleClient(sock));
-                        } catch (IOException e) {
-                            if (running.get()) LOGGER.warn("MCP accept error: {}", e.getMessage());
-                        }
-                    }
-                }, "NeuroBridge-MCP-Accept");
-                acceptThread.setDaemon(true);
-                acceptThread.start();
-                LOGGER.info("NeuroBridge MCP server listening on {}:{}", host, port);
-                return true;
-            } catch (Exception e) {
+                return startListener(addr, port, version);
+            } catch (IOException e) {
                 LOGGER.error("Failed to start NeuroBridge MCP on {}:{}: {}", host, port, e.getMessage());
-                this.running.set(false);
                 return false;
             }
         });
     }
 
+    private synchronized boolean startListener(InetAddress addr, int port, long version) throws IOException {
+        if (version != lifecycleVersion) return false;
+        closeListener();
+        ServerSocket listener = new ServerSocket(port, 50, addr);
+        clientPool = Executors.newCachedThreadPool(r -> {
+            Thread thread = new Thread(r, "NeuroBridge-MCP-Client");
+            thread.setDaemon(true);
+            return thread;
+        });
+        activePort = listener.getLocalPort();
+        serverSocket = listener;
+        Thread acceptThread = new Thread(() -> acceptClients(listener), "NeuroBridge-MCP-Accept");
+        acceptThread.setDaemon(true);
+        acceptThread.start();
+        LOGGER.info("NeuroBridge MCP server listening on {}:{}", addr.getHostAddress(), activePort);
+        return true;
+    }
+
+    private void acceptClients(ServerSocket listener) {
+        while (!listener.isClosed()) {
+            try {
+                registerClient(listener, listener.accept());
+            } catch (IOException e) {
+                if (!listener.isClosed()) LOGGER.warn("MCP accept error: {}", e.getMessage());
+            }
+        }
+    }
+
+    private synchronized void registerClient(ServerSocket listener, Socket socket) throws IOException {
+        if (serverSocket != listener) {
+            closeQuietly(socket);
+            return;
+        }
+        try {
+            socket.setTcpNoDelay(true);
+            clients.add(socket);
+            clientPool.execute(() -> handleClient(socket));
+        } catch (IOException | RejectedExecutionException e) {
+            clients.remove(socket);
+            closeQuietly(socket);
+            throw e;
+        }
+    }
+
     public synchronized void stop() {
-        this.running.set(false);
-        ServerSocket ss = this.serverSocket;
-        this.serverSocket = null;
-        if (ss != null) {
-            try { ss.close(); } catch (IOException ignored) {}
+        lifecycleVersion++;
+        closeListener();
+    }
+
+    private void closeListener() {
+        ServerSocket listener = serverSocket;
+        serverSocket = null;
+        if (listener != null) closeQuietly(listener);
+        for (Socket socket : clients) closeQuietly(socket);
+        clients.clear();
+        if (clientPool != null) {
+            clientPool.shutdownNow();
+            clientPool = null;
         }
-        if (this.clientPool != null) {
-            this.clientPool.shutdownNow();
-            this.clientPool = null;
-        }
+    }
+
+    private static void closeQuietly(Closeable connection) {
+        try { connection.close(); } catch (IOException ignored) {}
     }
 
     private void handleClient(Socket sock) {
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(sock.getInputStream(), StandardCharsets.UTF_8));
              BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(sock.getOutputStream(), StandardCharsets.UTF_8))) {
             String line;
-            while ((line = reader.readLine()) != null) {
+            while (!sock.isClosed() && (line = reader.readLine()) != null && !sock.isClosed()) {
                 String trimmed = line.trim();
                 if (trimmed.isEmpty()) continue;
                 String reply = dispatchJsonRpc(trimmed);
@@ -119,7 +149,10 @@ public final class McpServer {
             }
         } catch (IOException ignored) {
         } finally {
-            try { sock.close(); } catch (IOException ignored) {}
+            closeQuietly(sock);
+            synchronized (this) {
+                clients.remove(sock);
+            }
         }
     }
 
