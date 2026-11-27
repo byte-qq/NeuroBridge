@@ -1,6 +1,6 @@
 # NeuroBridge
 
-Client-side Minecraft automation for Forge 1.20.1. Run JavaScript with Rhino or control the client through MCP, with optional Baritone navigation.
+Client-side Minecraft automation for Forge 1.20.1, designed for AI agents to inspect and control the game through MCP. It also supports Rhino JavaScript and optional Baritone navigation.
 
 Created by **byte-qq**, **Gemini** & **OpenAI Codex** · MIT License
 
