@@ -560,6 +560,7 @@ public final class BaritoneBridge {
             ScriptEngine.waitTicks(2);
         }
 
+        if (!ok) ScriptEngine.recordNavigationFailure(reason, detail);
         Scriptable res = cx.newObject(thisObj);
         res.put(cx, "ok", res, ok);
         res.put(cx, "reason", res, reason);

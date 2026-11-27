@@ -8,17 +8,23 @@ import dev.latvian.mods.rhino.Context;
 import dev.latvian.mods.rhino.Function;
 import dev.latvian.mods.rhino.NativeArray;
 import dev.latvian.mods.rhino.Scriptable;
+import dev.latvian.mods.rhino.Undefined;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.AbstractSelectionList;
 import net.minecraft.client.gui.components.AbstractWidget;
+import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.events.ContainerEventHandler;
 import net.minecraft.client.gui.components.events.GuiEventListener;
 import net.minecraft.client.gui.screens.ChatScreen;
-import net.minecraft.client.gui.screens.inventory.InventoryScreen;
+import net.minecraft.client.gui.screens.inventory.CreativeModeInventoryScreen;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.world.item.CreativeModeTab;
+import net.minecraft.world.item.CreativeModeTabs;
 
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.Consumer;
 
 /**
  * Full GUI screen inspection, button/widget clicking, and input simulation JS API ("mc.gui").
@@ -30,6 +36,7 @@ public final class GuiApi {
     public static final List<String> FUNCTIONS = Arrays.asList(
             "isOpen", "getTitle", "getScreenClass",
             "openInventory", "openChat", "close", "pauseGame",
+            "creativeSearch",
             "getElements", "click", "clickButton", "selectListItem",
             "pressKey", "hotkey", "typeText", "pasteText", "scroll", "mouseDrag"
     );
@@ -49,13 +56,22 @@ public final class GuiApi {
     }
 
     public static boolean openInventory(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        boolean ok = ScriptEngine.submitToGameThread(() -> {
-            if (MC.player == null) return false;
-            MC.setScreen(new InventoryScreen(MC.player));
+        return InventoryApi.open(cx, thisObj, args, funObj);
+    }
+
+    public static boolean creativeSearch(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+        if (args.length == 0 || args[0] == null || args[0] == Undefined.instance) return false;
+        String query = cx.toString(args[0]);
+        return ScriptEngine.submitToGameThread(() -> {
+            if (!(MC.screen instanceof CreativeModeInventoryScreen screen)) return false;
+            CreativeModeTab searchTab = CreativeModeTabs.searchTab();
+            if (CreativeModeInventoryScreen.selectedTab != searchTab) screen.selectTab(searchTab);
+            EditBox searchBox = screen.searchBox;
+            screen.setFocused(searchBox);
+            searchBox.setValue(query);
+            screen.refreshSearchResults();
             return true;
         });
-        if (ok) ScriptEngine.waitTicks(1);
-        return ok;
     }
 
     public static void openChat(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
@@ -80,9 +96,11 @@ public final class GuiApi {
         return ScriptEngine.submitToGameThread(() -> {
             JsonArray arr = new JsonArray();
             if (MC.screen == null) return arr;
+            CreativeModeInventoryScreen creative = MC.screen instanceof CreativeModeInventoryScreen screen ? screen : null;
             for (GuiEventListener child : MC.screen.children()) {
-                arr.add(widgetToJson(child));
+                if (creative == null || child != creative.searchBox) arr.add(widgetToJson(child));
             }
+            if (creative != null) appendCreativeElements(creative, arr::add);
             return arr;
         });
     }
@@ -114,12 +132,70 @@ public final class GuiApi {
         return ScriptEngine.submitToGameThread(() -> {
             NativeArray arr = (NativeArray) cx.newArray(thisObj, 0);
             if (MC.screen == null) return arr;
+            CreativeModeInventoryScreen creative = MC.screen instanceof CreativeModeInventoryScreen screen ? screen : null;
             int idx = 0;
             for (GuiEventListener child : MC.screen.children()) {
-                arr.put(cx, idx++, arr, widgetToJs(cx, thisObj, child));
+                if (creative == null || child != creative.searchBox) {
+                    arr.put(cx, idx++, arr, widgetToJs(cx, thisObj, child));
+                }
+            }
+            if (creative != null) {
+                JsonArray entries = new JsonArray();
+                appendCreativeElements(creative, entries::add);
+                for (var entry : entries) {
+                    Scriptable obj = cx.newObject(thisObj);
+                    entry.getAsJsonObject().entrySet().forEach(property -> {
+                        var value = property.getValue().getAsJsonPrimitive();
+                        Object jsValue;
+                        if (value.isBoolean()) jsValue = value.getAsBoolean();
+                        else if (value.isNumber()) jsValue = value.getAsInt();
+                        else jsValue = value.getAsString();
+                        obj.put(cx, property.getKey(), obj, jsValue);
+                    });
+                    arr.put(cx, idx++, arr, obj);
+                }
             }
             return arr;
         });
+    }
+
+    private static void appendCreativeElements(CreativeModeInventoryScreen screen, Consumer<JsonObject> append) {
+        for (CreativeModeTab tab : screen.getCurrentPage().getVisibleTabs()) {
+            JsonObject entry = new JsonObject();
+            entry.addProperty("type", "CreativeModeTab");
+            entry.addProperty("id", BuiltInRegistries.CREATIVE_MODE_TAB.getKey(tab).toString());
+            entry.addProperty("text", tab.getDisplayName().getString());
+            entry.addProperty("selected", tab == CreativeModeInventoryScreen.selectedTab);
+            append.accept(entry);
+        }
+
+        EditBox searchBox = screen.searchBox;
+        if (searchBox.visible) {
+            JsonObject entry = widgetToJson(searchBox);
+            entry.addProperty("id", "searchBox");
+            entry.addProperty("value", searchBox.getValue());
+            append.accept(entry);
+        }
+
+        if (screen.isInventoryOpen()) return;
+        // The first five rows of the picker menu are its item grid.
+        for (int i = 0; i < 5 * 9; i++) {
+            var slot = screen.getMenu().getSlot(i);
+            var stack = slot.getItem();
+            JsonObject entry = new JsonObject();
+            entry.addProperty("type", "CreativeSlot");
+            entry.addProperty("slot", i);
+            entry.addProperty("x", screen.getGuiLeft() + slot.x);
+            entry.addProperty("y", screen.getGuiTop() + slot.y);
+            entry.addProperty("width", 16);
+            entry.addProperty("height", 16);
+            entry.addProperty("count", stack.getCount());
+            if (!stack.isEmpty()) {
+                entry.addProperty("id", BuiltInRegistries.ITEM.getKey(stack.getItem()).toString());
+                entry.addProperty("text", stack.getHoverName().getString());
+            }
+            append.accept(entry);
+        }
     }
 
     private static Scriptable widgetToJs(Context cx, Scriptable scope, GuiEventListener w) {

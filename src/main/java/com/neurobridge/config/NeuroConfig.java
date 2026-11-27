@@ -12,7 +12,7 @@ import java.nio.file.Path;
 public final class NeuroConfig {
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
-    private static NeuroConfig instance = new NeuroConfig();
+    private static volatile NeuroConfig instance = new NeuroConfig();
 
     public boolean mcpEnabled = true;
     public String mcpHost = "127.0.0.1";
@@ -20,6 +20,14 @@ public final class NeuroConfig {
     public boolean allowBreak = true;
     public boolean allowPlace = true;
     public boolean quietChat = false;
+    public boolean aiEnabled = false;
+    public String aiEndpoint = "";
+    public String aiModel = "";
+    public String aiApiKey = "";
+    public boolean aiAllowNoApiKey = false;
+    public int aiTimeoutSec = 30;
+    public int aiMaxTokens = 1024;
+    public int aiMaxCallsPerScript = 3;
 
     public static NeuroConfig get() {
         return instance;
@@ -41,7 +49,7 @@ public final class NeuroConfig {
             }
             save();
         } catch (Exception e) {
-            LOGGER.warn("Failed to load neurobridge.json, using defaults: {}", e.getMessage());
+            LOGGER.warn("Failed to load neurobridge.json, using defaults");
         }
     }
 
@@ -51,7 +59,7 @@ public final class NeuroConfig {
             Files.createDirectories(p.getParent());
             Files.writeString(p, GSON.toJson(instance));
         } catch (Exception e) {
-            LOGGER.warn("Failed to save neurobridge.json: {}", e.getMessage());
+            LOGGER.warn("Failed to save neurobridge.json");
         }
     }
 }

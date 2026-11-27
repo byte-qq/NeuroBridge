@@ -5,9 +5,11 @@ import dev.latvian.mods.rhino.Context;
 import dev.latvian.mods.rhino.Function;
 import dev.latvian.mods.rhino.NativeArray;
 import dev.latvian.mods.rhino.Scriptable;
+import dev.latvian.mods.rhino.Undefined;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.gui.screens.inventory.InventoryScreen;
+import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
@@ -40,6 +42,7 @@ public final class InventoryApi {
     public static final List<String> FUNCTIONS = Arrays.asList(
             // Screen open/close
             "open", "close", "isOpen",
+            "creativeGive", "creativeClear",
             // Hotbar & tools
             "selectHotbar", "getSelectedSlot", "selectBestTool", "refillSlot", "equipOffhand",
             // Player inventory queries
@@ -142,6 +145,109 @@ public final class InventoryApi {
 
     public static boolean isOpen(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         return ScriptEngine.submitToGameThread(() -> MC.screen instanceof AbstractContainerScreen<?>);
+    }
+
+    // ==================== Creative Inventory ====================
+
+    private record CreativePlacement(LocalPlayer player, int slot, ItemStack stack) {}
+
+    public static boolean creativeGive(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+        if (!hasArgument(args, 0)) return false;
+        ResourceLocation id = ResourceLocation.tryParse(normalizeItemId(cx.toString(args[0]).trim()));
+        if (id == null) return false;
+        Object countArg = hasArgument(args, 1) ? args[1] : 1;
+        if (!(countArg instanceof Number count) || !Double.isFinite(count.doubleValue())) return false;
+        boolean explicitSlot = hasArgument(args, 2);
+        int requestedSlot = explicitSlot ? creativeSlotArgument(args[2]) : -1;
+        if (explicitSlot && requestedSlot < 0) return false;
+
+        CreativePlacement placement = ScriptEngine.submitToGameThread(() -> {
+            LocalPlayer player = creativePlayer();
+            if (player == null) return null;
+            var item = BuiltInRegistries.ITEM.getOptional(id);
+            if (item.isEmpty()) return null;
+            ItemStack stack = new ItemStack(item.get());
+            if (stack.isEmpty() || !stack.isItemEnabled(player.connection.enabledFeatures())) return null;
+
+            // The creative slot packet also has a server-side limit of 64.
+            stack.setCount((int) Math.max(1, Math.min(count.doubleValue(), Math.min(64, stack.getMaxStackSize()))));
+            int slot = requestedSlot;
+            if (slot == -1) {
+                slot = findCreativeSlot(player, stack);
+                if (slot == -1) return null;
+                stack.grow(player.getInventory().getItem(slot).getCount());
+            }
+            Slot target = player.inventoryMenu.getSlot(playerInvSlotToMenuSlot(slot));
+            if (!target.mayPlace(stack) || stack.getCount() > target.getMaxStackSize(stack)) return null;
+            writeCreativeSlot(target, stack);
+            return new CreativePlacement(player, slot, stack);
+        });
+        if (placement == null) return false;
+        ScriptEngine.waitTicks(2);
+        return ScriptEngine.submitToGameThread(() -> creativePlayer() == placement.player()
+                && ItemStack.matches(placement.stack(), placement.player().getInventory().getItem(placement.slot())));
+    }
+
+    public static boolean creativeClear(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+        boolean singleSlot = hasArgument(args, 0);
+        int slot = singleSlot ? creativeSlotArgument(args[0]) : 0;
+        if (slot < 0) return false;
+        int end = singleSlot ? slot + 1 : 41;
+        LocalPlayer player = ScriptEngine.submitToGameThread(() -> {
+            LocalPlayer creative = creativePlayer();
+            if (creative == null) return null;
+            for (int i = slot; i < end; i++) {
+                Slot target = creative.inventoryMenu.getSlot(playerInvSlotToMenuSlot(i));
+                writeCreativeSlot(target, ItemStack.EMPTY);
+            }
+            return creative;
+        });
+        if (player == null) return false;
+        ScriptEngine.waitTicks(2);
+        return ScriptEngine.submitToGameThread(() -> {
+            if (creativePlayer() != player) return false;
+            for (int i = slot; i < end; i++) {
+                if (!player.getInventory().getItem(i).isEmpty()) return false;
+            }
+            return true;
+        });
+    }
+
+    private static boolean hasArgument(Object[] args, int index) {
+        return index < args.length && args[index] != null && args[index] != Undefined.instance;
+    }
+
+    private static int creativeSlotArgument(Object value) {
+        if (value instanceof Number number) {
+            double slot = number.doubleValue();
+            if (slot >= 0 && slot <= 40 && slot == number.intValue()) return number.intValue();
+        }
+        return -1;
+    }
+
+    private static LocalPlayer creativePlayer() {
+        return MC.player != null && MC.player.getAbilities().instabuild
+                && MC.gameMode != null && MC.gameMode.getPlayerMode().isCreative() ? MC.player : null;
+    }
+
+    private static int findCreativeSlot(LocalPlayer player, ItemStack stack) {
+        Inventory inv = player.getInventory();
+        for (int i = 0; i < 9; i++) {
+            if (inv.getItem(i).isEmpty()) return i;
+        }
+        for (int i = 0; i < 36; i++) {
+            Slot target = player.inventoryMenu.getSlot(playerInvSlotToMenuSlot(i));
+            int packetRoom = 64 - target.getItem().getCount();
+            if (Math.min(roomFor(target, stack), packetRoom) >= stack.getCount()) return i;
+        }
+        return -1;
+    }
+
+    private static void writeCreativeSlot(Slot target, ItemStack stack) {
+        // Vanilla creative clicks update the local slot too. The picker suppresses
+        // incoming updates for main inventory slots while its item grid is visible.
+        MC.gameMode.handleCreativeModeItemAdd(stack, target.index);
+        target.setByPlayer(stack.copy());
     }
 
     // ==================== Hotbar ====================
