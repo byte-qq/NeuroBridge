@@ -127,23 +127,32 @@ public final class WorldApi {
     }
 
     /**
-     * Scans a cube around the player and returns matching BlockPos sorted nearest-first.
+     * Expands outward in Chebyshev rings (and vertically from player Y) so frequent blocks
+     * like stone/dirt never hit the cap in a distant corner and skip blocks right under the player.
      */
     public static List<BlockPos> findMatchingBlocksList(Predicate<BlockState> predicate, int radius, int maxCount) {
         List<BlockPos> matches = new ArrayList<>();
-        if (MC.level == null || MC.player == null) return matches;
+        if (MC.level == null || MC.player == null || maxCount <= 0) return matches;
         int clampedR = Math.max(1, Math.min(radius, 96));
         BlockPos center = MC.player.blockPosition();
         int yMin = Math.max(MC.level.getMinBuildHeight(), center.getY() - clampedR);
         int yMax = Math.min(MC.level.getMaxBuildHeight() - 1, center.getY() + clampedR);
-        int cap = Math.max(maxCount, 10000);
+        int collectLimit = Math.max(maxCount * 4, 512);
+        BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
 
-        for (int dx = -clampedR; dx <= clampedR && matches.size() < cap; dx++) {
-            for (int dz = -clampedR; dz <= clampedR && matches.size() < cap; dz++) {
-                for (int y = yMin; y <= yMax && matches.size() < cap; y++) {
-                    BlockPos pos = new BlockPos(center.getX() + dx, y, center.getZ() + dz);
-                    if (predicate.test(MC.level.getBlockState(pos))) {
-                        matches.add(pos);
+        for (int r = 0; r <= clampedR && matches.size() < collectLimit; r++) {
+            for (int dy = -r; dy <= r && matches.size() < collectLimit; dy++) {
+                int wy = center.getY() + dy;
+                if (wy < yMin || wy > yMax) continue;
+                boolean yOnShell = Math.abs(dy) == r;
+                for (int dx = -r; dx <= r && matches.size() < collectLimit; dx++) {
+                    boolean xOnShell = Math.abs(dx) == r;
+                    for (int dz = -r; dz <= r && matches.size() < collectLimit; dz++) {
+                        if (r > 0 && !yOnShell && !xOnShell && Math.abs(dz) != r) continue;
+                        cursor.set(center.getX() + dx, wy, center.getZ() + dz);
+                        if (predicate.test(MC.level.getBlockState(cursor))) {
+                            matches.add(cursor.immutable());
+                        }
                     }
                 }
             }
