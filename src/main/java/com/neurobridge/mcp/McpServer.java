@@ -3,13 +3,16 @@ package com.neurobridge.mcp;
 import com.google.gson.*;
 import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.logging.LogUtils;
+import com.neurobridge.NeuroBridgeMod;
 import com.neurobridge.api.GuiApi;
 import com.neurobridge.config.NeuroConfig;
 import com.neurobridge.control.InputInjector;
 import com.neurobridge.script.BaritoneBridge;
 import com.neurobridge.script.ScriptEngine;
+import com.neurobridge.script.TelemetryTracker;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.inventory.InventoryScreen;
+import net.minecraftforge.fml.ModList;
 import org.slf4j.Logger;
 
 import javax.imageio.ImageIO;
@@ -53,6 +56,12 @@ public final class McpServer {
 
     public int getPort() {
         return activePort;
+    }
+
+    private static String modVersion() {
+        return ModList.get().getModContainerById(NeuroBridgeMod.MOD_ID)
+                .map(c -> c.getModInfo().getVersion().toString())
+                .orElse("1.0.1");
     }
 
     public synchronized CompletableFuture<Boolean> start(String host, int port) {
@@ -180,7 +189,7 @@ public final class McpServer {
                     r.add("capabilities", caps);
                     JsonObject info = new JsonObject();
                     info.addProperty("name", "NeuroBridge");
-                    info.addProperty("version", "1.0.0");
+                    info.addProperty("version", modVersion());
                     r.add("serverInfo", info);
                     resp.add("result", r);
                 }
@@ -219,7 +228,12 @@ public final class McpServer {
         JsonArray t = new JsonArray();
         t.add(tool("script/eval", "Execute JS synchronously (mc.*, br.*).", schema(prop("code", "string", "JS code", true))));
         t.add(tool("script/evalAsync", "Execute JS asynchronously; poll with script/status.", schema(prop("code", "string", "JS code", true))));
-        t.add(tool("script/status", "Get current/last script execution status and result.", schema(prop("_", "string", "Unused", false))));
+        t.add(tool("script/status", "Get current/last script execution status, live logs, and telemetry.", schema(prop("_", "string", "Unused", false))));
+        t.add(tool("script/watch", "Wait reactively for async script completion; returns early on Baritone warning, movement stall, or damage without aborting.", schema(
+                prop("timeoutSeconds", "number", "Max wait seconds (default 30)", false),
+                prop("stallSeconds", "number", "Stall threshold during Baritone pathing (default 5; 0 disables)", false),
+                prop("watchWarnings", "boolean", "Return early on Baritone warnings (default true)", false),
+                prop("watchDamage", "boolean", "Return early on >=2 HP unexpected damage (default false)", false))));
         t.add(tool("script/abort", "Abort running JS script.", schema(prop("_", "string", "Unused", false))));
         t.add(tool("health", "Report game, player, screen, baritone, and screenshot status.", schema(prop("_", "string", "Unused", false))));
         t.add(tool("gui/screenshot", "Capture PNG screenshot (optional path & grid).", schema(
@@ -289,13 +303,21 @@ public final class McpServer {
                     content.add(text(GSON.toJson(o)));
                 }
                 case "script/status" -> {
-                    ScriptEngine eng = ScriptEngine.get();
-                    JsonObject o = new JsonObject();
-                    o.addProperty("running", eng.isRunning());
-                    o.addProperty("lastResult", eng.getLastResult());
-                    o.addProperty("lastError", eng.getLastError());
-                    o.addProperty("startedAtMs", eng.getStartedAtMs());
-                    o.addProperty("finishedAtMs", eng.getFinishedAtMs());
+                    content.add(text(GSON.toJson(buildStatusJson())));
+                }
+                case "script/watch" -> {
+                    double timeoutSec = args.has("timeoutSeconds") ? args.get("timeoutSeconds").getAsDouble() : 30.0;
+                    double stallSec = args.has("stallSeconds") ? args.get("stallSeconds").getAsDouble() : 5.0;
+                    boolean watchWarn = !args.has("watchWarnings") || args.get("watchWarnings").getAsBoolean();
+                    boolean watchDmg = args.has("watchDamage") && args.get("watchDamage").getAsBoolean();
+                    String ev = TelemetryTracker.get().awaitWatch(
+                            (long) (Math.max(0.2, timeoutSec) * 1000.0),
+                            (long) (Math.max(0.0, stallSec) * 1000.0),
+                            watchWarn,
+                            watchDmg
+                    );
+                    JsonObject o = buildStatusJson();
+                    o.addProperty("event", ev);
                     content.add(text(GSON.toJson(o)));
                 }
                 case "script/abort" -> {
@@ -447,12 +469,24 @@ public final class McpServer {
         return res;
     }
 
+    private JsonObject buildStatusJson() {
+        ScriptEngine eng = ScriptEngine.get();
+        JsonObject o = new JsonObject();
+        o.addProperty("running", eng.isRunning());
+        o.addProperty("lastResult", eng.getLastResult());
+        o.addProperty("lastError", eng.getLastError());
+        o.addProperty("startedAtMs", eng.getStartedAtMs());
+        o.addProperty("finishedAtMs", eng.getFinishedAtMs());
+        o.add("telemetry", TelemetryTracker.get().buildSnapshot(eng.getStartedAtMs()));
+        return o;
+    }
+
     private String buildHealthJson() {
         return ScriptEngine.submitToGameThread(() -> {
             Minecraft mc = Minecraft.getInstance();
             JsonObject h = new JsonObject();
             h.addProperty("mod", "NeuroBridge");
-            h.addProperty("version", "1.0.0");
+            h.addProperty("version", modVersion());
             h.addProperty("port", activePort);
             h.addProperty("inWorld", mc.level != null && mc.player != null);
             h.addProperty("screen", mc.screen != null ? mc.screen.getClass().getSimpleName() : "none");

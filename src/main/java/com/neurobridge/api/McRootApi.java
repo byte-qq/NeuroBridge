@@ -2,6 +2,7 @@ package com.neurobridge.api;
 
 import com.mojang.logging.LogUtils;
 import com.neurobridge.script.ScriptEngine;
+import com.neurobridge.script.TelemetryTracker;
 import dev.latvian.mods.rhino.Context;
 import dev.latvian.mods.rhino.Function;
 import dev.latvian.mods.rhino.Scriptable;
@@ -18,7 +19,7 @@ public final class McRootApi {
     private static final Logger LOGGER = LogUtils.getLogger();
 
     public static final List<String> FUNCTIONS = Arrays.asList(
-            "waitTick", "sleep", "log", "warn", "error", "time", "isAborted"
+            "waitTick", "sleep", "log", "warn", "error", "time", "isAborted", "setProgress"
     );
 
     private McRootApi() {}
@@ -67,6 +68,11 @@ public final class McRootApi {
 
     public static boolean isAborted(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         return ScriptEngine.get().isAborted();
+    }
+
+    public static void setProgress(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+        String label = args.length > 0 ? joinArgs(cx, args) : "";
+        TelemetryTracker.get().setProgress(label);
     }
 
     private static String joinArgs(Context cx, Object[] args) {

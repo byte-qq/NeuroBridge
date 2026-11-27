@@ -1,0 +1,277 @@
+package com.neurobridge.script;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import net.minecraft.client.Minecraft;
+import net.minecraft.world.phys.Vec3;
+
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * Lightweight passive telemetry observer for fast agent feedback:
+ * - Hooks Baritone logger messages without touching vanilla chat
+ * - Tracks movement stall ONLY while Baritone is actively navigating and not breaking/paused
+ * - Tracks significant incoming damage outside intentional melee attacks
+ * - Powers live script/status diagnostics and reactive script/watch wakeups
+ */
+public final class TelemetryTracker {
+    private static final TelemetryTracker INSTANCE = new TelemetryTracker();
+    private static final int MAX_MESSAGES = 30;
+
+    public record BaritoneEntry(long tsMs, String text, boolean warning) {}
+
+    private final Object signalLock = new Object();
+    private final Deque<BaritoneEntry> baritoneEntries = new ArrayDeque<>();
+
+    private volatile String progressLabel = "";
+    private volatile long progressTsMs = 0L;
+
+    private Vec3 lastMovePos = null;
+    private long lastMoveMs = 0L;
+    private volatile long currentStallMs = 0L;
+
+    private float prevHp = -1.0F;
+    private volatile long lastDamageMs = 0L;
+    private volatile float lastDamageAmount = 0.0F;
+    private volatile long lastCombatAttackMs = 0L;
+
+    private TelemetryTracker() {}
+
+    public static TelemetryTracker get() {
+        return INSTANCE;
+    }
+
+    public void setProgress(String label) {
+        this.progressLabel = label != null ? label : "";
+        this.progressTsMs = System.currentTimeMillis();
+        // Script reporting progress resets stall clock
+        this.lastMoveMs = this.progressTsMs;
+        this.currentStallMs = 0L;
+    }
+
+    public void markCombatAttack() {
+        this.lastCombatAttackMs = System.currentTimeMillis();
+    }
+
+    public void onBaritoneMessage(String raw) {
+        if (raw == null) return;
+        String clean = raw.replaceAll("\u00a7.", "").trim();
+        if (clean.isEmpty()) return;
+        String lower = clean.toLowerCase(Locale.ROOT);
+        boolean warn = lower.contains("unable to path")
+                || lower.contains("pathing failed")
+                || lower.contains("no path")
+                || lower.contains("cannot path")
+                || lower.contains("failed")
+                || lower.contains("error")
+                || lower.contains("stuck")
+                || lower.contains("not enough");
+
+        long now = System.currentTimeMillis();
+        synchronized (baritoneEntries) {
+            if (baritoneEntries.size() >= MAX_MESSAGES) {
+                baritoneEntries.pollFirst();
+            }
+            baritoneEntries.addLast(new BaritoneEntry(now, clean, warn));
+        }
+        if (warn) {
+            notifyWaiters();
+        }
+    }
+
+    public void onClientTick() {
+        Minecraft mc = Minecraft.getInstance();
+        long now = System.currentTimeMillis();
+
+        if (mc.player == null || mc.level == null || mc.isPaused()) {
+            resetTransientState(now);
+            return;
+        }
+
+        // 1. Damage tracking (ignores intentional combat hits and tiny scratches < 2 HP in watch)
+        float hp = mc.player.getHealth();
+        if (prevHp >= 0.0F && hp < prevHp - 0.1F) {
+            float delta = prevHp - hp;
+            boolean inActiveCombat = (now - lastCombatAttackMs) < 2500L;
+            if (!inActiveCombat) {
+                if (now - lastDamageMs > 1500L) {
+                    lastDamageAmount = delta;
+                } else {
+                    lastDamageAmount += delta;
+                }
+                lastDamageMs = now;
+                if (lastDamageAmount >= 2.0F) {
+                    notifyWaiters();
+                }
+            }
+        }
+        prevHp = hp;
+
+        // 2. Movement stall detection strictly while Baritone is actively trying to navigate
+        boolean breakingNow = (mc.gameMode != null && mc.gameMode.isDestroying()) || mc.player.swinging;
+        boolean navActive = mc.screen == null && !breakingNow && BaritoneBridge.isActuallyNavigatingFast();
+
+        if (navActive) {
+            Vec3 pos = mc.player.position();
+            if (lastMovePos == null || pos.distanceToSqr(lastMovePos) >= 0.09) {
+                lastMovePos = pos;
+                lastMoveMs = now;
+                currentStallMs = 0L;
+            } else {
+                long stalled = now - lastMoveMs;
+                long prevStall = currentStallMs;
+                currentStallMs = stalled;
+                if (prevStall < 3000L && stalled >= 3000L) {
+                    notifyWaiters();
+                }
+            }
+        } else {
+            lastMovePos = mc.player.position();
+            lastMoveMs = now;
+            currentStallMs = 0L;
+        }
+    }
+
+    public void onScriptFinished() {
+        notifyWaiters();
+    }
+
+    private void resetTransientState(long now) {
+        lastMovePos = null;
+        lastMoveMs = now;
+        currentStallMs = 0L;
+        prevHp = -1.0F;
+    }
+
+    private void notifyWaiters() {
+        synchronized (signalLock) {
+            signalLock.notifyAll();
+        }
+    }
+
+    public long getCurrentStallMs() {
+        return currentStallMs;
+    }
+
+    public String getLatestWarningSince(long sinceMs) {
+        synchronized (baritoneEntries) {
+            BaritoneEntry latest = null;
+            for (BaritoneEntry e : baritoneEntries) {
+                if (e.warning() && e.tsMs() >= sinceMs) {
+                    latest = e;
+                }
+            }
+            return latest != null ? latest.text() : null;
+        }
+    }
+
+    public List<BaritoneEntry> getEntriesSince(long sinceMs, boolean warningsOnly) {
+        List<BaritoneEntry> out = new ArrayList<>();
+        synchronized (baritoneEntries) {
+            for (BaritoneEntry e : baritoneEntries) {
+                if (e.tsMs() >= sinceMs && (!warningsOnly || e.warning())) {
+                    out.add(e);
+                }
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Reactive wait used by MCP script/watch: returns early on finish, Baritone warning,
+     * movement stall, or significant unexpected damage without aborting the script itself.
+     */
+    public String awaitWatch(long timeoutMs, long stallThresholdMs, boolean watchWarnings, boolean watchDamage) {
+        long startMs = System.currentTimeMillis();
+        long deadline = startMs + Math.max(200L, timeoutMs);
+        ScriptEngine eng = ScriptEngine.get();
+        long warnBaseline = Math.max(startMs, eng.getStartedAtMs());
+
+        while (true) {
+            if (!eng.isRunning()) {
+                return eng.getLastError() != null && !eng.getLastError().isEmpty()
+                        ? "script_failed" : "script_finished";
+            }
+            if (watchWarnings && getLatestWarningSince(warnBaseline) != null) {
+                return "baritone_warning";
+            }
+            if (stallThresholdMs > 0 && currentStallMs >= stallThresholdMs) {
+                return "stalled";
+            }
+            if (watchDamage && lastDamageMs >= startMs && lastDamageAmount >= 2.0F) {
+                return "damage_taken";
+            }
+            long rem = deadline - System.currentTimeMillis();
+            if (rem <= 0) {
+                return "timeout";
+            }
+            synchronized (signalLock) {
+                try {
+                    signalLock.wait(Math.min(150L, rem));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return "interrupted";
+                }
+            }
+        }
+    }
+
+    public JsonObject buildSnapshot(long sinceMs) {
+        JsonObject o = new JsonObject();
+        o.addProperty("progress", progressLabel);
+        o.addProperty("progressAgeMs", progressTsMs > 0 ? Math.max(0L, System.currentTimeMillis() - progressTsMs) : -1L);
+        o.addProperty("stallSeconds", Math.round((currentStallMs / 1000.0) * 100.0) / 100.0);
+
+        if (lastDamageMs >= sinceMs && lastDamageAmount > 0.0F) {
+            o.addProperty("recentDamage", lastDamageAmount);
+            o.addProperty("damageAgeMs", System.currentTimeMillis() - lastDamageMs);
+        }
+
+        JsonArray warns = new JsonArray();
+        JsonArray logs = new JsonArray();
+        List<BaritoneEntry> entries = getEntriesSince(sinceMs, false);
+        int startIdx = Math.max(0, entries.size() - 8);
+        for (int i = startIdx; i < entries.size(); i++) {
+            BaritoneEntry e = entries.get(i);
+            logs.add(e.text());
+            if (e.warning()) warns.add(e.text());
+        }
+        o.add("baritoneWarnings", warns);
+        o.add("baritoneRecent", logs);
+
+        String liveLogs = ScriptEngine.get().drainLogs();
+        if (liveLogs.length() > 1200) {
+            liveLogs = "...\n" + liveLogs.substring(liveLogs.length() - 1200);
+        }
+        o.addProperty("liveLogs", liveLogs);
+
+        try {
+            JsonObject clientState = ScriptEngine.submitToGameThread(() -> {
+                Minecraft mc = Minecraft.getInstance();
+                JsonObject c = new JsonObject();
+                c.addProperty("inWorld", mc.level != null && mc.player != null);
+                c.addProperty("screen", mc.screen != null ? mc.screen.getClass().getSimpleName() : "none");
+                if (mc.player != null) {
+                    JsonObject pos = new JsonObject();
+                    pos.addProperty("x", Math.round(mc.player.getX() * 100.0) / 100.0);
+                    pos.addProperty("y", Math.round(mc.player.getY() * 100.0) / 100.0);
+                    pos.addProperty("z", Math.round(mc.player.getZ() * 100.0) / 100.0);
+                    c.add("pos", pos);
+                    c.addProperty("hp", mc.player.getHealth());
+                    c.addProperty("hunger", mc.player.getFoodData().getFoodLevel());
+                }
+                return c;
+            });
+            for (String k : clientState.keySet()) {
+                o.add(k, clientState.get(k));
+            }
+        } catch (Exception ignored) {
+        }
+        o.addProperty("baritoneActive", BaritoneBridge.isActuallyNavigatingFast());
+        return o;
+    }
+}

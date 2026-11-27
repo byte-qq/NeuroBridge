@@ -829,6 +829,7 @@ public final class PlayerApi {
             MC.player.setYRot(yaw);
             MC.player.yHeadRot = yaw;
             MC.player.setXRot(Math.max(-90.0F, Math.min(90.0F, pitch)));
+            com.neurobridge.script.TelemetryTracker.get().markCombatAttack();
             MC.gameMode.attack(MC.player, target);
             MC.player.swing(InteractionHand.MAIN_HAND);
             return true;

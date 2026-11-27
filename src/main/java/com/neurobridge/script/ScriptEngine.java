@@ -170,6 +170,7 @@ public final class ScriptEngine {
         this.startedAtMs = System.currentTimeMillis();
         this.finishedAtMs = 0L;
         this.logBuffer = new StringBuilder();
+        TelemetryTracker.get().setProgress("");
 
         executor.execute(() -> evaluate(run, code));
         return run.result;
@@ -227,6 +228,7 @@ public final class ScriptEngine {
         }
         if (!message.isEmpty()) run.result.completeExceptionally(new RuntimeException(message, failure));
         else run.result.complete(result);
+        TelemetryTracker.get().onScriptFinished();
     }
 
     public boolean abort() {

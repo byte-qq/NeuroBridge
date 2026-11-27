@@ -5,7 +5,9 @@ import com.neurobridge.command.NeuroCommand;
 import com.neurobridge.config.NeuroConfig;
 import com.neurobridge.control.PlayerController;
 import com.neurobridge.mcp.McpServer;
+import com.neurobridge.script.BaritoneBridge;
 import com.neurobridge.script.ScriptEngine;
+import com.neurobridge.script.TelemetryTracker;
 import net.minecraftforge.client.event.ClientPlayerNetworkEvent;
 import net.minecraftforge.client.event.RegisterClientCommandsEvent;
 import net.minecraftforge.common.MinecraftForge;
@@ -29,6 +31,7 @@ public final class NeuroBridgeMod {
     private void onClientSetup(FMLClientSetupEvent event) {
         NeuroConfig.load();
         ScriptEngine.get().initialize();
+        BaritoneBridge.isNativeAvailable();
         NeuroConfig cfg = NeuroConfig.get();
         if (cfg.mcpEnabled) {
             McpServer.get().start(cfg.mcpHost, cfg.mcpPort);
@@ -47,6 +50,7 @@ public final class NeuroBridgeMod {
         if (event.phase == TickEvent.Phase.START) {
             ScriptEngine.get().onClientTick();
             PlayerController.get().onClientTick();
+            TelemetryTracker.get().onClientTick();
         } else {
             ScriptEngine.get().onClientTickEnd();
         }

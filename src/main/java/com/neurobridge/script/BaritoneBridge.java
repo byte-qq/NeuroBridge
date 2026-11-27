@@ -5,6 +5,9 @@ import dev.latvian.mods.rhino.Context;
 import dev.latvian.mods.rhino.Function;
 import dev.latvian.mods.rhino.Scriptable;
 import net.minecraft.client.Minecraft;
+import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.fml.ModList;
 import org.slf4j.Logger;
 
@@ -12,6 +15,8 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 
 /**
@@ -25,16 +30,47 @@ public final class BaritoneBridge {
 
     public static final List<String> FUNCTIONS = Arrays.asList(
             "isLoaded", "mode",
-            "goal", "gotoNear", "path", "mine", "follow", "farm", "explore",
+            "goal", "gotoNear", "waitUntil", "path", "mine", "follow", "farm", "explore",
             "build", "tunnel", "come", "axis", "thisWay", "surface",
             "stop", "cancel", "forceCancel", "pause", "resume",
             "isActive", "isPaused", "paused",
             "command", "setting", "eta", "version"
     );
 
+    private record KnownGoal(int x, int y, int z, double maxDistance) {}
+
     private static volatile Class<?> cachedApiClass;
+    private static volatile boolean loggerHooked;
+    private static volatile KnownGoal activeKnownGoal;
+    private static volatile long lastNavStartMs = 0L;
 
     private BaritoneBridge() {}
+
+    private static void markNavigationStarted() {
+        lastNavStartMs = System.currentTimeMillis();
+    }
+
+    private static void setKnownGoal(int x, int y, int z, double maxDistance) {
+        activeKnownGoal = new KnownGoal(x, y, z, maxDistance);
+        lastNavStartMs = System.currentTimeMillis();
+    }
+
+    private static void clearKnownGoal(boolean markStart) {
+        activeKnownGoal = null;
+        if (markStart) {
+            lastNavStartMs = System.currentTimeMillis();
+        }
+    }
+
+    private static double distanceToKnownGoal(KnownGoal goal) {
+        if (goal == null) return 0.0;
+        return ScriptEngine.submitToGameThread(() -> {
+            Minecraft mc = Minecraft.getInstance();
+            if (mc.player == null || mc.level == null) return -1.0;
+            Vec3 pos = mc.player.position();
+            return pos.distanceTo(new Vec3(goal.x() + 0.5, goal.y() + 0.5, goal.z() + 0.5));
+        });
+    }
 
     private static Class<?> resolveBaritoneApiClass() {
         if (cachedApiClass != null) return cachedApiClass;
@@ -50,11 +86,37 @@ public final class BaritoneBridge {
                 Class<?> cls = Class.forName("baritone.api.BaritoneAPI", true, cl);
                 cachedApiClass = cls;
                 LOGGER.info("Baritone native API detected via {}", cl.getClass().getName());
+                hookLoggerOnce(cls);
                 return cls;
             } catch (ClassNotFoundException ignored) {
             }
         }
         return null;
+    }
+
+    private static synchronized void hookLoggerOnce(Class<?> api) {
+        if (loggerHooked || api == null) return;
+        loggerHooked = true;
+        try {
+            Object settings = api.getMethod("getSettings").invoke(null);
+            Field loggerField = settings.getClass().getField("logger");
+            Object settingObj = loggerField.get(settings);
+            Field valField = settingObj.getClass().getField("value");
+            @SuppressWarnings("unchecked")
+            Consumer<Component> prev = (Consumer<Component>) valField.get(settingObj);
+            Consumer<Component> wrapped = comp -> {
+                if (comp != null) {
+                    TelemetryTracker.get().onBaritoneMessage(comp.getString());
+                }
+                if (prev != null) {
+                    prev.accept(comp);
+                }
+            };
+            valField.set(settingObj, wrapped);
+            LOGGER.info("Hooked Baritone logger into NeuroBridge telemetry.");
+        } catch (Exception e) {
+            LOGGER.warn("Could not hook Baritone logger: {}", e.getMessage());
+        }
     }
 
     private static boolean hasStandaloneOrMod() {
@@ -156,7 +218,10 @@ public final class BaritoneBridge {
         int x = ((Number) args[0]).intValue();
         int y = ((Number) args[1]).intValue();
         int z = ((Number) args[2]).intValue();
-        return execCommand("goto " + x + " " + y + " " + z);
+        setKnownGoal(x, y, z, 2.5);
+        boolean ok = execCommand("goto " + x + " " + y + " " + z);
+        if (!ok) clearKnownGoal(false);
+        return ok;
     }
 
     public static boolean gotoNear(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
@@ -169,17 +234,18 @@ public final class BaritoneBridge {
     }
 
     public static boolean gotoNearInternal(int x, int y, int z, int radius) {
+        setKnownGoal(x, y, z, Math.max(2.0, radius + 1.5));
         Object br = getPrimaryBaritone();
         Class<?> api = resolveBaritoneApiClass();
         if (br != null && api != null) {
-            return ScriptEngine.submitToGameThread(() -> {
+            boolean ok = ScriptEngine.submitToGameThread(() -> {
                 try {
                     ClassLoader cl = api.getClassLoader();
                     Class<?> goalNearCls = Class.forName("baritone.api.pathing.goals.GoalNear", true, cl);
                     Class<?> goalIface = Class.forName("baritone.api.pathing.goals.Goal", true, cl);
                     Object goal = goalNearCls
-                            .getConstructor(net.minecraft.core.BlockPos.class, int.class)
-                            .newInstance(new net.minecraft.core.BlockPos(x, y, z), radius);
+                            .getConstructor(BlockPos.class, int.class)
+                            .newInstance(new BlockPos(x, y, z), radius);
                     Object cgp = br.getClass().getMethod("getCustomGoalProcess").invoke(br);
                     cgp.getClass().getMethod("setGoalAndPath", goalIface).invoke(cgp, goal);
                     ScriptEngine.claimNavigation();
@@ -189,26 +255,39 @@ public final class BaritoneBridge {
                     return execCommand("goto " + x + " " + y + " " + z);
                 }
             });
+            if (!ok) clearKnownGoal(false);
+            return ok;
         }
-        return execCommand("goto " + x + " " + y + " " + z);
+        boolean ok = execCommand("goto " + x + " " + y + " " + z);
+        if (!ok) clearKnownGoal(false);
+        return ok;
     }
 
     public static boolean goal(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        if (args.length == 0) return execCommand("goal clear");
+        if (args.length == 0) {
+            clearKnownGoal(false);
+            return execCommand("goal clear");
+        }
         if (args.length >= 3) {
             int x = ((Number) args[0]).intValue();
             int y = ((Number) args[1]).intValue();
             int z = ((Number) args[2]).intValue();
-            return execCommand("goal " + x + " " + y + " " + z);
+            setKnownGoal(x, y, z, 2.5);
+            boolean ok = execCommand("goal " + x + " " + y + " " + z);
+            if (!ok) clearKnownGoal(false);
+            return ok;
         }
+        clearKnownGoal(false);
         return execCommand("goal " + cx.toString(args[0]));
     }
 
     public static boolean path(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+        markNavigationStarted();
         return execCommand("path");
     }
 
     public static boolean mine(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+        clearKnownGoal(true);
         String blockId = cx.toString(args[0]);
         if (args.length > 1) {
             int count = ((Number) args[1]).intValue();
@@ -218,6 +297,7 @@ public final class BaritoneBridge {
     }
 
     public static boolean follow(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+        clearKnownGoal(true);
         if (args.length == 0) return execCommand("follow entities");
         String target = cx.toString(args[0]);
         Object br = getPrimaryBaritone();
@@ -247,10 +327,12 @@ public final class BaritoneBridge {
     }
 
     public static boolean farm(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+        clearKnownGoal(true);
         return execCommand(args.length > 0 ? "farm " + ((Number) args[0]).intValue() : "farm");
     }
 
     public static boolean explore(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+        clearKnownGoal(true);
         if (args.length >= 2) {
             return execCommand("explore " + ((Number) args[0]).intValue() + " " + ((Number) args[1]).intValue());
         }
@@ -258,6 +340,7 @@ public final class BaritoneBridge {
     }
 
     public static boolean build(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+        clearKnownGoal(true);
         String file = cx.toString(args[0]);
         if (args.length >= 4) {
             return execCommand("build " + file + " " + ((Number) args[1]).intValue() + " "
@@ -267,23 +350,28 @@ public final class BaritoneBridge {
     }
 
     public static boolean tunnel(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+        clearKnownGoal(true);
         return execCommand("tunnel");
     }
 
     public static boolean come(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+        clearKnownGoal(true);
         return execCommand("come");
     }
 
     public static boolean axis(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+        clearKnownGoal(true);
         return execCommand("axis");
     }
 
     public static boolean thisWay(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+        clearKnownGoal(true);
         int dist = args.length > 0 ? ((Number) args[0]).intValue() : 10;
         return execCommand("thisway " + dist);
     }
 
     public static boolean surface(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+        clearKnownGoal(true);
         return execCommand("surface");
     }
 
@@ -292,6 +380,7 @@ public final class BaritoneBridge {
     }
 
     public static boolean cancelInternal() {
+        clearKnownGoal(false);
         Object br = getPrimaryBaritone();
         if (br != null) {
             return ScriptEngine.submitToGameThread(() -> {
@@ -318,6 +407,7 @@ public final class BaritoneBridge {
     }
 
     public static boolean forceCancel(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+        clearKnownGoal(false);
         boolean ok = execCommand("forcecancel");
         cancelInternal();
         return ok;
@@ -357,6 +447,127 @@ public final class BaritoneBridge {
         return isActiveInternal();
     }
 
+    /**
+     * Fast check safe for ClientTickEvent: returns true only when Baritone is actively pathing and NOT paused.
+     */
+    public static boolean isActuallyNavigatingFast() {
+        Class<?> api = cachedApiClass;
+        if (api == null) return false;
+        if (!Minecraft.getInstance().isSameThread()) {
+            return isActiveInternal();
+        }
+        try {
+            Object provider = api.getMethod("getProvider").invoke(null);
+            Object br = provider.getClass().getMethod("getPrimaryBaritone").invoke(provider);
+            if (br == null) return false;
+            Object pb = br.getClass().getMethod("getPathingBehavior").invoke(br);
+            boolean pathing = (boolean) pb.getClass().getMethod("isPathing").invoke(pb);
+            if (!pathing) return false;
+            Object pcm = br.getClass().getMethod("getPathingControlManager").invoke(br);
+            Object ctrl = pcm.getClass().getMethod("mostRecentInControl").invoke(pcm);
+            if (ctrl instanceof java.util.Optional<?> opt && opt.isPresent()) {
+                if (opt.get().getClass().getSimpleName().toLowerCase().contains("pause")) {
+                    return false;
+                }
+            }
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /**
+     * waitUntil(timeoutSec?, stallSec?, failOnWarning?)
+     * Smart Baritone waiter that checks warnings before completion, verifies known coordinate goals,
+     * and detects movement stalls without false-positive "completed" results.
+     */
+    public static Scriptable waitUntil(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+        double timeoutSec = args.length > 0 && args[0] instanceof Number n ? n.doubleValue() : 15.0;
+        double stallSec = args.length > 1 && args[1] instanceof Number n2 ? n2.doubleValue() : 4.0;
+        boolean failOnWarning = args.length <= 2 || cx.toBoolean(args[2]);
+
+        long startMs = System.currentTimeMillis();
+        long warnSinceMs = (lastNavStartMs > 0L && startMs - lastNavStartMs <= 10_000L) ? lastNavStartMs : startMs;
+        KnownGoal expectedGoal = activeKnownGoal;
+        long deadline = startMs + (long) (Math.max(0.5, timeoutSec) * 1000.0);
+        long stallMs = (long) (Math.max(0.0, stallSec) * 1000.0);
+
+        ScriptEngine.waitTicks(3);
+        String reason = "completed";
+        boolean ok = true;
+        String detail = "";
+
+        while (true) {
+            if (ScriptEngine.get().isAborted()) {
+                cancelInternal();
+                ok = false;
+                reason = "aborted";
+                detail = "Script aborted";
+                break;
+            }
+            // Check warnings BEFORE !isActiveInternal(): if Baritone logged "Unable to path" and already stopped,
+            // it must fail fast as baritone_warning rather than returning a false "completed".
+            if (failOnWarning) {
+                String warn = TelemetryTracker.get().getLatestWarningSince(warnSinceMs);
+                if (warn != null) {
+                    cancelInternal();
+                    ok = false;
+                    reason = "baritone_warning";
+                    detail = warn;
+                    break;
+                }
+            }
+            if (!isActiveInternal()) {
+                if (expectedGoal != null) {
+                    double dist = distanceToKnownGoal(expectedGoal);
+                    if (dist < 0) {
+                        ok = false;
+                        reason = "goal_not_reached";
+                        detail = "Player/world not ready while verifying target ("
+                                + expectedGoal.x() + ", " + expectedGoal.y() + ", " + expectedGoal.z() + ")";
+                        activeKnownGoal = null;
+                        break;
+                    }
+                    if (dist > expectedGoal.maxDistance()) {
+                        ok = false;
+                        reason = "goal_not_reached";
+                        detail = String.format(Locale.ROOT,
+                                "Baritone stopped %.1f blocks from target (%d, %d, %d) [max=%.1f]",
+                                dist, expectedGoal.x(), expectedGoal.y(), expectedGoal.z(), expectedGoal.maxDistance());
+                        activeKnownGoal = null;
+                        break;
+                    }
+                }
+                activeKnownGoal = null;
+                ok = true;
+                reason = "completed";
+                break;
+            }
+            if (stallMs > 0 && TelemetryTracker.get().getCurrentStallMs() >= stallMs) {
+                cancelInternal();
+                ok = false;
+                reason = "stalled";
+                detail = "No movement for " + String.format(Locale.ROOT, "%.1fs", TelemetryTracker.get().getCurrentStallMs() / 1000.0);
+                break;
+            }
+            if (System.currentTimeMillis() >= deadline) {
+                cancelInternal();
+                ok = false;
+                reason = "timeout";
+                detail = "Exceeded " + timeoutSec + "s";
+                break;
+            }
+            ScriptEngine.waitTicks(2);
+        }
+
+        Scriptable res = cx.newObject(thisObj);
+        res.put(cx, "ok", res, ok);
+        res.put(cx, "reason", res, reason);
+        res.put(cx, "detail", res, detail);
+        res.put(cx, "elapsedMs", res, System.currentTimeMillis() - startMs);
+        return res;
+    }
+
     public static boolean isPaused(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         return paused(cx, thisObj, args, funObj);
     }
@@ -379,7 +590,25 @@ public final class BaritoneBridge {
     }
 
     public static boolean command(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        return execCommand(cx.toString(args[0]));
+        String raw = cx.toString(args[0]).trim();
+        String normalized = raw.startsWith("#") ? raw.substring(1).trim() : raw;
+        String[] parts = normalized.split("\\s+");
+        String verb = parts.length > 0 ? parts[0].toLowerCase(Locale.ROOT) : "";
+        if (("goto".equals(verb) || "goal".equals(verb)) && parts.length >= 4) {
+            try {
+                int x = Integer.parseInt(parts[1]);
+                int y = Integer.parseInt(parts[2]);
+                int z = Integer.parseInt(parts[3]);
+                setKnownGoal(x, y, z, 2.5);
+            } catch (NumberFormatException e) {
+                clearKnownGoal(true);
+            }
+        } else if ("path".equals(verb) || "resume".equals(verb) || "pause".equals(verb)) {
+            markNavigationStarted();
+        } else {
+            clearKnownGoal(!"set".equals(verb));
+        }
+        return execCommand(raw);
     }
 
     public static Object setting(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
