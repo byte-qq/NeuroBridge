@@ -1,0 +1,58 @@
+package com.neurobridge;
+
+import com.mojang.logging.LogUtils;
+import com.neurobridge.command.NeuroCommand;
+import com.neurobridge.config.NeuroConfig;
+import com.neurobridge.control.PlayerController;
+import com.neurobridge.mcp.McpServer;
+import com.neurobridge.script.ScriptEngine;
+import net.minecraftforge.client.event.ClientPlayerNetworkEvent;
+import net.minecraftforge.client.event.RegisterClientCommandsEvent;
+import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.event.TickEvent;
+import net.minecraftforge.eventbus.api.SubscribeEvent;
+import net.minecraftforge.fml.common.Mod;
+import net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent;
+import net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext;
+import org.slf4j.Logger;
+
+@Mod(NeuroBridgeMod.MOD_ID)
+public final class NeuroBridgeMod {
+    public static final String MOD_ID = "neurobridge";
+    public static final Logger LOGGER = LogUtils.getLogger();
+
+    public NeuroBridgeMod() {
+        FMLJavaModLoadingContext.get().getModEventBus().addListener(this::onClientSetup);
+        MinecraftForge.EVENT_BUS.register(this);
+    }
+
+    private void onClientSetup(FMLClientSetupEvent event) {
+        NeuroConfig.load();
+        ScriptEngine.get().initialize();
+        NeuroConfig cfg = NeuroConfig.get();
+        if (cfg.mcpEnabled) {
+            McpServer.get().start(cfg.mcpHost, cfg.mcpPort);
+        }
+        LOGGER.info("NeuroBridge initialized.");
+    }
+
+    @SubscribeEvent
+    public void onRegisterCommands(RegisterClientCommandsEvent event) {
+        event.getDispatcher().register(NeuroCommand.create("nb"));
+        event.getDispatcher().register(NeuroCommand.create("mcp"));
+    }
+
+    @SubscribeEvent
+    public void onClientTick(TickEvent.ClientTickEvent event) {
+        if (event.phase == TickEvent.Phase.START) {
+            ScriptEngine.get().onClientTick();
+            PlayerController.get().onClientTick();
+        }
+    }
+
+    @SubscribeEvent
+    public void onPlayerLogout(ClientPlayerNetworkEvent.LoggingOut event) {
+        ScriptEngine.get().abort();
+        PlayerController.get().stopAll();
+    }
+}

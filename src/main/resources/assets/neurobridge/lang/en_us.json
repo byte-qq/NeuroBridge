@@ -1,0 +1,5 @@
+{
+  "commands.neurobridge.status": "NeuroBridge MCP: %s (127.0.0.1:%s) | Baritone: %s | Script: %s",
+  "commands.neurobridge.started": "NeuroBridge MCP started on 127.0.0.1:%s",
+  "commands.neurobridge.stopped": "NeuroBridge MCP stopped"
+}
