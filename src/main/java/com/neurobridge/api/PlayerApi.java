@@ -10,6 +10,8 @@ import dev.latvian.mods.rhino.NativeArray;
 import dev.latvian.mods.rhino.Scriptable;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.InBedChatScreen;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -19,9 +21,11 @@ import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.block.BedBlock;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
@@ -960,17 +964,25 @@ public final class PlayerApi {
         int slot = args.length > 3 ? ((Number) args[3]).intValue() : -1;
         final BlockPos targetPos = new BlockPos(x, y, z);
 
-        String err = ScriptEngine.submitToGameThread(() -> {
-            if (MC.player == null || MC.level == null || MC.gameMode == null) return "Player/world not ready";
+        PlacementAttempt attempt = ScriptEngine.submitToGameThread(() -> {
+            if (MC.player == null || MC.level == null || MC.gameMode == null) {
+                return PlacementAttempt.rejected("Player/world not ready");
+            }
             BlockState existing = MC.level.getBlockState(targetPos);
-            if (!existing.isAir() && !existing.canBeReplaced()) return "Target block is occupied";
-            if (new AABB(targetPos).intersects(MC.player.getBoundingBox())) return "Player hitbox blocks placement";
+            if (!existing.isAir() && !existing.canBeReplaced()) return PlacementAttempt.rejected("Target block is occupied");
+            if (new AABB(targetPos).intersects(MC.player.getBoundingBox())) {
+                return PlacementAttempt.rejected("Player hitbox blocks placement");
+            }
             double reach = MC.gameMode.getPickRange() + 1.0;
             if (MC.player.getEyePosition().distanceTo(new Vec3(x + 0.5, y + 0.5, z + 0.5)) > reach) {
-                return "Out of reach";
+                return PlacementAttempt.rejected("Out of reach");
             }
-            if (slot >= 0 && slot < 9) MC.player.getInventory().selected = slot;
-            if (MC.player.getMainHandItem().isEmpty()) return "Selected slot is empty";
+            ItemStack selected = slot >= 0 && slot < 9
+                    ? MC.player.getInventory().getItem(slot) : MC.player.getMainHandItem();
+            if (selected.isEmpty()) return PlacementAttempt.rejected("Selected slot is empty");
+            if (!(selected.getItem() instanceof BlockItem item)) {
+                return PlacementAttempt.rejected("Selected item is not a block item");
+            }
 
             Vec3 eye = MC.player.getEyePosition();
             Direction bestFace = null;
@@ -990,29 +1002,41 @@ public final class PlayerApi {
                     bestNeighbor = neighbor;
                 }
             }
-            if (bestFace == null) return "No solid neighbor face";
+            if (bestFace == null) return PlacementAttempt.rejected("No solid neighbor face");
             Vec3 hitVec = new Vec3(
                     bestNeighbor.getX() + 0.5 + bestFace.getStepX() * 0.5,
                     bestNeighbor.getY() + 0.5 + bestFace.getStepY() * 0.5,
                     bestNeighbor.getZ() + 0.5 + bestFace.getStepZ() * 0.5
             );
             BlockHitResult bhr = new BlockHitResult(hitVec, bestFace, bestNeighbor, false);
-            MC.gameMode.useItemOn(MC.player, InteractionHand.MAIN_HAND, bhr);
+            if (slot >= 0 && slot < 9) MC.player.getInventory().selected = slot;
+            var interaction = MC.gameMode.useItemOn(MC.player, InteractionHand.MAIN_HAND, bhr);
+            if (!interaction.consumesAction()) return PlacementAttempt.rejected("Block interaction did not place an item");
             MC.player.swing(InteractionHand.MAIN_HAND);
-            return null;
+            return new PlacementAttempt(MC.level, MC.player, existing, item.getBlock(), null);
         });
 
-        if (err != null) {
+        if (attempt.error() != null) {
             res.put(cx, "success", res, false);
-            res.put(cx, "reason", res, err);
+            res.put(cx, "reason", res, attempt.error());
             return res;
         }
         ScriptEngine.waitTicks(2);
-        boolean placed = ScriptEngine.submitToGameThread(() ->
-                MC.level != null && !MC.level.getBlockState(targetPos).isAir());
+        boolean placed = ScriptEngine.submitToGameThread(() -> {
+            if (MC.level != attempt.level() || MC.player != attempt.player()) return false;
+            BlockState actual = MC.level.getBlockState(targetPos);
+            return actual.is(attempt.expected()) && !actual.equals(attempt.previous());
+        });
         res.put(cx, "success", res, placed);
-        if (!placed) res.put(cx, "reason", res, "Server rejected placement");
+        if (!placed) res.put(cx, "reason", res, "Expected block was not observed at the target");
         return res;
+    }
+
+    private record PlacementAttempt(ClientLevel level, LocalPlayer player, BlockState previous,
+                                    Block expected, String error) {
+        static PlacementAttempt rejected(String reason) {
+            return new PlacementAttempt(null, null, null, null, reason);
+        }
     }
 
     public static boolean jumpAndPlaceBelow(Context cx, Scriptable thisObj, Object[] args, Function funObj) {

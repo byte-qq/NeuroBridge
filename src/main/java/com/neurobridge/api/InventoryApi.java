@@ -15,6 +15,9 @@ import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.food.FoodProperties;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.ClickType;
+import net.minecraft.world.inventory.CraftingMenu;
+import net.minecraft.world.inventory.InventoryMenu;
+import net.minecraft.world.inventory.ResultSlot;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.state.BlockState;
@@ -24,6 +27,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * Unified 0-based inventory, container, slot clicking, transfer, and crafting JS API ("mc.inv").
@@ -516,49 +520,123 @@ public final class InventoryApi {
     public static int depositItem(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         String query = cx.toString(args[0]);
         int limit = args.length > 1 ? ((Number) args[1]).intValue() : Integer.MAX_VALUE;
-        int moved = 0;
-        while (moved < limit) {
-            int slot = ScriptEngine.submitToGameThread(() -> {
-                AbstractContainerMenu m = activeMenu();
-                if (m == null || m == MC.player.inventoryMenu) return -1;
-                for (int i = 0; i < m.slots.size(); i++) {
-                    Slot s = m.slots.get(i);
-                    if (s.container instanceof Inventory && matchesItem(s.getItem(), query)) {
-                        return i;
-                    }
-                }
-                return -1;
-            });
-            if (slot < 0) break;
-            int cnt = ScriptEngine.submitToGameThread(() -> activeMenu().getSlot(slot).getItem().getCount());
-            if (!quickMove(cx, thisObj, new Object[]{slot}, funObj)) break;
-            moved += cnt;
-        }
-        return moved;
+        return transferItems(stack -> matchesItem(stack, query), true, false, limit);
     }
 
     public static int withdrawItem(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         String query = cx.toString(args[0]);
         int limit = args.length > 1 ? ((Number) args[1]).intValue() : Integer.MAX_VALUE;
+        return transferItems(stack -> matchesItem(stack, query), false, false, limit);
+    }
+
+    private static int transferItems(Predicate<ItemStack> matches, boolean deposit,
+                                     boolean skipHotbar, int limit) {
+        if (limit <= 0) return 0;
+        AbstractContainerMenu menu = ScriptEngine.submitToGameThread(InventoryApi::activeMenu);
+        if (menu == null) return 0;
         int moved = 0;
         while (moved < limit) {
-            int slot = ScriptEngine.submitToGameThread(() -> {
-                AbstractContainerMenu m = activeMenu();
-                if (m == null || m == MC.player.inventoryMenu) return -1;
-                for (int i = 0; i < m.slots.size(); i++) {
-                    Slot s = m.slots.get(i);
-                    if (!(s.container instanceof Inventory) && matchesItem(s.getItem(), query)) {
-                        return i;
+            int remaining = limit - moved;
+            int batch = ScriptEngine.submitToGameThread(() -> {
+                if (activeMenu() != menu || menu == MC.player.inventoryMenu || MC.gameMode == null
+                        || !menu.getCarried().isEmpty()) return 0;
+                for (int i = 0; i < menu.slots.size(); i++) {
+                    Slot source = menu.getSlot(i);
+                    ItemStack stack = source.getItem().copy();
+                    if ((source.container instanceof Inventory) != deposit || stack.isEmpty()
+                            || !source.isActive() || !source.mayPickup(MC.player) || !matches.test(stack)
+                            || (skipHotbar && source.getSlotIndex() < 9)) continue;
+                    int before = countPlayerItems(stack);
+                    if (source instanceof ResultSlot) {
+                        if (stack.getCount() <= remaining && playerRoomFor(menu, stack) >= stack.getCount()) {
+                            takeOneResult(menu, i);
+                        }
+                    } else if (stack.getCount() <= remaining) {
+                        clickMenu(menu, i, 0, ClickType.QUICK_MOVE);
+                    } else {
+                        transferPartial(menu, i, stack, deposit, remaining);
                     }
+                    int change = countPlayerItems(stack) - before;
+                    int transferred = deposit ? -change : change;
+                    if (transferred > 0) return transferred;
+                    if (!menu.getCarried().isEmpty()) return 0;
                 }
-                return -1;
+                return 0;
             });
-            if (slot < 0) break;
-            int cnt = ScriptEngine.submitToGameThread(() -> activeMenu().getSlot(slot).getItem().getCount());
-            if (!quickMove(cx, thisObj, new Object[]{slot}, funObj)) break;
-            moved += cnt;
+            if (batch <= 0) break;
+            moved += batch;
+            if (moved < limit) ScriptEngine.waitTicks(1);
         }
         return moved;
+    }
+
+    private static void transferPartial(AbstractContainerMenu menu, int sourceIndex, ItemStack stack,
+                                        boolean deposit, int remaining) {
+        // The unused part of the stack must be returnable to the original slot.
+        if (!menu.getSlot(sourceIndex).mayPlace(stack)) return;
+        boolean pickedUp = false;
+        for (int i = 0; i < menu.slots.size() && remaining > 0; i++) {
+            Slot destination = menu.getSlot(i);
+            if ((destination.container instanceof Inventory) == deposit) continue;
+            int amount = Math.min(remaining, roomFor(destination, stack));
+            if (amount <= 0) continue;
+            if (!pickedUp) {
+                clickMenu(menu, sourceIndex, 0, ClickType.PICKUP);
+                pickedUp = !menu.getCarried().isEmpty();
+                if (!pickedUp) return;
+            }
+            for (int n = 0; n < amount && !menu.getCarried().isEmpty(); n++) {
+                int carried = menu.getCarried().getCount();
+                clickMenu(menu, i, 1, ClickType.PICKUP);
+                int placed = carried - menu.getCarried().getCount();
+                if (placed <= 0) break;
+                remaining -= placed;
+            }
+        }
+        if (pickedUp && !menu.getCarried().isEmpty()) clickMenu(menu, sourceIndex, 0, ClickType.PICKUP);
+    }
+
+    private static int roomFor(Slot slot, ItemStack stack) {
+        if (!slot.isActive() || !slot.mayPlace(stack)) return 0;
+        ItemStack existing = slot.getItem();
+        if (!existing.isEmpty() && !ItemStack.isSameItemSameTags(existing, stack)) return 0;
+        return Math.max(0, Math.min(stack.getMaxStackSize(), slot.getMaxStackSize(stack)) - existing.getCount());
+    }
+
+    private static int countPlayerItems(ItemStack stack) {
+        Inventory inventory = MC.player.getInventory();
+        int count = 0;
+        for (int i = 0; i < inventory.getContainerSize(); i++) {
+            ItemStack existing = inventory.getItem(i);
+            if (ItemStack.isSameItemSameTags(existing, stack)) count += existing.getCount();
+        }
+        return count;
+    }
+
+    private static int playerRoomFor(AbstractContainerMenu menu, ItemStack stack) {
+        int capacity = 0;
+        for (Slot slot : menu.slots) {
+            if (isPlayerStorage(slot)) capacity += roomFor(slot, stack);
+        }
+        return capacity;
+    }
+
+    private static boolean isPlayerStorage(Slot slot) {
+        return slot.container instanceof Inventory && slot.getSlotIndex() < 36;
+    }
+
+    private static void takeOneResult(AbstractContainerMenu menu, int resultSlot) {
+        clickMenu(menu, resultSlot, 0, ClickType.PICKUP);
+        for (int i = 0; i < menu.slots.size() && !menu.getCarried().isEmpty(); i++) {
+            Slot slot = menu.getSlot(i);
+            if (isPlayerStorage(slot) && roomFor(slot, menu.getCarried()) > 0) {
+                clickMenu(menu, i, 0, ClickType.PICKUP);
+            }
+        }
+    }
+
+    private static void clickMenu(AbstractContainerMenu menu, int slot, int button, ClickType type) {
+        MC.gameMode.handleInventoryMouseClick(menu.containerId, slot, button, type, MC.player);
     }
 
     /**
@@ -574,33 +652,8 @@ public final class InventoryApi {
                 }
             }
         }
-        int moved = 0;
-        for (int guard = 0; guard < 54; guard++) {
-            int slot = ScriptEngine.submitToGameThread(() -> {
-                AbstractContainerMenu m = activeMenu();
-                if (m == null || m == MC.player.inventoryMenu) return -1;
-                for (int i = 0; i < m.slots.size(); i++) {
-                    Slot s = m.slots.get(i);
-                    if (!(s.container instanceof Inventory) || s.getItem().isEmpty()) continue;
-                    // Skip hotbar slots (Inventory 0..8) by default
-                    if (s.getSlotIndex() < 9) continue;
-                    boolean keep = false;
-                    for (String q : keeps) {
-                        if (matchesItem(s.getItem(), q)) {
-                            keep = true;
-                            break;
-                        }
-                    }
-                    if (!keep) return i;
-                }
-                return -1;
-            });
-            if (slot < 0) break;
-            int cnt = ScriptEngine.submitToGameThread(() -> activeMenu().getSlot(slot).getItem().getCount());
-            if (!quickMove(cx, thisObj, new Object[]{slot}, funObj)) break;
-            moved += cnt;
-        }
-        return moved;
+        return transferItems(stack -> keeps.stream().noneMatch(query -> matchesItem(stack, query)),
+                true, true, Integer.MAX_VALUE);
     }
 
     /**
@@ -613,6 +666,9 @@ public final class InventoryApi {
             throw new IllegalArgumentException("craftGrid expects an array of 4 or 9 item IDs");
         }
         int repeats = args.length > 1 ? Math.max(1, ((Number) args[1]).intValue()) : 1;
+        if (arr.getLength() != 4 && arr.getLength() != 9) {
+            throw new IllegalArgumentException("craftGrid expects exactly 4 or 9 slots");
+        }
         int len = (int) arr.getLength();
         String[] recipe = new String[len];
         for (int i = 0; i < len; i++) {
@@ -621,39 +677,96 @@ public final class InventoryApi {
             recipe[i] = s.isEmpty() ? "" : normalizeItemId(s);
         }
 
+        AbstractContainerMenu menu = ScriptEngine.submitToGameThread(InventoryApi::activeMenu);
+        if (len == 4 ? !(menu instanceof InventoryMenu) : !(menu instanceof CraftingMenu)) return 0;
         int crafted = 0;
         for (int r = 0; r < repeats; r++) {
-            for (int g = 0; g < recipe.length; g++) {
-                String needed = recipe[g];
-                if (needed.isEmpty()) continue;
-                int targetMenuSlot = 1 + g;
-                int srcSlot = ScriptEngine.submitToGameThread(() -> {
-                    AbstractContainerMenu m = activeMenu();
-                    if (m == null) return -1;
-                    for (int i = 0; i < m.slots.size(); i++) {
-                        Slot s = m.slots.get(i);
-                        if (s.container instanceof Inventory && !s.getItem().isEmpty()
-                                && BuiltInRegistries.ITEM.getKey(s.getItem().getItem()).toString().equals(needed)) {
-                            return i;
-                        }
-                    }
-                    return -1;
-                });
-                if (srcSlot < 0) return crafted;
-                if (!clickSlot(cx, thisObj, new Object[]{srcSlot, 0, "PICKUP"}, funObj)) return crafted;
-                if (!clickSlot(cx, thisObj, new Object[]{targetMenuSlot, 1, "PICKUP"}, funObj)) return crafted;
-                if (!clickSlot(cx, thisObj, new Object[]{srcSlot, 0, "PICKUP"}, funObj)) return crafted;
+            if (!ScriptEngine.submitToGameThread(() -> prepareRecipe(menu, recipe))) break;
+            // The result slot can be populated by a server update after the ingredient clicks.
+            int result = 0;
+            for (int attempt = 0; attempt < 10 && result == 0; attempt++) {
+                ScriptEngine.waitTicks(1);
+                result = ScriptEngine.submitToGameThread(() -> takeCraftingResult(menu, recipe));
             }
-            boolean hasOut = ScriptEngine.submitToGameThread(() -> {
-                AbstractContainerMenu m = activeMenu();
-                return m != null && !m.getSlot(0).getItem().isEmpty();
-            });
-            if (!hasOut) return crafted;
-            int outCount = ScriptEngine.submitToGameThread(() -> activeMenu().getSlot(0).getItem().getCount());
-            quickMove(cx, thisObj, new Object[]{0}, funObj);
-            crafted += outCount;
+            if (result <= 0) {
+                ScriptEngine.submitToGameThread(() -> {
+                    if (activeMenu() == menu && MC.gameMode != null && gridMatches(menu, recipe)
+                            && menu.getCarried().isEmpty()) clearCraftingGrid(menu, recipe.length);
+                });
+                break;
+            }
+            crafted += result;
         }
         return crafted;
+    }
+
+    private static boolean prepareRecipe(AbstractContainerMenu menu, String[] recipe) {
+        if (activeMenu() != menu || MC.gameMode == null || !menu.getCarried().isEmpty()
+                || !menu.getSlot(0).getItem().isEmpty()) return false;
+        int[] sources = new int[recipe.length];
+        Arrays.fill(sources, -1);
+        int[] reserved = new int[menu.slots.size()];
+        for (int g = 0; g < recipe.length; g++) {
+            Slot target = menu.getSlot(1 + g);
+            if (!target.getItem().isEmpty()) return false;
+            if (recipe[g].isEmpty()) continue;
+            for (int i = 0; i < menu.slots.size(); i++) {
+                Slot source = menu.getSlot(i);
+                ItemStack stack = source.getItem();
+                if (source.container instanceof Inventory && source.isActive() && source.mayPickup(MC.player)
+                        && source.mayPlace(stack) && stack.getCount() > reserved[i] && target.mayPlace(stack)
+                        && itemId(stack).equals(recipe[g])) {
+                    sources[g] = i;
+                    reserved[i]++;
+                    break;
+                }
+            }
+            if (sources[g] < 0) return false;
+        }
+        for (int g = 0; g < sources.length; g++) {
+            int source = sources[g];
+            if (source < 0) continue;
+            clickMenu(menu, source, 0, ClickType.PICKUP);
+            clickMenu(menu, 1 + g, 1, ClickType.PICKUP);
+            if (!menu.getCarried().isEmpty()) clickMenu(menu, source, 0, ClickType.PICKUP);
+        }
+        return true;
+    }
+
+    // Zero means the result is still pending. Negative means the menu or recipe can no longer be used.
+    private static int takeCraftingResult(AbstractContainerMenu menu, String[] recipe) {
+        if (activeMenu() != menu || MC.gameMode == null || !gridMatches(menu, recipe)
+                || !menu.getCarried().isEmpty()) return -1;
+        ItemStack output = menu.getSlot(0).getItem().copy();
+        if (output.isEmpty()) return 0;
+        if (playerRoomFor(menu, output) < output.getCount()) return -1;
+
+        int before = countPlayerItems(output);
+        takeOneResult(menu, 0);
+        int crafted = countPlayerItems(output) - before;
+        if (crafted <= 0) return -1;
+        clearCraftingGrid(menu, recipe.length);
+        return crafted;
+    }
+
+    private static boolean gridMatches(AbstractContainerMenu menu, String[] recipe) {
+        for (int i = 0; i < recipe.length; i++) {
+            ItemStack stack = menu.getSlot(1 + i).getItem();
+            if (recipe[i].isEmpty() ? !stack.isEmpty() : stack.getCount() != 1 || !itemId(stack).equals(recipe[i])) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static void clearCraftingGrid(AbstractContainerMenu menu, int size) {
+        for (int i = 1; i <= size; i++) {
+            if (menu.getSlot(i).hasItem()) clickMenu(menu, i, 0, ClickType.QUICK_MOVE);
+        }
+    }
+
+    private static String itemId(ItemStack stack) {
+        return BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
     }
 
     public static int craft(Context cx, Scriptable thisObj, Object[] args, Function funObj) {

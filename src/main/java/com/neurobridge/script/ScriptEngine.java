@@ -220,21 +220,20 @@ public final class ScriptEngine {
         if (mc.isSameThread()) {
             return supplier.get();
         }
-        CompletableFuture<T> cf = new CompletableFuture<>();
-        INSTANCE.gameQueue.add(() -> {
-            try {
-                cf.complete(supplier.get());
-            } catch (Throwable t) {
-                cf.completeExceptionally(t);
-            }
-        });
+        FutureTask<T> task = new FutureTask<>(supplier::get);
+        INSTANCE.gameQueue.add(task);
         try {
-            return cf.get(15, TimeUnit.SECONDS);
+            return task.get(15, TimeUnit.SECONDS);
         } catch (InterruptedException e) {
+            task.cancel(false);
+            INSTANCE.gameQueue.remove(task);
             Thread.currentThread().interrupt();
             throw new RuntimeException("Script interrupted waiting for game thread", e);
         } catch (TimeoutException e) {
-            throw new RuntimeException("Timed out waiting for game thread", e);
+            task.cancel(false);
+            boolean removed = INSTANCE.gameQueue.remove(task);
+            throw new RuntimeException(removed ? "Timed out before game action ran"
+                    : "Timed out waiting for game action; check its result before retrying", e);
         } catch (ExecutionException e) {
             Throwable cause = e.getCause() != null ? e.getCause() : e;
             throw new RuntimeException(cause.getMessage(), cause);
