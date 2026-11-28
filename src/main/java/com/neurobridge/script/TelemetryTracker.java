@@ -58,18 +58,9 @@ public final class TelemetryTracker {
     }
 
     public void onBaritoneMessage(String raw) {
-        if (raw == null) return;
-        String clean = raw.replaceAll("\u00a7.", "").trim();
+        String clean = BaritoneMessage.clean(raw);
         if (clean.isEmpty()) return;
-        String lower = clean.toLowerCase(Locale.ROOT);
-        boolean warn = lower.contains("unable to path")
-                || lower.contains("pathing failed")
-                || lower.contains("no path")
-                || lower.contains("cannot path")
-                || lower.contains("failed")
-                || lower.contains("error")
-                || lower.contains("stuck")
-                || lower.contains("not enough");
+        boolean warn = BaritoneMessage.isWarning(clean);
 
         long now = System.currentTimeMillis();
         synchronized (baritoneEntries) {

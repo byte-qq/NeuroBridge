@@ -1,4 +1,5 @@
 import org.gradle.api.tasks.compile.JavaCompile
+import org.gradle.api.tasks.testing.Test
 
 plugins {
     id("net.neoforged.moddev.legacyforge") version "2.0.141"
@@ -19,6 +20,9 @@ repositories {
 
 dependencies {
     modImplementation("maven.modrinth:rhino:${property("deps.rhino")}")
+
+    testImplementation("org.junit.jupiter:junit-jupiter:5.10.3")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 
 legacyForge {
@@ -75,4 +79,11 @@ tasks.named("jar") {
 // comments. That failure is intermittent and very hard to attribute.
 tasks.withType<JavaCompile>().configureEach {
     options.encoding = "UTF-8"
+}
+
+tasks.withType<Test>().configureEach {
+    useJUnitPlatform()
+    testLogging {
+        events("passed", "skipped", "failed")
+    }
 }
