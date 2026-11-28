@@ -6,6 +6,7 @@ import com.neurobridge.api.InventoryApi;
 import com.neurobridge.api.McRootApi;
 import com.neurobridge.api.PlayerApi;
 import com.neurobridge.api.WorldApi;
+import com.neurobridge.config.NeuroConfig;
 import com.neurobridge.control.PlayerController;
 import dev.latvian.mods.rhino.*;
 import net.minecraft.client.Minecraft;
@@ -37,7 +38,6 @@ public final class ScriptEngine {
     private final Object tickMonitor = new Object();
     private long clientTicks;
 
-    private ScriptableObject globalScope;
     private boolean initialized;
 
     private volatile ScriptRun activeRun;
@@ -46,7 +46,7 @@ public final class ScriptEngine {
     private volatile String lastError = "";
     private volatile long startedAtMs;
     private volatile long finishedAtMs;
-    private volatile StringBuilder logBuffer = new StringBuilder();
+    private volatile StringBuffer logBuffer = new StringBuffer();
 
     private ScriptEngine() {}
 
@@ -56,9 +56,9 @@ public final class ScriptEngine {
 
     public synchronized void initialize() {
         if (this.initialized) return;
-        Context cx = Context.enter();
         try {
-            this.globalScope = createScope(cx, false);
+            // This Rhino fork creates an unbound context and has no Context.exit().
+            createScope(Context.enter(), false);
             this.initialized = true;
             LOGGER.info("NeuroBridge ScriptEngine initialized.");
         } catch (Exception e) {
@@ -137,16 +137,18 @@ public final class ScriptEngine {
     }
 
     public void appendLog(String line) {
-        StringBuilder buf = this.logBuffer;
-        if (buf != null && buf.length() < 32768) {
-            buf.append(line).append('\n');
+        StringBuffer buf = this.logBuffer;
+        synchronized (buf) {
+            int remaining = 32768 - buf.length();
+            if (remaining > 0) {
+                buf.append(line, 0, Math.min(line.length(), remaining - 1)).append('\n');
+            }
         }
         LOGGER.info("[Script] {}", line);
     }
 
     public String drainLogs() {
-        StringBuilder buf = this.logBuffer;
-        return buf != null ? buf.toString() : "";
+        return logBuffer.toString();
     }
 
     /**
@@ -154,7 +156,13 @@ public final class ScriptEngine {
      */
     public String evalMcpSync(String code) throws Exception {
         Future<String> fut = startMcpScript(code);
-        return fut.get();
+        int timeout = Math.max(1, NeuroConfig.get().mcpEvalTimeoutSeconds);
+        try {
+            return fut.get(timeout, TimeUnit.SECONDS);
+        } catch (TimeoutException e) {
+            throw new TimeoutException("Script timed out after " + timeout
+                    + " seconds; use script/status to check progress or script/abort to cancel.");
+        }
     }
 
     /**
@@ -180,7 +188,7 @@ public final class ScriptEngine {
         this.lastError = "";
         this.startedAtMs = System.currentTimeMillis();
         this.finishedAtMs = 0L;
-        this.logBuffer = new StringBuilder();
+        this.logBuffer = new StringBuffer();
         TelemetryTracker.get().setProgress("");
 
         executor.execute(() -> evaluate(run, code, mcp));
@@ -198,11 +206,8 @@ public final class ScriptEngine {
             checkCancelled(run);
             Context cx = new InterruptibleContext(run);
             if (mcp) cx.setClassShutter((name, type) -> false);
-            ScriptableObject scope = mcp ? createScope(cx, true) : globalScope;
-            Scriptable execScope = cx.newObject(scope);
-            execScope.setPrototype(scope);
-            execScope.setParentScope(null);
-            Object res = cx.evaluateString(execScope, code, mcp ? "<mcp>" : "<nb eval>", 1, null);
+            ScriptableObject scope = createScope(cx, mcp);
+            Object res = cx.evaluateString(scope, code, mcp ? "<mcp>" : "<nb eval>", 1, null);
             checkCancelled(run);
             String result = (res == null || res == Undefined.instance) ? "undefined" : cx.toString(res);
             output = drainLogs() + result;
@@ -212,26 +217,18 @@ public final class ScriptEngine {
                     : t;
         } finally {
             currentRun.remove();
-            synchronized (this) {
-                run.worker = null;
-            }
-            String result = output;
-            Throwable failure = error;
-            gameQueue.add(() -> finishRun(run, result, failure));
+            finishRun(run, output, error);
         }
     }
 
     private void finishRun(ScriptRun run, String result, Throwable failure) {
-        boolean cancelled;
         String message;
         synchronized (this) {
-            cancelled = run.cancelled;
-            try {
-                releaseInput(run, cancelled || failure != null);
-            } catch (Exception cleanupError) {
-                LOGGER.warn("Could not release script input", cleanupError);
-                if (failure == null) failure = cleanupError;
-            }
+            run.worker = null;
+            boolean cancelled = run.cancelled;
+            boolean stopNavigation = cancelled || failure != null;
+            // Queue game-thread cleanup before another script can enqueue any actions.
+            gameQueue.add(() -> releaseInput(run, stopNavigation));
             message = cancelled ? "Script aborted"
                     : failure == null ? "" : failure.getClass().getSimpleName() + ": " + failure.getMessage();
             this.lastResult = message.isEmpty() ? result : "";

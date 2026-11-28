@@ -109,7 +109,7 @@ public final class ScreenshotCapture {
             try (NativeImage image = new NativeImage(width, height, true)) {
                 image.downloadTexture(0, false);
                 return new Frame(image.getPixelsRGBA(), width, viewWidth, viewHeight,
-                        mc.getWindow().getScreenWidth(), mc.getWindow().getScreenHeight());
+                        mc.getWindow().getWidth(), mc.getWindow().getHeight());
             }
         } finally {
             if (packBuffer != 0) GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, packBuffer);
@@ -146,7 +146,7 @@ public final class ScreenshotCapture {
                 graphics.dispose();
             }
         }
-        if (grid) drawGrid(output);
+        if (grid) drawGrid(output, frame.inputWidth, frame.inputHeight);
 
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         if (!ImageIO.write(output, "png", bytes)) throw new IOException("PNG encoder is unavailable.");
@@ -154,7 +154,7 @@ public final class ScreenshotCapture {
                 frame.inputWidth, frame.inputHeight);
     }
 
-    private static void drawGrid(BufferedImage image) {
+    private static void drawGrid(BufferedImage image, int inputWidth, int inputHeight) {
         int width = image.getWidth();
         int height = image.getHeight();
         Graphics2D graphics = image.createGraphics();
@@ -164,8 +164,8 @@ public final class ScreenshotCapture {
             for (int x = 100; x < width; x += 100) graphics.drawLine(x, 0, x, height);
             for (int y = 100; y < height; y += 100) graphics.drawLine(0, y, width, y);
             graphics.setColor(new Color(255, 255, 80, 200));
-            for (int x = 100; x < width; x += 100) graphics.drawString(String.valueOf(x), x + 2, 12);
-            for (int y = 100; y < height; y += 100) graphics.drawString(String.valueOf(y), 2, y - 2);
+            for (int x = 100; x < width; x += 100) graphics.drawString(String.valueOf(Math.round((double) x * inputWidth / width)), x + 2, 12);
+            for (int y = 100; y < height; y += 100) graphics.drawString(String.valueOf(Math.round((double) y * inputHeight / height)), 2, y - 2);
         } finally {
             graphics.dispose();
         }

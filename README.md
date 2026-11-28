@@ -8,6 +8,30 @@ Created by **byte-qq**, **Gemini** & **OpenAI Codex** · MIT License
 
 Put the NeuroBridge JAR and Rhino in your instance’s `mods/` folder. Baritone is optional. The MCP server starts on `127.0.0.1:25566` and uses newline-delimited JSON-RPC over TCP. Only loopback addresses are accepted. Local processes can connect without credentials. MCP scripts can call the game APIs, with Java interop disabled.
 
+## Connect an MCP client
+
+Launch Minecraft with NeuroBridge. The mod serves MCP protocol `2024-11-05` (reported by `initialize` and in `tools/list` metadata) over newline-delimited JSON-RPC on loopback TCP. This connection uses neither TLS nor authentication. The Node.js adapter exposes it as standard MCP stdio on the same machine.
+
+For [Cursor](https://cursor.com/docs/mcp), add this to `.cursor/mcp.json` and replace the adapter path with the absolute path to your checkout. The port must match `mcpPort`.
+
+```json
+{
+  "mcpServers": {
+    "neurobridge": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["C:/path/to/NeuroBridge/scripts/mcp-stdio.mjs", "25566"]
+    }
+  }
+}
+```
+
+From the checkout, list the tools with [MCP Inspector](https://github.com/modelcontextprotocol/inspector).
+
+```sh
+npx --yes @modelcontextprotocol/inspector --cli node scripts/mcp-stdio.mjs --method tools/list
+```
+
 ## Commands
 
 | Command | What it does |
@@ -21,7 +45,9 @@ Put the NeuroBridge JAR and Rhino in your instance’s `mods/` folder. Baritone 
 
 - `mc.player` and `mc.world` cover player actions and world queries. Use `br.gotoNear()` and `br.waitUntil()` for navigation. MCP clients can discover tools with `tools/list`.
 - In creative mode, `mc.inv.creativeGive(id, count?, slot?)` gives an item and `mc.inv.creativeClear(slot?)` clears one slot or the entire inventory. Player slot indices start at 0. `mc.gui.creativeSearch(query)` searches the open creative picker by name or registry ID.
-- JS exposes `mc.gui.screenshotBase64(maxWidth?, grid?)` for local capture. MCP tool `gui/screenshot` returns a base64 PNG sized to `maxWidth` (default 960, range 1–1920). The response includes image dimensions, source dimensions, and horizontal `scale`. Pass `grid: false` to hide the output-pixel grid. For clicks, map image coordinates using `floor((x + 0.5) * inputWidth / width)` and `floor((y + 0.5) * inputHeight / height)`.
+- JS exposes `mc.gui.screenshotBase64(maxWidth?, grid?)` for local capture. MCP tool `gui/screenshot` returns a base64 PNG sized to `maxWidth` (default 960, range 1–1920). The response includes image dimensions, source dimensions, and horizontal `scale`. Pass `grid: false` to hide the grid. Grid labels are framebuffer coordinates. For clicks, map image coordinates using `floor((x + 0.5) * inputWidth / width)` and `floor((y + 0.5) * inputHeight / height)`.
+- Click, drag, and scroll use framebuffer pixels. Widget bounds include GUI coordinates (`guiX`, `guiY`, `width`, `height`) and framebuffer coordinates (`pxX`, `pxY`, `pxWidth`, `pxHeight`). Legacy `x` and `y` are GUI coordinates. In JS, `mc.gui.clickElement(index, button?)` clicks an entry from the current `mc.gui.getElements()` list.
+- Each script starts in a fresh Rhino scope. MCP `script/eval` waits up to `mcpEvalTimeoutSeconds` (default 30) from `config/neurobridge.json`. After a timeout, use `script/status` or `script/abort`.
 
 ## Build
 

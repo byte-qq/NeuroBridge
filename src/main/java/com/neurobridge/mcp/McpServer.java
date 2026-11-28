@@ -25,9 +25,10 @@ import java.util.Set;
 import java.util.concurrent.*;
 
 /**
- * Clean TCP JSON-RPC 2.0 MCP server on 127.0.0.1:25566 (auto-started on client init).
+ * Loopback TCP transport for newline-delimited MCP JSON-RPC.
  */
 public final class McpServer {
+    private static final String MCP_PROTOCOL_VERSION = "2024-11-05";
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final Gson GSON = new GsonBuilder().disableHtmlEscaping().create();
     private static final McpServer INSTANCE = new McpServer();
@@ -186,7 +187,7 @@ public final class McpServer {
             switch (method) {
                 case "initialize" -> {
                     JsonObject r = new JsonObject();
-                    r.addProperty("protocolVersion", "2024-11-05");
+                    r.addProperty("protocolVersion", MCP_PROTOCOL_VERSION);
                     JsonObject caps = new JsonObject();
                     caps.add("tools", new JsonObject());
                     r.add("capabilities", caps);
@@ -199,6 +200,9 @@ public final class McpServer {
                 case "tools/list" -> {
                     JsonObject r = new JsonObject();
                     r.add("tools", buildToolsList());
+                    JsonObject meta = new JsonObject();
+                    meta.addProperty("neurobridge/protocolVersion", MCP_PROTOCOL_VERSION);
+                    r.add("_meta", meta);
                     resp.add("result", r);
                 }
                 case "tools/call" -> {
@@ -240,7 +244,7 @@ public final class McpServer {
         t.add(tool("script/abort", "Abort running JS script.", schema(prop("_", "string", "Unused", false))));
         t.add(tool("health", "Report game, player, screen, and Baritone status.", schema(prop("_", "string", "Unused", false))));
         t.add(tool("gui/screenshot", "Capture a PNG screenshot as base64.", schema(
-                prop("grid", "boolean", "Overlay 100px coordinate grid (default true)", false),
+                prop("grid", "boolean", "Label a 100-image-pixel grid in framebuffer pixels (default true)", false),
                 prop("maxWidth", "integer", "Maximum image width, 1 to 1920 (default 960)", false))));
         t.add(tool("gui/openInventory", "Open the player's inventory screen.", schema(prop("_", "string", "Unused", false))));
         t.add(tool("gui/close", "Close current GUI screen/container.", schema(prop("_", "string", "Unused", false))));
@@ -248,8 +252,8 @@ public final class McpServer {
         t.add(tool("gui/clickButton", "Click GUI button by text or class substring.", schema(prop("target", "string", "Match string", true))));
         t.add(tool("gui/selectListItem", "Select item in a list widget by text substring.", schema(prop("text", "string", "Match string", true))));
         t.add(tool("simulate/click", "Click at pixel coordinates.", schema(
-                prop("x", "integer", "Pixel X", true),
-                prop("y", "integer", "Pixel Y", true),
+                prop("x", "integer", "Framebuffer pixel X", true),
+                prop("y", "integer", "Framebuffer pixel Y", true),
                 prop("button", "string", "left|right|middle", false))));
         t.add(tool("simulate/mouseDrag", "Drag mouse between pixel points.", schema(
                 prop("xStart", "integer", "Start X", true),
