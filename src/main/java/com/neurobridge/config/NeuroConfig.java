@@ -17,7 +17,7 @@ public final class NeuroConfig {
     public boolean mcpEnabled = true;
     public String mcpHost = "127.0.0.1";
     public int mcpPort = 25566;
-    public int mcpEvalTimeoutSeconds = 30;
+    public int mcpEvalTimeoutSeconds = 120;
     public boolean allowBreak = true;
     public boolean allowPlace = true;
     public boolean quietChat = false;

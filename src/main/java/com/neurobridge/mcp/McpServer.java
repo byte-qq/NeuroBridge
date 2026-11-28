@@ -255,16 +255,16 @@ public final class McpServer {
                 prop("x", "integer", "Framebuffer pixel X", true),
                 prop("y", "integer", "Framebuffer pixel Y", true),
                 prop("button", "string", "left|right|middle", false))));
-        t.add(tool("simulate/mouseDrag", "Drag mouse between pixel points.", schema(
-                prop("xStart", "integer", "Start X", true),
-                prop("yStart", "integer", "Start Y", true),
-                prop("xEnd", "integer", "End X", true),
-                prop("yEnd", "integer", "End Y", true),
+        t.add(tool("simulate/mouseDrag", "Drag the mouse between points in framebuffer pixels.", schema(
+                prop("xStart", "integer", "Start X in framebuffer pixels", true),
+                prop("yStart", "integer", "Start Y in framebuffer pixels", true),
+                prop("xEnd", "integer", "End X in framebuffer pixels", true),
+                prop("yEnd", "integer", "End Y in framebuffer pixels", true),
                 prop("button", "string", "left|right|middle", false))));
-        t.add(tool("simulate/scroll", "Scroll mouse wheel.", schema(
+        t.add(tool("simulate/scroll", "Scroll the mouse wheel at an optional position in framebuffer pixels.", schema(
                 prop("clicks", "number", "Scroll delta", true),
-                prop("x", "integer", "Optional pixel X", false),
-                prop("y", "integer", "Optional pixel Y", false))));
+                prop("x", "integer", "Optional X in framebuffer pixels", false),
+                prop("y", "integer", "Optional Y in framebuffer pixels", false))));
         t.add(tool("simulate/pressKey", "Press keyboard key (e.g. T, E, ESC, SPACE, F3).", schema(
                 prop("key", "string", "Key name", true),
                 prop("holdSeconds", "number", "Optional hold seconds", false))));
@@ -356,7 +356,7 @@ public final class McpServer {
                     screenshot.addProperty("height", capture.height());
                     screenshot.addProperty("sourceWidth", capture.sourceWidth());
                     screenshot.addProperty("sourceHeight", capture.sourceHeight());
-                    screenshot.addProperty("scale", (double) capture.width() / capture.sourceWidth());
+                    screenshot.addProperty("scale", (double) capture.sourceWidth() / capture.width());
                     screenshot.addProperty("inputWidth", capture.inputWidth());
                     screenshot.addProperty("inputHeight", capture.inputHeight());
                     content.add(text(GSON.toJson(screenshot)));

@@ -27,12 +27,9 @@ public final class ScriptEngine {
     private static final ScriptEngine INSTANCE = new ScriptEngine();
     private static final long MAX_JS_SLICE_NANOS = TimeUnit.SECONDS.toNanos(10);
     private static final long GAME_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(15);
+    private static final long STALE_WORKER_NANOS = TimeUnit.SECONDS.toNanos(30);
+    private static final long ABORT_GRACE_NANOS = TimeUnit.SECONDS.toNanos(2);
 
-    private final ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
-        Thread t = new Thread(r, "NeuroBridge-Script");
-        t.setDaemon(true);
-        return t;
-    });
     private final ConcurrentLinkedDeque<Runnable> gameQueue = new ConcurrentLinkedDeque<>();
     private final ThreadLocal<ScriptRun> currentRun = new ThreadLocal<>();
     private final Object tickMonitor = new Object();
@@ -117,6 +114,7 @@ public final class ScriptEngine {
 
     public boolean isAborted() {
         ScriptRun run = currentRun.get();
+        recordWorkerActivity(run);
         return Thread.currentThread().isInterrupted() || (run != null && run.cancelled);
     }
 
@@ -138,6 +136,7 @@ public final class ScriptEngine {
 
     public void appendLog(String line) {
         StringBuffer buf = this.logBuffer;
+        checkCancelled(currentRun.get());
         synchronized (buf) {
             int remaining = 32768 - buf.length();
             if (remaining > 0) {
@@ -155,13 +154,28 @@ public final class ScriptEngine {
      * Evaluate JS code synchronously and return its string result (prefixed by logs if any).
      */
     public String evalMcpSync(String code) throws Exception {
-        Future<String> fut = startMcpScript(code);
         int timeout = Math.max(1, NeuroConfig.get().mcpEvalTimeoutSeconds);
+        ScriptRun run = startRun(code, true);
         try {
-            return fut.get(timeout, TimeUnit.SECONDS);
+            return run.result.get(timeout, TimeUnit.SECONDS);
         } catch (TimeoutException e) {
-            throw new TimeoutException("Script timed out after " + timeout
-                    + " seconds; use script/status to check progress or script/abort to cancel.");
+            abort(run);
+            try {
+                run.result.get(ABORT_GRACE_NANOS, TimeUnit.NANOSECONDS);
+            } catch (ExecutionException finished) {
+                // The worker exited after cancellation.
+            } catch (TimeoutException stillRunning) {
+                discardRun(run, "still running after the MCP eval cancellation grace period");
+            } catch (InterruptedException interrupted) {
+                discardRun(run, "interrupted while waiting for the worker to exit");
+                Thread.currentThread().interrupt();
+                throw interrupted;
+            }
+            throw new TimeoutException("Script timed out after " + timeout + " seconds and was aborted.");
+        } catch (InterruptedException e) {
+            abort(run);
+            Thread.currentThread().interrupt();
+            throw e;
         }
     }
 
@@ -169,20 +183,33 @@ public final class ScriptEngine {
      * Start JS execution asynchronously.
      */
     public Future<String> startScript(String code) {
-        return startScript(code, false);
+        return startRun(code, false).result;
     }
 
     public Future<String> startMcpScript(String code) {
-        return startScript(code, true);
+        return startRun(code, true).result;
     }
 
-    private synchronized Future<String> startScript(String code, boolean mcp) {
+    private synchronized ScriptRun startRun(String code, boolean mcp) {
         if (!initialized) initialize();
         if (!initialized) throw new IllegalStateException("Script engine failed to initialize.");
-        if (activeRun != null) {
-            throw new IllegalStateException("Another script is already running. Abort it first.");
+        ScriptRun previous = activeRun;
+        if (previous != null) {
+            long now = System.nanoTime();
+            if (!previous.worker.isAlive()) {
+                discardRun(previous, "worker is no longer alive");
+            } else if (previous.cancelled && now - previous.cancelledAt >= ABORT_GRACE_NANOS) {
+                discardRun(previous, "worker did not exit after cancellation");
+            } else if (now - previous.lastActivity >= STALE_WORKER_NANOS) {
+                discardRun(previous, "worker has made no progress for 30 seconds");
+            } else {
+                throw new IllegalStateException("Another script is already running. Abort it first.");
+            }
         }
         ScriptRun run = new ScriptRun();
+        // A stuck worker must not occupy the next run's execution thread.
+        run.worker = new Thread(() -> evaluate(run, code, mcp), "NeuroBridge-Script");
+        run.worker.setDaemon(true);
         this.activeRun = run;
         this.lastResult = "";
         this.lastError = "";
@@ -191,14 +218,16 @@ public final class ScriptEngine {
         this.logBuffer = new StringBuffer();
         TelemetryTracker.get().setProgress("");
 
-        executor.execute(() -> evaluate(run, code, mcp));
-        return run.result;
+        try {
+            run.worker.start();
+        } catch (RuntimeException | Error failure) {
+            finishRun(run, "", failure);
+            throw failure;
+        }
+        return run;
     }
 
     private void evaluate(ScriptRun run, String code, boolean mcp) {
-        synchronized (this) {
-            run.worker = Thread.currentThread();
-        }
         currentRun.set(run);
         String output = "";
         Throwable error = null;
@@ -221,43 +250,43 @@ public final class ScriptEngine {
         }
     }
 
-    private void finishRun(ScriptRun run, String result, Throwable failure) {
-        String message;
-        synchronized (this) {
-            run.worker = null;
-            boolean cancelled = run.cancelled;
-            boolean stopNavigation = cancelled || failure != null;
-            // Queue game-thread cleanup before another script can enqueue any actions.
-            gameQueue.add(() -> releaseInput(run, stopNavigation));
-            message = cancelled ? "Script aborted"
-                    : failure == null ? "" : failure.getClass().getSimpleName() + ": " + failure.getMessage();
-            this.lastResult = message.isEmpty() ? result : "";
-            this.lastError = message;
-            this.finishedAtMs = System.currentTimeMillis();
-            this.activeRun = null;
-        }
+    private synchronized void finishRun(ScriptRun run, String result, Throwable failure) {
+        if (activeRun != run) return;
+        // Queue game-thread cleanup before the next run can enqueue any actions.
+        if (!run.cancelled) gameQueue.add(() -> releaseInput(run, failure != null));
+        String message = run.cancelled ? "Script aborted"
+                : failure == null ? "" : failure.getClass().getSimpleName() + ": " + failure.getMessage();
+        this.lastResult = message.isEmpty() ? result : "";
+        this.lastError = message;
+        this.finishedAtMs = System.currentTimeMillis();
+        this.activeRun = null;
         if (!message.isEmpty()) run.result.completeExceptionally(new RuntimeException(message, failure));
         else run.result.complete(result);
         TelemetryTracker.get().onScriptFinished();
     }
 
-    public boolean abort() {
-        ScriptRun run;
-        ScriptRun navigator;
-        synchronized (this) {
-            run = activeRun;
-            navigator = navigationOwner;
-            if (run != null) {
-                run.cancelled = true;
-                if (run.worker != null) run.worker.interrupt();
-            }
-        }
-        if (run == null && navigator == null) return false;
-        runUnownedOnGameThread(() -> {
-            if (run != null && activeRun == run) releaseInput(run, true);
-            if (navigator != null && (run == null || navigator != run)) stopNavigation(navigator);
-        });
-        return true;
+    private synchronized void discardRun(ScriptRun run, String reason) {
+        if (activeRun != run) return;
+        LOGGER.warn("Discarding active script run: {}", reason);
+        abort(run);
+        finishRun(run, "", null);
+    }
+
+    private synchronized void abort(ScriptRun run) {
+        // A timed-out request only owns its own run, even if another run started meanwhile.
+        if (activeRun != run || run.cancelled) return;
+        run.cancelledAt = System.nanoTime();
+        run.cancelled = true;
+        gameQueue.add(() -> releaseInput(run, true));
+        run.worker.interrupt();
+    }
+
+    public synchronized boolean abort() {
+        ScriptRun run = activeRun;
+        ScriptRun navigator = navigationOwner;
+        if (run != null) abort(run);
+        if (navigator != null && navigator != run) gameQueue.add(() -> stopNavigation(navigator));
+        return run != null || navigator != null;
     }
 
     static void claimNavigation() {
@@ -431,12 +460,21 @@ public final class ScriptEngine {
         if (Thread.currentThread().isInterrupted() || (run != null && run.cancelled)) {
             throw new ScriptStopped("Script aborted");
         }
+        recordWorkerActivity(run);
+    }
+
+    private static void recordWorkerActivity(ScriptRun run) {
+        if (run != null && Thread.currentThread() == run.worker) {
+            run.lastActivity = System.nanoTime();
+        }
     }
 
     private static final class ScriptRun {
         final CompletableFuture<String> result = new CompletableFuture<>();
         volatile boolean cancelled;
+        volatile long lastActivity = System.nanoTime();
         Thread worker;
+        long cancelledAt;
         long jsDeadline;
         boolean inputReleased;
     }

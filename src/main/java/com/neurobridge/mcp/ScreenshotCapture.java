@@ -3,6 +3,7 @@ package com.neurobridge.mcp;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.platform.GlStateManager;
 import com.mojang.blaze3d.platform.NativeImage;
+import com.mojang.blaze3d.systems.RenderSystem;
 import net.minecraft.client.Minecraft;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL15;
@@ -50,13 +51,16 @@ public final class ScreenshotCapture {
     }
 
     Screenshot capture(int maxWidth, boolean grid) throws IOException, InterruptedException {
+        if (RenderSystem.isOnRenderThread()) {
+            throw new IOException("Cannot wait for a screenshot on the render thread.");
+        }
         CompletableFuture<Frame> request = new CompletableFuture<>();
         if (!pending.compareAndSet(null, request)) {
             throw new IOException("Another screenshot is in progress.");
         }
+        Frame frame;
         try {
-            Frame frame = request.get(5, TimeUnit.SECONDS);
-            return encode(frame, maxWidth, grid);
+            frame = request.get(5, TimeUnit.SECONDS);
         } catch (TimeoutException e) {
             throw new IOException("Timed out waiting for a rendered frame.");
         } catch (ExecutionException e) {
@@ -64,6 +68,7 @@ public final class ScreenshotCapture {
         } finally {
             pending.compareAndSet(request, null);
         }
+        return encode(frame, maxWidth, grid);
     }
 
     void onRenderFrame() {
@@ -122,21 +127,24 @@ public final class ScreenshotCapture {
     }
 
     private static Screenshot encode(Frame frame, int maxWidth, boolean grid) throws IOException {
-        BufferedImage source = new BufferedImage(frame.width, frame.height, BufferedImage.TYPE_INT_RGB);
-        int[] row = new int[frame.width];
-        for (int y = 0; y < frame.height; y++) {
-            int offset = (frame.height - 1 - y) * frame.stride;
-            for (int x = 0; x < frame.width; x++) {
+        int viewWidth = frame.viewWidth;
+        int viewHeight = frame.viewHeight;
+        BufferedImage source = new BufferedImage(viewWidth, viewHeight, BufferedImage.TYPE_INT_RGB);
+        int[] row = new int[viewWidth];
+        for (int y = 0; y < viewHeight; y++) {
+            // Crop the lower-left viewport before converting OpenGL's bottom-up rows.
+            int offset = (viewHeight - 1 - y) * frame.textureStride;
+            for (int x = 0; x < viewWidth; x++) {
                 int abgr = frame.pixels[offset + x];
                 row[x] = ((abgr & 0xff) << 16) | (abgr & 0xff00) | ((abgr >>> 16) & 0xff);
             }
-            source.setRGB(0, y, frame.width, 1, row, 0, frame.width);
+            source.setRGB(0, y, viewWidth, 1, row, 0, viewWidth);
         }
 
-        int width = Math.min(maxWidth, frame.width);
-        int height = Math.max(1, (int) Math.round((double) frame.height * width / frame.width));
+        int width = Math.min(maxWidth, viewWidth);
+        int height = Math.max(1, (int) Math.round((double) viewHeight * width / viewWidth));
         BufferedImage output = source;
-        if (width < frame.width) {
+        if (width < viewWidth) {
             output = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
             Graphics2D graphics = output.createGraphics();
             try {
@@ -150,7 +158,7 @@ public final class ScreenshotCapture {
 
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         if (!ImageIO.write(output, "png", bytes)) throw new IOException("PNG encoder is unavailable.");
-        return new Screenshot(bytes.toByteArray(), width, height, frame.width, frame.height,
+        return new Screenshot(bytes.toByteArray(), width, height, viewWidth, viewHeight,
                 frame.inputWidth, frame.inputHeight);
     }
 
@@ -174,5 +182,6 @@ public final class ScreenshotCapture {
     record Screenshot(byte[] png, int width, int height, int sourceWidth, int sourceHeight,
                       int inputWidth, int inputHeight) {}
 
-    private record Frame(int[] pixels, int stride, int width, int height, int inputWidth, int inputHeight) {}
+    private record Frame(int[] pixels, int textureStride, int viewWidth, int viewHeight,
+                         int inputWidth, int inputHeight) {}
 }
