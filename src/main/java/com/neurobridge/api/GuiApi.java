@@ -2,9 +2,8 @@ package com.neurobridge.api;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
-import com.mojang.blaze3d.platform.NativeImage;
-import com.mojang.logging.LogUtils;
 import com.neurobridge.control.InputInjector;
+import com.neurobridge.mcp.ScreenshotCapture;
 import com.neurobridge.script.ScriptEngine;
 import dev.latvian.mods.rhino.Context;
 import dev.latvian.mods.rhino.Function;
@@ -22,20 +21,8 @@ import net.minecraft.client.gui.screens.inventory.CreativeModeInventoryScreen;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.item.CreativeModeTab;
 import net.minecraft.world.item.CreativeModeTabs;
-import org.slf4j.Logger;
 
-import javax.imageio.ImageIO;
-import java.awt.Color;
-import java.awt.Font;
-import java.awt.Graphics2D;
-import java.awt.RenderingHints;
-import java.awt.image.BufferedImage;
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
-import java.io.File;
-import java.nio.file.Files;
 import java.util.Arrays;
-import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
 import java.util.function.Consumer;
@@ -45,7 +32,6 @@ import java.util.function.Consumer;
  */
 @SuppressWarnings("unused")
 public final class GuiApi {
-    private static final Logger LOGGER = LogUtils.getLogger();
     private static final Minecraft MC = Minecraft.getInstance();
 
     public static final List<String> FUNCTIONS = Arrays.asList(
@@ -108,81 +94,10 @@ public final class GuiApi {
     }
 
     public static String screenshotBase64(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        int maxWidth = args.length > 0 && args[0] instanceof Number n ? n.intValue() : 960;
+        int maxWidth = args.length > 0 && args[0] instanceof Number n
+                ? n.intValue() : ScreenshotCapture.DEFAULT_MAX_WIDTH;
         boolean grid = args.length > 1 && cx.toBoolean(args[1]);
-        byte[] png = captureScreenshotPng(grid, maxWidth);
-        return png != null ? Base64.getEncoder().encodeToString(png) : null;
-    }
-
-    public static String captureScreenshotDataUrl(boolean grid, int maxWidth) {
-        byte[] png = captureScreenshotPng(grid, maxWidth);
-        return png != null ? ("data:image/png;base64," + Base64.getEncoder().encodeToString(png)) : null;
-    }
-
-    public static byte[] captureScreenshotPng(boolean grid, int maxWidth) {
-        record RawCapture(byte[] png, int width, int height) {}
-        RawCapture raw = ScriptEngine.submitToGameThread(() -> {
-            int w = MC.getWindow().getWidth();
-            int h = MC.getWindow().getHeight();
-            if (w <= 0 || h <= 0) return null;
-            File tmp = null;
-            try {
-                NativeImage img = new NativeImage(w, h, false);
-                MC.getMainRenderTarget().bindRead();
-                img.downloadTexture(0, false);
-                img.flipY();
-                tmp = File.createTempFile("nb_ss_", ".png");
-                img.writeToFile(tmp);
-                img.close();
-                return new RawCapture(Files.readAllBytes(tmp.toPath()), w, h);
-            } catch (Exception e) {
-                LOGGER.warn("Screenshot capture failed: {}", e.getMessage());
-                return null;
-            } finally {
-                if (tmp != null) tmp.delete();
-            }
-        });
-        if (raw == null) return null;
-        boolean needsResize = maxWidth > 0 && raw.width() > maxWidth;
-        if (!needsResize && !grid) return raw.png();
-        return transformScreenshot(raw.png(), raw.width(), raw.height(), grid, maxWidth);
-    }
-
-    private static byte[] transformScreenshot(byte[] pngBytes, int width, int height, boolean grid, int maxWidth) {
-        try {
-            BufferedImage src = ImageIO.read(new ByteArrayInputStream(pngBytes));
-            if (src == null) return pngBytes;
-            int outW = src.getWidth();
-            int outH = src.getHeight();
-            BufferedImage out = src;
-            if (maxWidth > 0 && outW > maxWidth) {
-                double scale = (double) maxWidth / outW;
-                outW = maxWidth;
-                outH = Math.max(1, (int) Math.round(src.getHeight() * scale));
-                BufferedImage scaled = new BufferedImage(outW, outH, BufferedImage.TYPE_INT_RGB);
-                Graphics2D sg = scaled.createGraphics();
-                sg.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-                sg.drawImage(src, 0, 0, outW, outH, null);
-                sg.dispose();
-                out = scaled;
-            }
-            if (grid) {
-                Graphics2D g = out.createGraphics();
-                g.setFont(new Font("Monospaced", Font.PLAIN, 11));
-                g.setColor(new Color(255, 255, 255, 55));
-                for (int x = 100; x < outW; x += 100) g.drawLine(x, 0, x, outH);
-                for (int y = 100; y < outH; y += 100) g.drawLine(0, y, outW, y);
-                g.setColor(new Color(255, 255, 80, 200));
-                for (int x = 100; x < outW; x += 100) g.drawString(String.valueOf(x), x + 2, 12);
-                for (int y = 100; y < outH; y += 100) g.drawString(String.valueOf(y), 2, y - 2);
-                g.dispose();
-            }
-            ByteArrayOutputStream baos = new ByteArrayOutputStream();
-            ImageIO.write(out, "png", baos);
-            return baos.toByteArray();
-        } catch (Exception e) {
-            return pngBytes;
-        }
+        return ScreenshotCapture.get().captureBase64(maxWidth, grid);
     }
 
     public static JsonArray enumerateWidgetsJson() {

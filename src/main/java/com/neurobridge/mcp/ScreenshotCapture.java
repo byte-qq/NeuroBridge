@@ -1,0 +1,178 @@
+package com.neurobridge.mcp;
+
+import com.mojang.blaze3d.pipeline.RenderTarget;
+import com.mojang.blaze3d.platform.GlStateManager;
+import com.mojang.blaze3d.platform.NativeImage;
+import net.minecraft.client.Minecraft;
+import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL15;
+import org.lwjgl.opengl.GL21;
+
+import javax.imageio.ImageIO;
+import java.awt.Color;
+import java.awt.Font;
+import java.awt.Graphics2D;
+import java.awt.RenderingHints;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.util.Base64;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
+
+public final class ScreenshotCapture {
+    public static final int DEFAULT_MAX_WIDTH = 960;
+    static final int MAX_WIDTH = 1920;
+
+    private static final ScreenshotCapture INSTANCE = new ScreenshotCapture();
+
+    private final AtomicReference<CompletableFuture<Frame>> pending = new AtomicReference<>();
+
+    private ScreenshotCapture() {}
+
+    public static ScreenshotCapture get() {
+        return INSTANCE;
+    }
+
+    public String captureBase64(int maxWidth, boolean grid) {
+        int width = maxWidth <= 0 ? MAX_WIDTH : Math.min(maxWidth, MAX_WIDTH);
+        try {
+            return Base64.getEncoder().encodeToString(capture(width, grid).png());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Screenshot capture interrupted.", e);
+        } catch (IOException e) {
+            throw new IllegalStateException(e.getMessage(), e);
+        }
+    }
+
+    Screenshot capture(int maxWidth, boolean grid) throws IOException, InterruptedException {
+        CompletableFuture<Frame> request = new CompletableFuture<>();
+        if (!pending.compareAndSet(null, request)) {
+            throw new IOException("Another screenshot is in progress.");
+        }
+        try {
+            Frame frame = request.get(5, TimeUnit.SECONDS);
+            return encode(frame, maxWidth, grid);
+        } catch (TimeoutException e) {
+            throw new IOException("Timed out waiting for a rendered frame.");
+        } catch (ExecutionException e) {
+            throw new IOException("Failed to read the rendered frame: " + e.getCause().getMessage());
+        } finally {
+            pending.compareAndSet(request, null);
+        }
+    }
+
+    void onRenderFrame() {
+        CompletableFuture<Frame> request = pending.get();
+        if (request == null || request.isDone()) return;
+        try {
+            request.complete(readFrame());
+        } catch (RuntimeException e) {
+            request.completeExceptionally(e);
+        }
+    }
+
+    private static Frame readFrame() {
+        Minecraft mc = Minecraft.getInstance();
+        RenderTarget target = mc.getMainRenderTarget();
+        int width = target.width;
+        int height = target.height;
+        int viewWidth = target.viewWidth;
+        int viewHeight = target.viewHeight;
+        if (width <= 0 || height <= 0 || (long) width * height > Integer.MAX_VALUE / 4
+                || viewWidth <= 0 || viewWidth > width || viewHeight <= 0 || viewHeight > height) {
+            throw new IllegalStateException("Invalid render target size.");
+        }
+
+        int texture = GlStateManager._getInteger(GL11.GL_TEXTURE_BINDING_2D);
+        int alignment = GlStateManager._getInteger(GL11.GL_PACK_ALIGNMENT);
+        int rowLength = GlStateManager._getInteger(GL11.GL_PACK_ROW_LENGTH);
+        int skipRows = GlStateManager._getInteger(GL11.GL_PACK_SKIP_ROWS);
+        int skipPixels = GlStateManager._getInteger(GL11.GL_PACK_SKIP_PIXELS);
+        int packBuffer = GlStateManager._getInteger(GL21.GL_PIXEL_PACK_BUFFER_BINDING);
+        try {
+            // Restore the raw binding before returning to RenderSystem, without changing its cache.
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, target.getColorTextureId());
+            if (GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0, GL11.GL_TEXTURE_WIDTH) != width
+                    || GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0, GL11.GL_TEXTURE_HEIGHT) != height) {
+                throw new IllegalStateException("Render target and texture sizes differ.");
+            }
+            if (packBuffer != 0) GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, 0);
+            GlStateManager._pixelStore(GL11.GL_PACK_ROW_LENGTH, 0);
+            GlStateManager._pixelStore(GL11.GL_PACK_SKIP_ROWS, 0);
+            GlStateManager._pixelStore(GL11.GL_PACK_SKIP_PIXELS, 0);
+
+            try (NativeImage image = new NativeImage(width, height, true)) {
+                image.downloadTexture(0, false);
+                return new Frame(image.getPixelsRGBA(), width, viewWidth, viewHeight,
+                        mc.getWindow().getScreenWidth(), mc.getWindow().getScreenHeight());
+            }
+        } finally {
+            if (packBuffer != 0) GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, packBuffer);
+            GlStateManager._pixelStore(GL11.GL_PACK_ALIGNMENT, alignment);
+            GlStateManager._pixelStore(GL11.GL_PACK_ROW_LENGTH, rowLength);
+            GlStateManager._pixelStore(GL11.GL_PACK_SKIP_ROWS, skipRows);
+            GlStateManager._pixelStore(GL11.GL_PACK_SKIP_PIXELS, skipPixels);
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, texture);
+        }
+    }
+
+    private static Screenshot encode(Frame frame, int maxWidth, boolean grid) throws IOException {
+        BufferedImage source = new BufferedImage(frame.width, frame.height, BufferedImage.TYPE_INT_RGB);
+        int[] row = new int[frame.width];
+        for (int y = 0; y < frame.height; y++) {
+            int offset = (frame.height - 1 - y) * frame.stride;
+            for (int x = 0; x < frame.width; x++) {
+                int abgr = frame.pixels[offset + x];
+                row[x] = ((abgr & 0xff) << 16) | (abgr & 0xff00) | ((abgr >>> 16) & 0xff);
+            }
+            source.setRGB(0, y, frame.width, 1, row, 0, frame.width);
+        }
+
+        int width = Math.min(maxWidth, frame.width);
+        int height = Math.max(1, (int) Math.round((double) frame.height * width / frame.width));
+        BufferedImage output = source;
+        if (width < frame.width) {
+            output = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
+            Graphics2D graphics = output.createGraphics();
+            try {
+                graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+                graphics.drawImage(source, 0, 0, width, height, null);
+            } finally {
+                graphics.dispose();
+            }
+        }
+        if (grid) drawGrid(output);
+
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        if (!ImageIO.write(output, "png", bytes)) throw new IOException("PNG encoder is unavailable.");
+        return new Screenshot(bytes.toByteArray(), width, height, frame.width, frame.height,
+                frame.inputWidth, frame.inputHeight);
+    }
+
+    private static void drawGrid(BufferedImage image) {
+        int width = image.getWidth();
+        int height = image.getHeight();
+        Graphics2D graphics = image.createGraphics();
+        try {
+            graphics.setFont(new Font("Monospaced", Font.PLAIN, 11));
+            graphics.setColor(new Color(255, 255, 255, 55));
+            for (int x = 100; x < width; x += 100) graphics.drawLine(x, 0, x, height);
+            for (int y = 100; y < height; y += 100) graphics.drawLine(0, y, width, y);
+            graphics.setColor(new Color(255, 255, 80, 200));
+            for (int x = 100; x < width; x += 100) graphics.drawString(String.valueOf(x), x + 2, 12);
+            for (int y = 100; y < height; y += 100) graphics.drawString(String.valueOf(y), 2, y - 2);
+        } finally {
+            graphics.dispose();
+        }
+    }
+
+    record Screenshot(byte[] png, int width, int height, int sourceWidth, int sourceHeight,
+                      int inputWidth, int inputHeight) {}
+
+    private record Frame(int[] pixels, int stride, int width, int height, int inputWidth, int inputHeight) {}
+}

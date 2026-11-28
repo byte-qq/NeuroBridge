@@ -19,8 +19,6 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.Base64;
 import java.util.HashSet;
 import java.util.Set;
@@ -34,6 +32,7 @@ public final class McpServer {
     private static final Gson GSON = new GsonBuilder().disableHtmlEscaping().create();
     private static final McpServer INSTANCE = new McpServer();
 
+    private final ScreenshotCapture screenshots = ScreenshotCapture.get();
     private final Set<Socket> clients = new HashSet<>();
     private volatile ServerSocket serverSocket;
     private volatile int activePort;
@@ -52,6 +51,10 @@ public final class McpServer {
 
     public int getPort() {
         return activePort;
+    }
+
+    public void onRenderFrame() {
+        screenshots.onRenderFrame();
     }
 
     private static String modVersion() {
@@ -75,6 +78,10 @@ public final class McpServer {
 
     private synchronized boolean startListener(InetAddress addr, int port, long version) throws IOException {
         if (version != lifecycleVersion) return false;
+        if (!addr.isLoopbackAddress()) {
+            LOGGER.error("NeuroBridge MCP requires a loopback address, got {}", addr.getHostAddress());
+            return false;
+        }
         closeListener();
         ServerSocket listener = new ServerSocket(port, 50, addr);
         clientPool = Executors.newCachedThreadPool(r -> {
@@ -231,10 +238,10 @@ public final class McpServer {
                 prop("watchWarnings", "boolean", "Return early on Baritone warnings (default true)", false),
                 prop("watchDamage", "boolean", "Return early on >=2 HP unexpected damage (default false)", false))));
         t.add(tool("script/abort", "Abort running JS script.", schema(prop("_", "string", "Unused", false))));
-        t.add(tool("health", "Report game, player, screen, baritone, and screenshot status.", schema(prop("_", "string", "Unused", false))));
-        t.add(tool("gui/screenshot", "Capture PNG screenshot (optional path & grid).", schema(
-                prop("path", "string", "Optional file path to save PNG", false),
-                prop("grid", "boolean", "Overlay 100px coordinate grid (default true)", false))));
+        t.add(tool("health", "Report game, player, screen, and Baritone status.", schema(prop("_", "string", "Unused", false))));
+        t.add(tool("gui/screenshot", "Capture a PNG screenshot as base64.", schema(
+                prop("grid", "boolean", "Overlay 100px coordinate grid (default true)", false),
+                prop("maxWidth", "integer", "Maximum image width, 1 to 1920 (default 960)", false))));
         t.add(tool("gui/openInventory", "Open the player's inventory screen.", schema(prop("_", "string", "Unused", false))));
         t.add(tool("gui/close", "Close current GUI screen/container.", schema(prop("_", "string", "Unused", false))));
         t.add(tool("gui/enumerateWidgets", "List visible GUI widgets recursively.", schema(prop("_", "string", "Unused", false))));
@@ -288,12 +295,12 @@ public final class McpServer {
             switch (name) {
                 case "script/eval" -> {
                     String code = args.get("code").getAsString();
-                    String out = ScriptEngine.get().evalSync(code);
+                    String out = ScriptEngine.get().evalMcpSync(code);
                     content.add(text(out));
                 }
                 case "script/evalAsync" -> {
                     String code = args.get("code").getAsString();
-                    ScriptEngine.get().startScript(code);
+                    ScriptEngine.get().startMcpScript(code);
                     JsonObject o = new JsonObject();
                     o.addProperty("started", true);
                     content.add(text(GSON.toJson(o)));
@@ -324,24 +331,31 @@ public final class McpServer {
                 }
                 case "health" -> content.add(text(buildHealthJson()));
                 case "gui/screenshot" -> {
-                    boolean grid = !args.has("grid") || args.get("grid").getAsBoolean();
-                    String savePath = args.has("path") ? args.get("path").getAsString() : null;
-                    byte[] png = GuiApi.captureScreenshotPng(grid, 0);
-                    if (png == null) {
+                    if (args.has("path")) {
                         isError = true;
-                        content.add(text("Failed to capture screenshot"));
-                    } else {
-                        if (savePath != null && !savePath.isEmpty()) {
-                            Path p = Path.of(savePath);
-                            if (p.getParent() != null) Files.createDirectories(p.getParent());
-                            Files.write(p, png);
-                        }
-                        JsonObject o = new JsonObject();
-                        o.addProperty("bytes", png.length);
-                        if (savePath != null) o.addProperty("path", savePath);
-                        o.addProperty("base64", Base64.getEncoder().encodeToString(png));
-                        content.add(text(GSON.toJson(o)));
+                        content.add(text("gui/screenshot returns base64. Omit path."));
+                        break;
                     }
+                    boolean grid = !args.has("grid") || args.get("grid").getAsBoolean();
+                    int maxWidth = ScreenshotCapture.DEFAULT_MAX_WIDTH;
+                    if (args.has("maxWidth")) {
+                        maxWidth = args.get("maxWidth").getAsBigDecimal().intValueExact();
+                        if (maxWidth < 1 || maxWidth > ScreenshotCapture.MAX_WIDTH) {
+                            throw new IllegalArgumentException("maxWidth must be between 1 and 1920.");
+                        }
+                    }
+                    ScreenshotCapture.Screenshot capture = screenshots.capture(maxWidth, grid);
+                    JsonObject screenshot = new JsonObject();
+                    screenshot.addProperty("bytes", capture.png().length);
+                    screenshot.addProperty("base64", Base64.getEncoder().encodeToString(capture.png()));
+                    screenshot.addProperty("width", capture.width());
+                    screenshot.addProperty("height", capture.height());
+                    screenshot.addProperty("sourceWidth", capture.sourceWidth());
+                    screenshot.addProperty("sourceHeight", capture.sourceHeight());
+                    screenshot.addProperty("scale", (double) capture.width() / capture.sourceWidth());
+                    screenshot.addProperty("inputWidth", capture.inputWidth());
+                    screenshot.addProperty("inputHeight", capture.inputHeight());
+                    content.add(text(GSON.toJson(screenshot)));
                 }
                 case "gui/openInventory" -> {
                     boolean ok = ScriptEngine.submitToGameThread(() -> {
@@ -426,27 +440,27 @@ public final class McpServer {
                     boolean pull = !args.has("allowPullFromInv") || args.get("allowPullFromInv").getAsBoolean();
                     String argJs = itemArg.isEmpty() ? "null"
                             : (itemArg.matches("\\d+") ? itemArg : GSON.toJson(itemArg));
-                    String out = ScriptEngine.get().evalSync(
+                    String out = ScriptEngine.get().evalMcpSync(
                             "JSON.stringify(mc.player.eatSmart(" + argJs + ", " + pull + "))");
                     content.add(text(out));
                 }
                 case "player/sleep" -> {
                     int radius = args.has("radius") ? args.get("radius").getAsInt() : 32;
                     boolean walk = !args.has("walk") || args.get("walk").getAsBoolean();
-                    String out = ScriptEngine.get().evalSync(
+                    String out = ScriptEngine.get().evalMcpSync(
                             "JSON.stringify(mc.player.sleepNearestBed(" + radius + ", " + walk + "))");
                     content.add(text(out));
                 }
                 case "player/attackHostile" -> {
                     double range = args.has("range") ? args.get("range").getAsDouble() : 4.2;
-                    String out = ScriptEngine.get().evalSync(
+                    String out = ScriptEngine.get().evalMcpSync(
                             "JSON.stringify(mc.player.attackNearestHostile(" + range + "))");
                     content.add(text(out));
                 }
                 case "inv/refill" -> {
                     int slot = args.get("slot").getAsInt();
                     String item = args.has("item") ? GSON.toJson(args.get("item").getAsString()) : "null";
-                    String out = ScriptEngine.get().evalSync(
+                    String out = ScriptEngine.get().evalMcpSync(
                             "JSON.stringify({refilled: mc.inv.refillSlot(" + slot + ", " + item + ")})");
                     content.add(text(out));
                 }

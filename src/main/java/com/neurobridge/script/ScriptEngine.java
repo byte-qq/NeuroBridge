@@ -1,14 +1,11 @@
 package com.neurobridge.script;
 
 import com.mojang.logging.LogUtils;
-import com.neurobridge.ai.AiClient;
-import com.neurobridge.api.AiApi;
 import com.neurobridge.api.GuiApi;
 import com.neurobridge.api.InventoryApi;
 import com.neurobridge.api.McRootApi;
 import com.neurobridge.api.PlayerApi;
 import com.neurobridge.api.WorldApi;
-import com.neurobridge.config.NeuroConfig;
 import com.neurobridge.control.PlayerController;
 import dev.latvian.mods.rhino.*;
 import net.minecraft.client.Minecraft;
@@ -29,14 +26,6 @@ public final class ScriptEngine {
     private static final ScriptEngine INSTANCE = new ScriptEngine();
     private static final long MAX_JS_SLICE_NANOS = TimeUnit.SECONDS.toNanos(10);
     private static final long GAME_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(15);
-    private static final int MAX_PLAN_RETRIES = 2;
-
-    public record PlanFailure(String previousCode, String error) {}
-
-    @FunctionalInterface
-    public interface ScriptPlanner {
-        String generate(PlanFailure failure);
-    }
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "NeuroBridge-Script");
@@ -77,8 +66,8 @@ public final class ScriptEngine {
         }
     }
 
-    private static ScriptableObject createScope(Context cx, boolean generated) throws NoSuchMethodException {
-        ScriptableObject scope = generated ? cx.initSafeStandardObjects() : cx.initStandardObjects();
+    private static ScriptableObject createScope(Context cx, boolean mcp) throws NoSuchMethodException {
+        ScriptableObject scope = mcp ? cx.initSafeStandardObjects() : cx.initStandardObjects();
         ScriptableObject mcObj = (ScriptableObject) cx.newObject(scope);
         bindFunctions(cx, mcObj, McRootApi.FUNCTIONS, McRootApi.class);
         ScriptableObject.putProperty(scope, "mc", mcObj, cx);
@@ -100,10 +89,6 @@ public final class ScriptEngine {
         ScriptableObject guiObj = (ScriptableObject) cx.newObject(scope);
         bindFunctions(cx, guiObj, GuiApi.FUNCTIONS, GuiApi.class);
         ScriptableObject.putProperty(mcObj, "gui", guiObj, cx);
-
-        ScriptableObject aiObj = (ScriptableObject) cx.newObject(scope);
-        bindFunctions(cx, aiObj, AiApi.FUNCTIONS, AiApi.class);
-        ScriptableObject.putProperty(mcObj, "ai", aiObj, cx);
 
         ScriptableObject brObj = (ScriptableObject) cx.newObject(scope);
         bindFunctions(cx, brObj, BaritoneBridge.FUNCTIONS, BaritoneBridge.class);
@@ -167,8 +152,8 @@ public final class ScriptEngine {
     /**
      * Evaluate JS code synchronously and return its string result (prefixed by logs if any).
      */
-    public String evalSync(String code) throws Exception {
-        Future<String> fut = startScript(code);
+    public String evalMcpSync(String code) throws Exception {
+        Future<String> fut = startMcpScript(code);
         return fut.get();
     }
 
@@ -176,21 +161,20 @@ public final class ScriptEngine {
      * Start JS execution asynchronously.
      */
     public Future<String> startScript(String code) {
-        return startRun(failure -> code, false);
+        return startScript(code, false);
     }
 
-    /** Reserves the script slot while generating a script, so abort covers both phases. */
-    public CompletableFuture<String> startPlannedScript(ScriptPlanner plan) {
-        return startRun(plan, true);
+    public Future<String> startMcpScript(String code) {
+        return startScript(code, true);
     }
 
-    private synchronized CompletableFuture<String> startRun(ScriptPlanner source, boolean generated) {
+    private synchronized Future<String> startScript(String code, boolean mcp) {
         if (!initialized) initialize();
         if (!initialized) throw new IllegalStateException("Script engine failed to initialize.");
         if (activeRun != null) {
             throw new IllegalStateException("Another script is already running. Abort it first.");
         }
-        ScriptRun run = new ScriptRun(generated);
+        ScriptRun run = new ScriptRun();
         this.activeRun = run;
         this.lastResult = "";
         this.lastError = "";
@@ -199,11 +183,11 @@ public final class ScriptEngine {
         this.logBuffer = new StringBuilder();
         TelemetryTracker.get().setProgress("");
 
-        executor.execute(() -> evaluate(run, source));
+        executor.execute(() -> evaluate(run, code, mcp));
         return run.result;
     }
 
-    private void evaluate(ScriptRun run, ScriptPlanner source) {
+    private void evaluate(ScriptRun run, String code, boolean mcp) {
         synchronized (this) {
             run.worker = Thread.currentThread();
         }
@@ -212,10 +196,20 @@ public final class ScriptEngine {
         Throwable error = null;
         try {
             checkCancelled(run);
-            String result = run.generated ? evaluatePlan(run, source) : evaluateJs(run, source.generate(null));
+            Context cx = new InterruptibleContext(run);
+            if (mcp) cx.setClassShutter((name, type) -> false);
+            ScriptableObject scope = mcp ? createScope(cx, true) : globalScope;
+            Scriptable execScope = cx.newObject(scope);
+            execScope.setPrototype(scope);
+            execScope.setParentScope(null);
+            Object res = cx.evaluateString(execScope, code, mcp ? "<mcp>" : "<nb eval>", 1, null);
+            checkCancelled(run);
+            String result = (res == null || res == Undefined.instance) ? "undefined" : cx.toString(res);
             output = drainLogs() + result;
         } catch (Throwable t) {
-            error = unwrapScriptFailure(t);
+            error = (t instanceof WrappedException we) ? we.getWrappedException()
+                    : (t instanceof InvocationTargetException ite && ite.getCause() != null) ? ite.getCause()
+                    : t;
         } finally {
             currentRun.remove();
             synchronized (this) {
@@ -225,55 +219,6 @@ public final class ScriptEngine {
             Throwable failure = error;
             gameQueue.add(() -> finishRun(run, result, failure));
         }
-    }
-
-    private String evaluatePlan(ScriptRun run, ScriptPlanner planner) throws NoSuchMethodException {
-        PlanFailure feedback = null;
-        for (int retries = 0; ; retries++) {
-            checkCancelled(run);
-            String code = planner.generate(feedback);
-            run.navigationFailure = null;
-            String error;
-            try {
-                String result = evaluateJs(run, code);
-                if (run.navigationFailure == null) return result;
-                error = run.navigationFailure;
-            } catch (RuntimeException | ScriptStopped failure) {
-                checkCancelled(run);
-                error = failure.getClass().getSimpleName() + ": " + failure.getMessage();
-                if (run.navigationFailure != null) error += "\n" + run.navigationFailure;
-            }
-            error = AiClient.redactCredentials(error);
-            if (retries >= MAX_PLAN_RETRIES || run.aiCalls >= NeuroConfig.get().aiMaxCallsPerScript) {
-                throw new IllegalStateException(error);
-            }
-            feedback = new PlanFailure(AiClient.redactCredentials(code), error);
-            submitToGameThread(() -> {
-                releaseInput(run, true);
-                run.inputReleased = false;
-            });
-        }
-    }
-
-    private String evaluateJs(ScriptRun run, String code) throws NoSuchMethodException {
-        checkCancelled(run);
-        Context cx = new InterruptibleContext(run);
-        if (run.generated) cx.setClassShutter((name, type) -> false);
-        ScriptableObject scope = run.generated ? createScope(cx, true) : globalScope;
-        Scriptable execScope = cx.newObject(scope);
-        execScope.setPrototype(scope);
-        execScope.setParentScope(null);
-        Object res = cx.evaluateString(execScope, code, run.generated ? "<ai>" : "<mcp>", 1, null);
-        checkCancelled(run);
-        return (res == null || res == Undefined.instance) ? "undefined" : cx.toString(res);
-    }
-
-    private static Throwable unwrapScriptFailure(Throwable failure) {
-        if (failure instanceof WrappedException wrapped) return wrapped.getWrappedException();
-        if (failure instanceof InvocationTargetException invocation && invocation.getCause() != null) {
-            return invocation.getCause();
-        }
-        return failure;
     }
 
     private void finishRun(ScriptRun run, String result, Throwable failure) {
@@ -324,13 +269,6 @@ public final class ScriptEngine {
 
     static void clearNavigationOwner() {
         INSTANCE.navigationOwner = null;
-    }
-
-    static void recordNavigationFailure(String reason, String detail) {
-        ScriptRun run = INSTANCE.currentRun.get();
-        if (run != null && run.generated && run.navigationFailure == null) {
-            run.navigationFailure = "br.waitUntil failed (" + reason + "): " + detail;
-        }
     }
 
     private void stopNavigation(ScriptRun run) {
@@ -492,14 +430,6 @@ public final class ScriptEngine {
         if (run != null) run.jsDeadline = System.nanoTime() + MAX_JS_SLICE_NANOS;
     }
 
-    public static void consumeAiCall(int limit) {
-        ScriptRun run = INSTANCE.currentRun.get();
-        if (run == null) return;
-        checkCancelled(run);
-        if (run.aiCalls >= limit) throw new IllegalStateException("AI call limit reached for this script.");
-        run.aiCalls++;
-    }
-
     private static void checkCancelled(ScriptRun run) {
         if (Thread.currentThread().isInterrupted() || (run != null && run.cancelled)) {
             throw new ScriptStopped("Script aborted");
@@ -508,17 +438,10 @@ public final class ScriptEngine {
 
     private static final class ScriptRun {
         final CompletableFuture<String> result = new CompletableFuture<>();
-        final boolean generated;
         volatile boolean cancelled;
         Thread worker;
         long jsDeadline;
-        int aiCalls;
         boolean inputReleased;
-        String navigationFailure;
-
-        ScriptRun(boolean generated) {
-            this.generated = generated;
-        }
     }
 
     private static final class InterruptibleContext extends Context {
