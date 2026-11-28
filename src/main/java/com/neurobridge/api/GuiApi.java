@@ -1,10 +1,10 @@
 package com.neurobridge.api;
 
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
-import com.mojang.blaze3d.platform.NativeImage;
-import com.mojang.logging.LogUtils;
 import com.neurobridge.control.InputInjector;
+import com.neurobridge.mcp.ScreenshotCapture;
 import com.neurobridge.script.ScriptEngine;
 import dev.latvian.mods.rhino.Context;
 import dev.latvian.mods.rhino.Function;
@@ -22,20 +22,8 @@ import net.minecraft.client.gui.screens.inventory.CreativeModeInventoryScreen;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.item.CreativeModeTab;
 import net.minecraft.world.item.CreativeModeTabs;
-import org.slf4j.Logger;
 
-import javax.imageio.ImageIO;
-import java.awt.Color;
-import java.awt.Font;
-import java.awt.Graphics2D;
-import java.awt.RenderingHints;
-import java.awt.image.BufferedImage;
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
-import java.io.File;
-import java.nio.file.Files;
 import java.util.Arrays;
-import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
 import java.util.function.Consumer;
@@ -45,14 +33,13 @@ import java.util.function.Consumer;
  */
 @SuppressWarnings("unused")
 public final class GuiApi {
-    private static final Logger LOGGER = LogUtils.getLogger();
     private static final Minecraft MC = Minecraft.getInstance();
 
     public static final List<String> FUNCTIONS = Arrays.asList(
             "isOpen", "getTitle", "getScreenClass",
             "openInventory", "openChat", "close", "pauseGame",
             "creativeSearch", "screenshotBase64",
-            "getElements", "click", "clickButton", "selectListItem",
+            "getElements", "clickElement", "click", "clickButton", "selectListItem",
             "pressKey", "hotkey", "typeText", "pasteText", "scroll", "mouseDrag"
     );
 
@@ -108,104 +95,32 @@ public final class GuiApi {
     }
 
     public static String screenshotBase64(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        int maxWidth = args.length > 0 && args[0] instanceof Number n ? n.intValue() : 960;
+        int maxWidth = args.length > 0 && args[0] instanceof Number n
+                ? n.intValue() : ScreenshotCapture.DEFAULT_MAX_WIDTH;
         boolean grid = args.length > 1 && cx.toBoolean(args[1]);
-        byte[] png = captureScreenshotPng(grid, maxWidth);
-        return png != null ? Base64.getEncoder().encodeToString(png) : null;
-    }
-
-    public static String captureScreenshotDataUrl(boolean grid, int maxWidth) {
-        byte[] png = captureScreenshotPng(grid, maxWidth);
-        return png != null ? ("data:image/png;base64," + Base64.getEncoder().encodeToString(png)) : null;
-    }
-
-    public static byte[] captureScreenshotPng(boolean grid, int maxWidth) {
-        record RawCapture(byte[] png, int width, int height) {}
-        RawCapture raw = ScriptEngine.submitToGameThread(() -> {
-            int w = MC.getWindow().getWidth();
-            int h = MC.getWindow().getHeight();
-            if (w <= 0 || h <= 0) return null;
-            File tmp = null;
-            try {
-                NativeImage img = new NativeImage(w, h, false);
-                MC.getMainRenderTarget().bindRead();
-                img.downloadTexture(0, false);
-                img.flipY();
-                tmp = File.createTempFile("nb_ss_", ".png");
-                img.writeToFile(tmp);
-                img.close();
-                return new RawCapture(Files.readAllBytes(tmp.toPath()), w, h);
-            } catch (Exception e) {
-                LOGGER.warn("Screenshot capture failed: {}", e.getMessage());
-                return null;
-            } finally {
-                if (tmp != null) tmp.delete();
-            }
-        });
-        if (raw == null) return null;
-        boolean needsResize = maxWidth > 0 && raw.width() > maxWidth;
-        if (!needsResize && !grid) return raw.png();
-        return transformScreenshot(raw.png(), raw.width(), raw.height(), grid, maxWidth);
-    }
-
-    private static byte[] transformScreenshot(byte[] pngBytes, int width, int height, boolean grid, int maxWidth) {
-        try {
-            BufferedImage src = ImageIO.read(new ByteArrayInputStream(pngBytes));
-            if (src == null) return pngBytes;
-            int outW = src.getWidth();
-            int outH = src.getHeight();
-            BufferedImage out = src;
-            if (maxWidth > 0 && outW > maxWidth) {
-                double scale = (double) maxWidth / outW;
-                outW = maxWidth;
-                outH = Math.max(1, (int) Math.round(src.getHeight() * scale));
-                BufferedImage scaled = new BufferedImage(outW, outH, BufferedImage.TYPE_INT_RGB);
-                Graphics2D sg = scaled.createGraphics();
-                sg.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-                sg.drawImage(src, 0, 0, outW, outH, null);
-                sg.dispose();
-                out = scaled;
-            }
-            if (grid) {
-                Graphics2D g = out.createGraphics();
-                g.setFont(new Font("Monospaced", Font.PLAIN, 11));
-                g.setColor(new Color(255, 255, 255, 55));
-                for (int x = 100; x < outW; x += 100) g.drawLine(x, 0, x, outH);
-                for (int y = 100; y < outH; y += 100) g.drawLine(0, y, outW, y);
-                g.setColor(new Color(255, 255, 80, 200));
-                for (int x = 100; x < outW; x += 100) g.drawString(String.valueOf(x), x + 2, 12);
-                for (int y = 100; y < outH; y += 100) g.drawString(String.valueOf(y), 2, y - 2);
-                g.dispose();
-            }
-            ByteArrayOutputStream baos = new ByteArrayOutputStream();
-            ImageIO.write(out, "png", baos);
-            return baos.toByteArray();
-        } catch (Exception e) {
-            return pngBytes;
-        }
+        return ScreenshotCapture.get().captureBase64(maxWidth, grid);
     }
 
     public static JsonArray enumerateWidgetsJson() {
-        return ScriptEngine.submitToGameThread(() -> {
-            JsonArray arr = new JsonArray();
-            if (MC.screen == null) return arr;
-            CreativeModeInventoryScreen creative = MC.screen instanceof CreativeModeInventoryScreen screen ? screen : null;
-            for (GuiEventListener child : MC.screen.children()) {
-                if (creative == null || child != creative.searchBox) arr.add(widgetToJson(child));
-            }
-            if (creative != null) appendCreativeElements(creative, arr::add);
-            return arr;
-        });
+        return ScriptEngine.submitToGameThread(GuiApi::describeElements);
+    }
+
+    private static JsonArray describeElements() {
+        JsonArray entries = new JsonArray();
+        if (MC.screen == null) return entries;
+        CreativeModeInventoryScreen creative = MC.screen instanceof CreativeModeInventoryScreen screen ? screen : null;
+        for (GuiEventListener child : MC.screen.children()) {
+            if (creative == null || child != creative.searchBox) entries.add(widgetToJson(child));
+        }
+        if (creative != null) appendCreativeElements(creative, entries::add);
+        return entries;
     }
 
     private static JsonObject widgetToJson(GuiEventListener w) {
         JsonObject o = new JsonObject();
         o.addProperty("type", w.getClass().getSimpleName());
         if (w instanceof AbstractWidget aw) {
-            o.addProperty("x", aw.getX());
-            o.addProperty("y", aw.getY());
-            o.addProperty("width", aw.getWidth());
-            o.addProperty("height", aw.getHeight());
+            setBounds(o, aw.getX(), aw.getY(), aw.getWidth(), aw.getHeight());
             o.addProperty("text", aw.getMessage().getString());
             o.addProperty("active", aw.active);
             o.addProperty("visible", aw.visible);
@@ -221,34 +136,70 @@ public final class GuiApi {
         return o;
     }
 
+    private static void setBounds(JsonObject entry, int x, int y, int width, int height) {
+        entry.addProperty("x", x);
+        entry.addProperty("y", y);
+        entry.addProperty("width", width);
+        entry.addProperty("height", height);
+        entry.addProperty("guiX", x);
+        entry.addProperty("guiY", y);
+        var window = MC.getWindow();
+        double scaleX = (double) window.getWidth() / window.getGuiScaledWidth();
+        double scaleY = (double) window.getHeight() / window.getGuiScaledHeight();
+        int left = (int) Math.ceil(x * scaleX);
+        int top = (int) Math.ceil(y * scaleY);
+        entry.addProperty("pxX", left);
+        entry.addProperty("pxY", top);
+        entry.addProperty("pxWidth", (int) Math.ceil((x + width) * scaleX) - left);
+        entry.addProperty("pxHeight", (int) Math.ceil((y + height) * scaleY) - top);
+    }
+
     public static Scriptable getElements(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+        return (Scriptable) toJs(cx, thisObj, enumerateWidgetsJson());
+    }
+
+    private static Object toJs(Context cx, Scriptable scope, JsonElement entry) {
+        if (entry.isJsonArray()) {
+            NativeArray array = (NativeArray) cx.newArray(scope, 0);
+            int index = 0;
+            for (JsonElement element : entry.getAsJsonArray()) {
+                array.put(cx, index++, array, toJs(cx, scope, element));
+            }
+            return array;
+        }
+        if (entry.isJsonObject()) {
+            Scriptable obj = cx.newObject(scope);
+            entry.getAsJsonObject().entrySet().forEach(property ->
+                    obj.put(cx, property.getKey(), obj, toJs(cx, scope, property.getValue())));
+            return obj;
+        }
+        var value = entry.getAsJsonPrimitive();
+        if (value.isBoolean()) return value.getAsBoolean();
+        if (value.isNumber()) return value.getAsInt();
+        return value.getAsString();
+    }
+
+    public static boolean clickElement(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+        if (args.length == 0 || !(args[0] instanceof Number number)) return false;
+        int index = number.intValue();
+        if (index < 0 || index != number.doubleValue()) return false;
+        int button = args.length > 1 ? InputInjector.parseMouseButton(cx.toString(args[1])) : 0;
         return ScriptEngine.submitToGameThread(() -> {
-            NativeArray arr = (NativeArray) cx.newArray(thisObj, 0);
-            if (MC.screen == null) return arr;
-            CreativeModeInventoryScreen creative = MC.screen instanceof CreativeModeInventoryScreen screen ? screen : null;
-            int idx = 0;
-            for (GuiEventListener child : MC.screen.children()) {
-                if (creative == null || child != creative.searchBox) {
-                    arr.put(cx, idx++, arr, widgetToJs(cx, thisObj, child));
-                }
+            JsonArray entries = describeElements();
+            if (index >= entries.size()) return false;
+            JsonObject entry = entries.get(index).getAsJsonObject();
+            if (button == 0 && MC.screen instanceof CreativeModeInventoryScreen creative
+                    && "CreativeModeTab".equals(entry.get("type").getAsString())) {
+                var id = net.minecraft.resources.ResourceLocation.tryParse(entry.get("id").getAsString());
+                creative.selectTab(BuiltInRegistries.CREATIVE_MODE_TAB.get(id));
+                return true;
             }
-            if (creative != null) {
-                JsonArray entries = new JsonArray();
-                appendCreativeElements(creative, entries::add);
-                for (var entry : entries) {
-                    Scriptable obj = cx.newObject(thisObj);
-                    entry.getAsJsonObject().entrySet().forEach(property -> {
-                        var value = property.getValue().getAsJsonPrimitive();
-                        Object jsValue;
-                        if (value.isBoolean()) jsValue = value.getAsBoolean();
-                        else if (value.isNumber()) jsValue = value.getAsInt();
-                        else jsValue = value.getAsString();
-                        obj.put(cx, property.getKey(), obj, jsValue);
-                    });
-                    arr.put(cx, idx++, arr, obj);
-                }
-            }
-            return arr;
+            if (!entry.has("guiX") || (entry.has("visible") && !entry.get("visible").getAsBoolean())
+                    || (entry.has("active") && !entry.get("active").getAsBoolean())) return false;
+            double x = entry.get("guiX").getAsInt() + entry.get("width").getAsInt() / 2.0;
+            double y = entry.get("guiY").getAsInt() + entry.get("height").getAsInt() / 2.0;
+            InputInjector.clickAtGui(x, y, button);
+            return true;
         });
     }
 
@@ -278,10 +229,7 @@ public final class GuiApi {
             JsonObject entry = new JsonObject();
             entry.addProperty("type", "CreativeSlot");
             entry.addProperty("slot", i);
-            entry.addProperty("x", screen.getGuiLeft() + slot.x);
-            entry.addProperty("y", screen.getGuiTop() + slot.y);
-            entry.addProperty("width", 16);
-            entry.addProperty("height", 16);
+            setBounds(entry, screen.getGuiLeft() + slot.x, screen.getGuiTop() + slot.y, 16, 16);
             entry.addProperty("count", stack.getCount());
             if (!stack.isEmpty()) {
                 entry.addProperty("id", BuiltInRegistries.ITEM.getKey(stack.getItem()).toString());
@@ -289,21 +237,6 @@ public final class GuiApi {
             }
             append.accept(entry);
         }
-    }
-
-    private static Scriptable widgetToJs(Context cx, Scriptable scope, GuiEventListener w) {
-        Scriptable o = cx.newObject(scope);
-        o.put(cx, "type", o, w.getClass().getSimpleName());
-        if (w instanceof AbstractWidget aw) {
-            o.put(cx, "x", o, aw.getX());
-            o.put(cx, "y", o, aw.getY());
-            o.put(cx, "width", o, aw.getWidth());
-            o.put(cx, "height", o, aw.getHeight());
-            o.put(cx, "text", o, aw.getMessage().getString());
-            o.put(cx, "active", o, aw.active);
-            o.put(cx, "visible", o, aw.visible);
-        }
-        return o;
     }
 
     public static boolean clickButton(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
@@ -323,8 +256,7 @@ public final class GuiApi {
             JsonObject info = new JsonObject();
             info.addProperty("type", found.getClass().getSimpleName());
             info.addProperty("text", found.getMessage().getString());
-            info.addProperty("x", found.getX());
-            info.addProperty("y", found.getY());
+            setBounds(info, found.getX(), found.getY(), found.getWidth(), found.getHeight());
             screen.mouseClicked(cx2, cy2, 0);
             if (MC.screen == screen) {
                 screen.mouseReleased(cx2, cy2, 0);

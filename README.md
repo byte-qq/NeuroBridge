@@ -10,40 +10,48 @@ Put the NeuroBridge JAR and Rhino in your instance’s `mods/` folder. Rhino mus
 
 > The listener carries MCP JSON-RPC messages over a raw TCP socket, which is not one of the two standard MCP transports (stdio and Streamable HTTP). A desktop MCP client cannot connect to it directly; it needs a small stdio↔TCP bridge. The supported interface for now is the MCP methods themselves: `initialize`, `ping`, `tools/list`, `tools/call`.
 
-## Connect an API
+## Connect an MCP client
 
-AI is off by default. In your instance’s `config/neurobridge.json`, add these fields to the existing JSON object and replace the example values:
+Launch Minecraft with NeuroBridge. The mod serves MCP protocol `2024-11-05` (reported by `initialize` and in `tools/list` metadata) over newline-delimited JSON-RPC on loopback TCP. This connection uses neither TLS nor authentication. The Node.js adapter exposes it as standard MCP stdio on the same machine.
+
+The server accepts only loopback addresses. MCP scripts can call the game APIs with Java interop disabled.
+
+For [Cursor](https://cursor.com/docs/mcp), add this to `.cursor/mcp.json` and replace the adapter path with the absolute path to your checkout. The port must match `mcpPort`.
 
 ```json
 {
-  "aiEnabled": true,
-  "aiEndpoint": "https://api.example.com/v1/chat/completions",
-  "aiModel": "provider/model-id"
+  "mcpServers": {
+    "neurobridge": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["C:/path/to/NeuroBridge/scripts/mcp-stdio.mjs", "25566"]
+    }
+  }
 }
 ```
 
-For a hosted API, set the `NEUROBRIDGE_AI_KEY` environment variable or the local `aiApiKey` config field. Restart the launcher and game after changing the environment. For local Ollama, use `http://localhost:11434/v1/chat/completions` and an installed model. A keyless LAN server also needs `"aiAllowNoApiKey": true`.
+From the checkout, list the tools with [MCP Inspector](https://github.com/modelcontextprotocol/inspector).
 
-In a world, run `/nb eval mc.log(mc.ai.ask("Reply with OK"))` and check `logs/latest.log` for the reply.
+```sh
+npx --yes @modelcontextprotocol/inspector --cli node scripts/mcp-stdio.mjs --method tools/list
+```
 
 ## Commands
 
 | Command | What it does |
 | --- | --- |
 | `/nb status` | Show MCP, Baritone, and script status |
-| `/nb reload` | Reload `config/neurobridge.json` |
+| `/nb reload` | Reload the local config |
 | `/nb eval <js>` | Run JavaScript |
-| `/nb ai <task>` | Send the task and a game snapshot to the model, then run the generated script |
-| `/nb aivision <task>` | Same as `/nb ai`, attaching a live downscaled game screenshot |
-| `/nb abort` or `/nb ai stop` | Cancel the AI request, script, and script navigation |
-
-`/nb ai` can ask for up to two repairs after an error or failed `br.waitUntil()`. The initial request and repairs share `aiMaxCallsPerScript` (default 3). Actions already taken in the world still apply.
+| `/nb abort` | Cancel the script and script navigation |
 
 ## Scripting
 
-- `mc.ai.isConfigured()` checks local settings. `mc.ai.ask(prompt, systemOrOptions?)` returns an answer (pass `{ screenshot: true }` to attach a live game screenshot). `mc.ai.planJs(task, opts?)` returns generated code for review.
-- `mc.player` and `mc.world` cover player actions and world queries. `mc.gui.screenshotBase64(maxWidth?, grid?)` captures a scaled PNG screenshot. Use `br.gotoNear()` and `br.waitUntil()` for navigation. MCP clients can discover tools with `tools/list`.
+- `mc.player` and `mc.world` cover player actions and world queries. Use `br.gotoNear()` and `br.waitUntil()` for navigation. MCP clients can discover tools with `tools/list`.
 - In creative mode, `mc.inv.creativeGive(id, count?, slot?)` gives an item and `mc.inv.creativeClear(slot?)` clears one slot or the entire inventory. Player slot indices start at 0. `mc.gui.creativeSearch(query)` searches the open creative picker by name or registry ID.
+- JS exposes `mc.gui.screenshotBase64(maxWidth?, grid?)` for local capture. MCP tool `gui/screenshot` returns a base64 PNG sized to `maxWidth` (default 960, range 1–1920). The response includes image dimensions, source dimensions, and horizontal `scale = sourceWidth / width`. Pass `grid: false` to hide the grid. Grid labels are framebuffer coordinates. For clicks, map image coordinates using `floor((x + 0.5) * inputWidth / width)` and `floor((y + 0.5) * inputHeight / height)`.
+- Click, drag, and scroll use framebuffer pixels. Widget bounds include GUI coordinates (`guiX`, `guiY`, `width`, `height`) and framebuffer coordinates (`pxX`, `pxY`, `pxWidth`, `pxHeight`). Legacy `x` and `y` are GUI coordinates. In JS, `mc.gui.clickElement(index, button?)` clicks an entry from the current `mc.gui.getElements()` list.
+- Each script starts in a fresh Rhino scope. MCP `script/eval` uses `mcpEvalTimeoutSeconds` (default 120) from `config/neurobridge.json` and automatically aborts the run on timeout.
 
 ## Build
 

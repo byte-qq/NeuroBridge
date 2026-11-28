@@ -78,30 +78,30 @@ public final class PlayerApi {
 
     public static void forward(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         int ticks = args.length > 0 ? ((Number) args[0]).intValue() : 10;
-        PlayerController.get().setForward(true);
+        ScriptEngine.submitToGameThread(() -> PlayerController.get().setForward(true));
         ScriptEngine.waitTicks(ticks);
-        PlayerController.get().setForward(false);
+        ScriptEngine.submitToGameThread(() -> PlayerController.get().setForward(false));
     }
 
     public static void back(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         int ticks = args.length > 0 ? ((Number) args[0]).intValue() : 10;
-        PlayerController.get().setBackward(true);
+        ScriptEngine.submitToGameThread(() -> PlayerController.get().setBackward(true));
         ScriptEngine.waitTicks(ticks);
-        PlayerController.get().setBackward(false);
+        ScriptEngine.submitToGameThread(() -> PlayerController.get().setBackward(false));
     }
 
     public static void left(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         int ticks = args.length > 0 ? ((Number) args[0]).intValue() : 10;
-        PlayerController.get().setLeft(true);
+        ScriptEngine.submitToGameThread(() -> PlayerController.get().setLeft(true));
         ScriptEngine.waitTicks(ticks);
-        PlayerController.get().setLeft(false);
+        ScriptEngine.submitToGameThread(() -> PlayerController.get().setLeft(false));
     }
 
     public static void right(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         int ticks = args.length > 0 ? ((Number) args[0]).intValue() : 10;
-        PlayerController.get().setRight(true);
+        ScriptEngine.submitToGameThread(() -> PlayerController.get().setRight(true));
         ScriptEngine.waitTicks(ticks);
-        PlayerController.get().setRight(false);
+        ScriptEngine.submitToGameThread(() -> PlayerController.get().setRight(false));
     }
 
     public static void strafe(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
@@ -118,29 +118,29 @@ public final class PlayerApi {
     }
 
     public static void jump(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        PlayerController.get().setJumpOnce();
+        ScriptEngine.submitToGameThread(() -> PlayerController.get().setJumpOnce());
         ScriptEngine.waitTicks(2);
     }
 
     public static void jumpHold(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         int ticks = args.length > 0 ? ((Number) args[0]).intValue() : 10;
-        PlayerController.get().setJumpHold(true);
+        ScriptEngine.submitToGameThread(() -> PlayerController.get().setJumpHold(true));
         ScriptEngine.waitTicks(ticks);
-        PlayerController.get().setJumpHold(false);
+        ScriptEngine.submitToGameThread(() -> PlayerController.get().setJumpHold(false));
     }
 
     public static void sneak(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         boolean on = args.length == 0 || cx.toBoolean(args[0]);
-        PlayerController.get().setSneak(on);
+        ScriptEngine.submitToGameThread(() -> PlayerController.get().setSneak(on));
     }
 
     public static void sprint(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         boolean on = args.length == 0 || cx.toBoolean(args[0]);
-        PlayerController.get().setSprinting(on);
+        ScriptEngine.submitToGameThread(() -> PlayerController.get().setSprinting(on));
     }
 
     public static void stopSprint(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        PlayerController.get().setSprinting(false);
+        ScriptEngine.submitToGameThread(() -> PlayerController.get().setSprinting(false));
     }
 
     // ==================== Rotation ====================
@@ -586,7 +586,7 @@ public final class PlayerApi {
             return k != null ? k.toString() : "unknown";
         });
 
-        PlayerController.get().startUseItem();
+        ScriptEngine.submitToGameThread(() -> PlayerController.get().startUseItem());
         boolean sawUsing = false;
         for (int i = 0; i < 60 && !ScriptEngine.get().isAborted(); i++) {
             ScriptEngine.waitTicks(1);
@@ -596,7 +596,7 @@ public final class PlayerApi {
             int curHunger = ScriptEngine.submitToGameThread(() -> MC.player != null ? MC.player.getFoodData().getFoodLevel() : hungerBefore);
             if (curHunger > hungerBefore && !using) break;
         }
-        PlayerController.get().stopUseItem();
+        ScriptEngine.submitToGameThread(() -> PlayerController.get().stopUseItem());
         ScriptEngine.waitTicks(1);
 
         if (restorePrevSlot && prevSelected >= 0 && prevSelected < 9) {
@@ -1050,7 +1050,7 @@ public final class PlayerApi {
         });
         if (placePos == null) return false;
         setPitch(cx, thisObj, new Object[]{90}, funObj);
-        PlayerController.get().setJumpOnce();
+        ScriptEngine.submitToGameThread(() -> PlayerController.get().setJumpOnce());
         for (int t = 0; t < 7; t++) {
             ScriptEngine.waitTicks(1);
             boolean cleared = ScriptEngine.submitToGameThread(() ->

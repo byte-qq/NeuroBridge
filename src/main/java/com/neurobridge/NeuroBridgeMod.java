@@ -57,6 +57,11 @@ public final class NeuroBridgeMod {
     }
 
     @SubscribeEvent
+    public void onRenderTick(TickEvent.RenderTickEvent event) {
+        if (event.phase == TickEvent.Phase.END) McpServer.get().onRenderFrame();
+    }
+
+    @SubscribeEvent
     public void onPlayerLogout(ClientPlayerNetworkEvent.LoggingOut event) {
         ScriptEngine.get().abort();
         PlayerController.get().stopAll();

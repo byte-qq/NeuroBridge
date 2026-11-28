@@ -1,8 +1,6 @@
 package com.neurobridge.script;
 
 import com.mojang.logging.LogUtils;
-import com.neurobridge.ai.AiClient;
-import com.neurobridge.api.AiApi;
 import com.neurobridge.api.GuiApi;
 import com.neurobridge.api.InventoryApi;
 import com.neurobridge.api.McRootApi;
@@ -29,26 +27,14 @@ public final class ScriptEngine {
     private static final ScriptEngine INSTANCE = new ScriptEngine();
     private static final long MAX_JS_SLICE_NANOS = TimeUnit.SECONDS.toNanos(10);
     private static final long GAME_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(15);
-    private static final int MAX_PLAN_RETRIES = 2;
+    private static final long STALE_WORKER_NANOS = TimeUnit.SECONDS.toNanos(30);
+    private static final long ABORT_GRACE_NANOS = TimeUnit.SECONDS.toNanos(2);
 
-    public record PlanFailure(String previousCode, String error) {}
-
-    @FunctionalInterface
-    public interface ScriptPlanner {
-        String generate(PlanFailure failure);
-    }
-
-    private final ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
-        Thread t = new Thread(r, "NeuroBridge-Script");
-        t.setDaemon(true);
-        return t;
-    });
     private final ConcurrentLinkedDeque<Runnable> gameQueue = new ConcurrentLinkedDeque<>();
     private final ThreadLocal<ScriptRun> currentRun = new ThreadLocal<>();
     private final Object tickMonitor = new Object();
     private long clientTicks;
 
-    private ScriptableObject globalScope;
     private boolean initialized;
 
     private volatile ScriptRun activeRun;
@@ -57,7 +43,7 @@ public final class ScriptEngine {
     private volatile String lastError = "";
     private volatile long startedAtMs;
     private volatile long finishedAtMs;
-    private volatile StringBuilder logBuffer = new StringBuilder();
+    private volatile StringBuffer logBuffer = new StringBuffer();
 
     private ScriptEngine() {}
 
@@ -67,9 +53,9 @@ public final class ScriptEngine {
 
     public synchronized void initialize() {
         if (this.initialized) return;
-        Context cx = Context.enter();
         try {
-            this.globalScope = createScope(cx, false);
+            // This Rhino fork creates an unbound context and has no Context.exit().
+            createScope(Context.enter(), false);
             this.initialized = true;
             LOGGER.info("NeuroBridge ScriptEngine initialized.");
         } catch (Exception e) {
@@ -77,8 +63,8 @@ public final class ScriptEngine {
         }
     }
 
-    private static ScriptableObject createScope(Context cx, boolean generated) throws NoSuchMethodException {
-        ScriptableObject scope = generated ? cx.initSafeStandardObjects() : cx.initStandardObjects();
+    private static ScriptableObject createScope(Context cx, boolean mcp) throws NoSuchMethodException {
+        ScriptableObject scope = mcp ? cx.initSafeStandardObjects() : cx.initStandardObjects();
         ScriptableObject mcObj = (ScriptableObject) cx.newObject(scope);
         bindFunctions(cx, mcObj, McRootApi.FUNCTIONS, McRootApi.class);
         ScriptableObject.putProperty(scope, "mc", mcObj, cx);
@@ -100,10 +86,6 @@ public final class ScriptEngine {
         ScriptableObject guiObj = (ScriptableObject) cx.newObject(scope);
         bindFunctions(cx, guiObj, GuiApi.FUNCTIONS, GuiApi.class);
         ScriptableObject.putProperty(mcObj, "gui", guiObj, cx);
-
-        ScriptableObject aiObj = (ScriptableObject) cx.newObject(scope);
-        bindFunctions(cx, aiObj, AiApi.FUNCTIONS, AiApi.class);
-        ScriptableObject.putProperty(mcObj, "ai", aiObj, cx);
 
         ScriptableObject brObj = (ScriptableObject) cx.newObject(scope);
         bindFunctions(cx, brObj, BaritoneBridge.FUNCTIONS, BaritoneBridge.class);
@@ -132,6 +114,7 @@ public final class ScriptEngine {
 
     public boolean isAborted() {
         ScriptRun run = currentRun.get();
+        recordWorkerActivity(run);
         return Thread.currentThread().isInterrupted() || (run != null && run.cancelled);
     }
 
@@ -152,170 +135,158 @@ public final class ScriptEngine {
     }
 
     public void appendLog(String line) {
-        StringBuilder buf = this.logBuffer;
-        if (buf != null && buf.length() < 32768) {
-            buf.append(line).append('\n');
+        StringBuffer buf = this.logBuffer;
+        checkCancelled(currentRun.get());
+        synchronized (buf) {
+            int remaining = 32768 - buf.length();
+            if (remaining > 0) {
+                buf.append(line, 0, Math.min(line.length(), remaining - 1)).append('\n');
+            }
         }
         LOGGER.info("[Script] {}", line);
     }
 
     public String drainLogs() {
-        StringBuilder buf = this.logBuffer;
-        return buf != null ? buf.toString() : "";
+        return logBuffer.toString();
     }
 
     /**
      * Evaluate JS code synchronously and return its string result (prefixed by logs if any).
      */
-    public String evalSync(String code) throws Exception {
-        Future<String> fut = startScript(code);
-        return fut.get();
+    public String evalMcpSync(String code) throws Exception {
+        int timeout = Math.max(1, NeuroConfig.get().mcpEvalTimeoutSeconds);
+        ScriptRun run = startRun(code, true);
+        try {
+            return run.result.get(timeout, TimeUnit.SECONDS);
+        } catch (TimeoutException e) {
+            abort(run);
+            try {
+                run.result.get(ABORT_GRACE_NANOS, TimeUnit.NANOSECONDS);
+            } catch (ExecutionException finished) {
+                // The worker exited after cancellation.
+            } catch (TimeoutException stillRunning) {
+                discardRun(run, "still running after the MCP eval cancellation grace period");
+            } catch (InterruptedException interrupted) {
+                discardRun(run, "interrupted while waiting for the worker to exit");
+                Thread.currentThread().interrupt();
+                throw interrupted;
+            }
+            throw new TimeoutException("Script timed out after " + timeout + " seconds and was aborted.");
+        } catch (InterruptedException e) {
+            abort(run);
+            Thread.currentThread().interrupt();
+            throw e;
+        }
     }
 
     /**
      * Start JS execution asynchronously.
      */
     public Future<String> startScript(String code) {
-        return startRun(failure -> code, false);
+        return startRun(code, false).result;
     }
 
-    /** Reserves the script slot while generating a script, so abort covers both phases. */
-    public CompletableFuture<String> startPlannedScript(ScriptPlanner plan) {
-        return startRun(plan, true);
+    public Future<String> startMcpScript(String code) {
+        return startRun(code, true).result;
     }
 
-    private synchronized CompletableFuture<String> startRun(ScriptPlanner source, boolean generated) {
+    private synchronized ScriptRun startRun(String code, boolean mcp) {
         if (!initialized) initialize();
         if (!initialized) throw new IllegalStateException("Script engine failed to initialize.");
-        if (activeRun != null) {
-            throw new IllegalStateException("Another script is already running. Abort it first.");
+        ScriptRun previous = activeRun;
+        if (previous != null) {
+            long now = System.nanoTime();
+            if (!previous.worker.isAlive()) {
+                discardRun(previous, "worker is no longer alive");
+            } else if (previous.cancelled && now - previous.cancelledAt >= ABORT_GRACE_NANOS) {
+                discardRun(previous, "worker did not exit after cancellation");
+            } else if (now - previous.lastActivity >= STALE_WORKER_NANOS) {
+                discardRun(previous, "worker has made no progress for 30 seconds");
+            } else {
+                throw new IllegalStateException("Another script is already running. Abort it first.");
+            }
         }
-        ScriptRun run = new ScriptRun(generated);
+        ScriptRun run = new ScriptRun();
+        // A stuck worker must not occupy the next run's execution thread.
+        run.worker = new Thread(() -> evaluate(run, code, mcp), "NeuroBridge-Script");
+        run.worker.setDaemon(true);
         this.activeRun = run;
         this.lastResult = "";
         this.lastError = "";
         this.startedAtMs = System.currentTimeMillis();
         this.finishedAtMs = 0L;
-        this.logBuffer = new StringBuilder();
+        this.logBuffer = new StringBuffer();
         TelemetryTracker.get().setProgress("");
 
-        executor.execute(() -> evaluate(run, source));
-        return run.result;
+        try {
+            run.worker.start();
+        } catch (RuntimeException | Error failure) {
+            finishRun(run, "", failure);
+            throw failure;
+        }
+        return run;
     }
 
-    private void evaluate(ScriptRun run, ScriptPlanner source) {
-        synchronized (this) {
-            run.worker = Thread.currentThread();
-        }
+    private void evaluate(ScriptRun run, String code, boolean mcp) {
         currentRun.set(run);
         String output = "";
         Throwable error = null;
         try {
             checkCancelled(run);
-            String result = run.generated ? evaluatePlan(run, source) : evaluateJs(run, source.generate(null));
+            Context cx = new InterruptibleContext(run);
+            if (mcp) cx.setClassShutter((name, type) -> false);
+            ScriptableObject scope = createScope(cx, mcp);
+            Object res = cx.evaluateString(scope, code, mcp ? "<mcp>" : "<nb eval>", 1, null);
+            checkCancelled(run);
+            String result = (res == null || res == Undefined.instance) ? "undefined" : cx.toString(res);
             output = drainLogs() + result;
         } catch (Throwable t) {
-            error = unwrapScriptFailure(t);
+            error = (t instanceof WrappedException we) ? we.getWrappedException()
+                    : (t instanceof InvocationTargetException ite && ite.getCause() != null) ? ite.getCause()
+                    : t;
         } finally {
             currentRun.remove();
-            synchronized (this) {
-                run.worker = null;
-            }
-            String result = output;
-            Throwable failure = error;
-            gameQueue.add(() -> finishRun(run, result, failure));
+            finishRun(run, output, error);
         }
     }
 
-    private String evaluatePlan(ScriptRun run, ScriptPlanner planner) throws NoSuchMethodException {
-        PlanFailure feedback = null;
-        for (int retries = 0; ; retries++) {
-            checkCancelled(run);
-            String code = planner.generate(feedback);
-            run.navigationFailure = null;
-            String error;
-            try {
-                String result = evaluateJs(run, code);
-                if (run.navigationFailure == null) return result;
-                error = run.navigationFailure;
-            } catch (RuntimeException | ScriptStopped failure) {
-                checkCancelled(run);
-                error = failure.getClass().getSimpleName() + ": " + failure.getMessage();
-                if (run.navigationFailure != null) error += "\n" + run.navigationFailure;
-            }
-            error = AiClient.redactCredentials(error);
-            if (retries >= MAX_PLAN_RETRIES || run.aiCalls >= NeuroConfig.get().aiMaxCallsPerScript) {
-                throw new IllegalStateException(error);
-            }
-            feedback = new PlanFailure(AiClient.redactCredentials(code), error);
-            submitToGameThread(() -> {
-                releaseInput(run, true);
-                run.inputReleased = false;
-            });
-        }
-    }
-
-    private String evaluateJs(ScriptRun run, String code) throws NoSuchMethodException {
-        checkCancelled(run);
-        Context cx = new InterruptibleContext(run);
-        if (run.generated) cx.setClassShutter((name, type) -> false);
-        ScriptableObject scope = run.generated ? createScope(cx, true) : globalScope;
-        Scriptable execScope = cx.newObject(scope);
-        execScope.setPrototype(scope);
-        execScope.setParentScope(null);
-        Object res = cx.evaluateString(execScope, code, run.generated ? "<ai>" : "<mcp>", 1, null);
-        checkCancelled(run);
-        return (res == null || res == Undefined.instance) ? "undefined" : cx.toString(res);
-    }
-
-    private static Throwable unwrapScriptFailure(Throwable failure) {
-        if (failure instanceof WrappedException wrapped) return wrapped.getWrappedException();
-        if (failure instanceof InvocationTargetException invocation && invocation.getCause() != null) {
-            return invocation.getCause();
-        }
-        return failure;
-    }
-
-    private void finishRun(ScriptRun run, String result, Throwable failure) {
-        boolean cancelled;
-        String message;
-        synchronized (this) {
-            cancelled = run.cancelled;
-            try {
-                releaseInput(run, cancelled || failure != null);
-            } catch (Exception cleanupError) {
-                LOGGER.warn("Could not release script input", cleanupError);
-                if (failure == null) failure = cleanupError;
-            }
-            message = cancelled ? "Script aborted"
-                    : failure == null ? "" : failure.getClass().getSimpleName() + ": " + failure.getMessage();
-            this.lastResult = message.isEmpty() ? result : "";
-            this.lastError = message;
-            this.finishedAtMs = System.currentTimeMillis();
-            this.activeRun = null;
-        }
+    private synchronized void finishRun(ScriptRun run, String result, Throwable failure) {
+        if (activeRun != run) return;
+        // Queue game-thread cleanup before the next run can enqueue any actions.
+        if (!run.cancelled) gameQueue.add(() -> releaseInput(run, failure != null));
+        String message = run.cancelled ? "Script aborted"
+                : failure == null ? "" : failure.getClass().getSimpleName() + ": " + failure.getMessage();
+        this.lastResult = message.isEmpty() ? result : "";
+        this.lastError = message;
+        this.finishedAtMs = System.currentTimeMillis();
+        this.activeRun = null;
         if (!message.isEmpty()) run.result.completeExceptionally(new RuntimeException(message, failure));
         else run.result.complete(result);
         TelemetryTracker.get().onScriptFinished();
     }
 
-    public boolean abort() {
-        ScriptRun run;
-        ScriptRun navigator;
-        synchronized (this) {
-            run = activeRun;
-            navigator = navigationOwner;
-            if (run != null) {
-                run.cancelled = true;
-                if (run.worker != null) run.worker.interrupt();
-            }
-        }
-        if (run == null && navigator == null) return false;
-        runUnownedOnGameThread(() -> {
-            if (run != null && activeRun == run) releaseInput(run, true);
-            if (navigator != null && (run == null || navigator != run)) stopNavigation(navigator);
-        });
-        return true;
+    private synchronized void discardRun(ScriptRun run, String reason) {
+        if (activeRun != run) return;
+        LOGGER.warn("Discarding active script run: {}", reason);
+        abort(run);
+        finishRun(run, "", null);
+    }
+
+    private synchronized void abort(ScriptRun run) {
+        // A timed-out request only owns its own run, even if another run started meanwhile.
+        if (activeRun != run || run.cancelled) return;
+        run.cancelledAt = System.nanoTime();
+        run.cancelled = true;
+        gameQueue.add(() -> releaseInput(run, true));
+        run.worker.interrupt();
+    }
+
+    public synchronized boolean abort() {
+        ScriptRun run = activeRun;
+        ScriptRun navigator = navigationOwner;
+        if (run != null) abort(run);
+        if (navigator != null && navigator != run) gameQueue.add(() -> stopNavigation(navigator));
+        return run != null || navigator != null;
     }
 
     static void claimNavigation() {
@@ -324,13 +295,6 @@ public final class ScriptEngine {
 
     static void clearNavigationOwner() {
         INSTANCE.navigationOwner = null;
-    }
-
-    static void recordNavigationFailure(String reason, String detail) {
-        ScriptRun run = INSTANCE.currentRun.get();
-        if (run != null && run.generated && run.navigationFailure == null) {
-            run.navigationFailure = "br.waitUntil failed (" + reason + "): " + detail;
-        }
     }
 
     private void stopNavigation(ScriptRun run) {
@@ -492,33 +456,27 @@ public final class ScriptEngine {
         if (run != null) run.jsDeadline = System.nanoTime() + MAX_JS_SLICE_NANOS;
     }
 
-    public static void consumeAiCall(int limit) {
-        ScriptRun run = INSTANCE.currentRun.get();
-        if (run == null) return;
-        checkCancelled(run);
-        if (run.aiCalls >= limit) throw new IllegalStateException("AI call limit reached for this script.");
-        run.aiCalls++;
-    }
-
     private static void checkCancelled(ScriptRun run) {
         if (Thread.currentThread().isInterrupted() || (run != null && run.cancelled)) {
             throw new ScriptStopped("Script aborted");
+        }
+        recordWorkerActivity(run);
+    }
+
+    private static void recordWorkerActivity(ScriptRun run) {
+        if (run != null && Thread.currentThread() == run.worker) {
+            run.lastActivity = System.nanoTime();
         }
     }
 
     private static final class ScriptRun {
         final CompletableFuture<String> result = new CompletableFuture<>();
-        final boolean generated;
         volatile boolean cancelled;
+        volatile long lastActivity = System.nanoTime();
         Thread worker;
+        long cancelledAt;
         long jsDeadline;
-        int aiCalls;
         boolean inputReleased;
-        String navigationFailure;
-
-        ScriptRun(boolean generated) {
-            this.generated = generated;
-        }
     }
 
     private static final class InterruptibleContext extends Context {

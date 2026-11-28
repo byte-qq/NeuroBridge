@@ -78,16 +78,16 @@ public final class InputInjector {
     }
 
     /**
-     * Converts pixel coordinates (screenshot space) into GUI-scaled coordinates for Screen callbacks.
+     * Converts framebuffer pixels into GUI-scaled coordinates for Screen callbacks.
      */
     private static double toGuiX(Minecraft mc, double pixelX) {
-        double screenW = mc.getWindow().getScreenWidth();
+        double screenW = mc.getWindow().getWidth();
         double guiW = mc.getWindow().getGuiScaledWidth();
         return screenW > 0 ? pixelX * (guiW / screenW) : pixelX;
     }
 
     private static double toGuiY(Minecraft mc, double pixelY) {
-        double screenH = mc.getWindow().getScreenHeight();
+        double screenH = mc.getWindow().getHeight();
         double guiH = mc.getWindow().getGuiScaledHeight();
         return screenH > 0 ? pixelY * (guiH / screenH) : pixelY;
     }

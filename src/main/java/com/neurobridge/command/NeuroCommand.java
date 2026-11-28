@@ -3,8 +3,6 @@ package com.neurobridge.command;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
-import com.neurobridge.ai.AiClient;
-import com.neurobridge.ai.AiPlanner;
 import com.neurobridge.config.NeuroConfig;
 import com.neurobridge.mcp.McpServer;
 import com.neurobridge.script.BaritoneBridge;
@@ -51,22 +49,18 @@ public final class NeuroCommand {
                             ctx.getSource().sendSuccess(() -> Component.literal("§a[NeuroBridge] Port set to " + p), false);
                             return 1;
                         })))
-                .then(Commands.literal("abort").executes(ctx -> abort(ctx.getSource())))
-                .then(Commands.literal("reload").executes(ctx -> {
-                    NeuroConfig.load();
-                    NeuroConfig cfg = NeuroConfig.get();
-                    ctx.getSource().sendSuccess(() -> Component.literal(String.format(
-                            "§a[NeuroBridge] Config reloaded (aiEnabled=%s, aiVision=%s, maxTokens=%d)",
-                            cfg.aiEnabled, cfg.aiVision, cfg.aiMaxTokens)), false);
+                .then(Commands.literal("abort").executes(ctx -> {
+                    boolean ok = ScriptEngine.get().abort();
+                    ctx.getSource().sendSuccess(() -> Component.literal(ok
+                            ? "§e[NeuroBridge] Cancellation requested"
+                            : "§7[NeuroBridge] No script or script navigation running"), false);
                     return 1;
                 }))
-                .then(Commands.literal("ai")
-                        .then(Commands.literal("stop").executes(ctx -> abort(ctx.getSource())))
-                        .then(Commands.argument("task", StringArgumentType.greedyString()).executes(ctx ->
-                                runAi(ctx.getSource(), StringArgumentType.getString(ctx, "task"), null))))
-                .then(Commands.literal("aivision")
-                        .then(Commands.argument("task", StringArgumentType.greedyString()).executes(ctx ->
-                                runAi(ctx.getSource(), StringArgumentType.getString(ctx, "task"), Boolean.TRUE))))
+                .then(Commands.literal("reload").executes(ctx -> {
+                    NeuroConfig.load();
+                    ctx.getSource().sendSuccess(() -> Component.literal("§a[NeuroBridge] Config reloaded"), false);
+                    return 1;
+                }))
                 .then(Commands.literal("eat").executes(ctx -> runQuickScript(ctx.getSource(), "eatSmart", "mc.log(JSON.stringify(mc.player.eatSmart()))")))
                 .then(Commands.literal("sleep").executes(ctx -> runQuickScript(ctx.getSource(), "sleepNearestBed", "mc.log(JSON.stringify(mc.player.sleepNearestBed(32, true)))")))
                 .then(Commands.literal("eval")
@@ -80,39 +74,6 @@ public final class NeuroCommand {
                             }
                             return 1;
                         })));
-    }
-
-    private static int abort(CommandSourceStack src) {
-        boolean ok = ScriptEngine.get().abort();
-        src.sendSuccess(() -> Component.literal(ok
-                ? "§e[NeuroBridge] Cancellation requested"
-                : "§7[NeuroBridge] No AI request, script or script navigation running"), false);
-        return 1;
-    }
-
-    private static int runAi(CommandSourceStack src, String task, Boolean visionOverride) {
-        try {
-            AiClient.requireConfigured();
-            ScriptEngine.get().startPlannedScript(failure -> {
-                if (failure != null) {
-                    ScriptEngine.runOnGameThread(() -> src.sendSuccess(
-                            () -> Component.literal("§e[NeuroBridge] AI script failed. Asking for a fix: "
-                                    + failure.error()), false));
-                }
-                String code = AiPlanner.generate(task, failure, visionOverride, false, 960);
-                ScriptEngine.runOnGameThread(() -> src.sendSuccess(
-                        () -> Component.literal("§a[NeuroBridge] AI script started"), false));
-                return code;
-            }).whenComplete((result, failure) -> {
-                if (failure != null) ScriptEngine.runOnGameThread(() ->
-                        src.sendFailure(Component.literal("§c[NeuroBridge] " + failure.getMessage())));
-            });
-            src.sendSuccess(() -> Component.literal("§b[NeuroBridge] Thinking..."), false);
-            return 1;
-        } catch (IllegalStateException | AiClient.AiException e) {
-            src.sendFailure(Component.literal("§c[NeuroBridge] " + e.getMessage()));
-            return 0;
-        }
     }
 
     private static int runQuickScript(CommandSourceStack src, String label, String code) {

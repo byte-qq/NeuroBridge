@@ -17,19 +17,10 @@ public final class NeuroConfig {
     public boolean mcpEnabled = true;
     public String mcpHost = "127.0.0.1";
     public int mcpPort = 25566;
+    public int mcpEvalTimeoutSeconds = 120;
     public boolean allowBreak = true;
     public boolean allowPlace = true;
     public boolean quietChat = false;
-    public boolean aiEnabled = false;
-    public String aiEndpoint = "";
-    public String aiModel = "";
-    public String aiReasoningEffort = "";
-    public String aiApiKey = "";
-    public boolean aiAllowNoApiKey = false;
-    public boolean aiVision = false;
-    public int aiTimeoutSec = 30;
-    public int aiMaxTokens = 1024;
-    public int aiMaxCallsPerScript = 3;
 
     public static NeuroConfig get() {
         return instance;
