@@ -6,7 +6,9 @@ Created by **byte-qq**, **Gemini** & **OpenAI Codex** · MIT License
 
 ## Install
 
-Put the NeuroBridge JAR and Rhino in your instance’s `mods/` folder. Baritone is optional. The MCP server starts on `127.0.0.1:25566` and uses newline-delimited JSON-RPC over TCP.
+Put the NeuroBridge JAR and Rhino in your instance’s `mods/` folder. Rhino must be the 1.20.1 build; the exact version this mod is compiled against is pinned as `deps.rhino` in `gradle.properties`. Baritone is optional. The MCP server starts on `127.0.0.1:25566` and uses newline-delimited JSON-RPC over TCP.
+
+> The listener carries MCP JSON-RPC messages over a raw TCP socket, which is not one of the two standard MCP transports (stdio and Streamable HTTP). A desktop MCP client cannot connect to it directly; it needs a small stdio↔TCP bridge. The supported interface for now is the MCP methods themselves: `initialize`, `ping`, `tools/list`, `tools/call`.
 
 ## Connect an API
 

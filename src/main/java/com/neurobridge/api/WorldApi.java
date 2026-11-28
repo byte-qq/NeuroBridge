@@ -69,7 +69,9 @@ public final class WorldApi {
     }
 
     private static String normalizeBlockFilter(String id) {
-        return id.contains(":") ? id : ("minecraft:" + id);
+        // Реестровые id всегда в нижнем регистре, поэтому "STONE" должен означать "minecraft:stone".
+        String normalized = id.trim().toLowerCase(java.util.Locale.ROOT);
+        return normalized.contains(":") ? normalized : ("minecraft:" + normalized);
     }
 
     public static String getBlock(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
