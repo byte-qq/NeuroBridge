@@ -82,6 +82,7 @@ Reads do not return a result object. They throw `Error` and end the message with
 - JS exposes `mc.gui.screenshotBase64(maxWidth?, grid?)` for local capture. MCP tool `gui/screenshot` returns a base64 PNG sized to `maxWidth` (default 960, range 1–1920). The response includes image dimensions, source dimensions, and horizontal `scale = sourceWidth / width`. Pass `grid: false` to hide the grid. Grid labels are framebuffer coordinates. For clicks, map image coordinates using `floor((x + 0.5) * inputWidth / width)` and `floor((y + 0.5) * inputHeight / height)`.
 - Click, drag, and scroll use framebuffer pixels. Widget bounds include GUI coordinates (`guiX`, `guiY`, `width`, `height`) and framebuffer coordinates (`pxX`, `pxY`, `pxWidth`, `pxHeight`). Legacy `x` and `y` are GUI coordinates. In JS, `mc.gui.clickElement(index, button?)` clicks an entry from the current `mc.gui.getElements()` list.
 - Each script starts in a fresh Rhino scope. MCP `script/eval` uses `mcpEvalTimeoutSeconds` (default 120) from `config/neurobridge.json` and automatically aborts the run on timeout.
+- Only one script runs at a time, and a second call does not queue. It returns `{ok: false, reason: "engine_busy", running: {source, script, startedAtMs, elapsedMs, progress}, hint}`. Retry only after re-reading the world: a plan made before the previous script finished is usually stale, which is why the engine refuses instead of deferring it.
 
 ### Baritone
 

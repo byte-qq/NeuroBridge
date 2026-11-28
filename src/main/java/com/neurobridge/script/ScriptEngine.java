@@ -224,10 +224,13 @@ public final class ScriptEngine {
             } else if (now - previous.lastActivity >= STALE_WORKER_NANOS) {
                 discardRun(previous, "worker has made no progress for 30 seconds");
             } else {
-                throw new IllegalStateException("Another script is already running. Abort it first.");
+                throw new BusyException(previous);
             }
         }
         ScriptRun run = new ScriptRun();
+        run.code = code;
+        run.mcp = mcp;
+        run.startedAtMs = System.currentTimeMillis();
         // A stuck worker must not occupy the next run's execution thread.
         run.worker = new Thread(() -> evaluate(run, code, mcp), "NeuroBridge-Script");
         run.worker.setDaemon(true);
@@ -492,12 +495,52 @@ public final class ScriptEngine {
 
     private static final class ScriptRun {
         final CompletableFuture<String> result = new CompletableFuture<>();
+        String code = "";
+        boolean mcp;
+        long startedAtMs;
         volatile boolean cancelled;
         volatile long lastActivity = System.nanoTime();
         Thread worker;
         long cancelledAt;
         long jsDeadline;
         boolean inputReleased;
+    }
+
+    /**
+     * Thrown when a run is already in progress. Carries enough context for the caller to choose
+     * between waiting and aborting, instead of only learning that the call failed.
+     */
+    public static final class BusyException extends IllegalStateException {
+        private final String source;
+        private final String scriptPreview;
+        private final long startedAtMs;
+
+        BusyException(ScriptRun run) {
+            super("Another script is already running (" + (run.mcp ? "mcp" : "local")
+                    + (run.startedAtMs > 0
+                            ? ", " + ((System.currentTimeMillis() - run.startedAtMs) / 1000.0) + "s so far"
+                            : "")
+                    + "). Abort it first.");
+            this.source = run.mcp ? "mcp" : "local";
+            this.scriptPreview = ScriptPreview.of(run.code);
+            this.startedAtMs = run.startedAtMs;
+        }
+
+        public String source() {
+            return source;
+        }
+
+        public String scriptPreview() {
+            return scriptPreview;
+        }
+
+        public long startedAtMs() {
+            return startedAtMs;
+        }
+
+        public long elapsedMs() {
+            return startedAtMs > 0 ? Math.max(0L, System.currentTimeMillis() - startedAtMs) : 0L;
+        }
     }
 
     private static final class InterruptibleContext extends Context {

@@ -7,6 +7,10 @@
 - MCP `baritone/goto`, `baritone/status`, and `baritone/stop`. `baritone/goto` blocks until
   the path ends and returns `{ok, reason, detail, elapsedMs}`, so an agent gets the outcome in
   one call instead of polling for it.
+- A busy script engine now answers with
+  `{ok:false, reason:"engine_busy", running:{source, script, startedAtMs, elapsedMs, progress}, hint}`
+  instead of a bare error string, so a caller can choose between waiting and aborting. The
+  run is still refused rather than queued: a plan that waited for another script is stale.
 
 ### Docs
 

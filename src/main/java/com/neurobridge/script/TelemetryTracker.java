@@ -53,6 +53,11 @@ public final class TelemetryTracker {
         this.currentStallMs = 0L;
     }
 
+    /** Last progress label a running script reported, or an empty string. */
+    public String getProgressLabel() {
+        return progressLabel;
+    }
+
     public void markCombatAttack() {
         this.lastCombatAttackMs = System.currentTimeMillis();
     }

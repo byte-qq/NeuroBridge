@@ -531,6 +531,10 @@ public final class McpServer {
                     content.add(text("Unknown tool: " + name));
                 }
             }
+        } catch (ScriptEngine.BusyException busy) {
+            // A busy engine is a normal condition, not a broken call: answer in the same shape as
+            // every other action so the caller can decide between waiting and aborting.
+            content.add(text(GSON.toJson(busyPayload(busy))));
         } catch (Exception e) {
             isError = true;
             content.add(text("Error: " + (e.getMessage() != null ? e.getMessage() : e.toString())));
@@ -550,6 +554,22 @@ public final class McpServer {
         o.addProperty("startedAtMs", eng.getStartedAtMs());
         o.addProperty("finishedAtMs", eng.getFinishedAtMs());
         o.add("telemetry", TelemetryTracker.get().buildSnapshot(eng.getStartedAtMs()));
+        return o;
+    }
+
+    private static JsonObject busyPayload(ScriptEngine.BusyException busy) {
+        JsonObject running = new JsonObject();
+        running.addProperty("source", busy.source());
+        running.addProperty("script", busy.scriptPreview());
+        running.addProperty("startedAtMs", busy.startedAtMs());
+        running.addProperty("elapsedMs", busy.elapsedMs());
+        running.addProperty("progress", TelemetryTracker.get().getProgressLabel());
+
+        JsonObject o = new JsonObject();
+        o.addProperty("ok", false);
+        o.addProperty("reason", "engine_busy");
+        o.add("running", running);
+        o.addProperty("hint", "Wait for it to finish, or call script/abort and retry with a fresh look at the world.");
         return o;
     }
 
