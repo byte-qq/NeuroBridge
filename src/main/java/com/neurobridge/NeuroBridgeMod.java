@@ -61,4 +61,13 @@ public final class NeuroBridgeMod {
         ScriptEngine.get().abort();
         PlayerController.get().stopAll();
     }
+
+    @SubscribeEvent
+    public void onPlayerClone(ClientPlayerNetworkEvent.Clone event) {
+        // Смерть/респавн или переход между измерениями: сохранённые координаты и накопленный
+        // ввод относятся уже к другому миру. Скрипт намеренно не абортим (портал может быть
+        // частью задачи), но движение, копание и использование предмета сбрасываем, иначе
+        // breakingPos из старого измерения продолжит ломать блоки по тем же координатам.
+        PlayerController.get().stopAll();
+    }
 }
