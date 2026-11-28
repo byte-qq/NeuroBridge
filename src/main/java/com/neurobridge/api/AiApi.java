@@ -26,6 +26,7 @@ public final class AiApi {
         if (options instanceof Scriptable object) {
             String system = stringOption(cx, object, "system");
             String model = stringOption(cx, object, "model");
+            String reasoningEffort = stringOption(cx, object, "reasoningEffort");
             Number temperature = numberOption(cx, object, "temperature");
             Number maxTokens = numberOption(cx, object, "maxTokens");
             if (maxTokens != null && (maxTokens.doubleValue() < 1 || maxTokens.doubleValue() != maxTokens.intValue())) {
@@ -33,7 +34,8 @@ public final class AiApi {
             }
             return AiClient.ask(prompt, new AiClient.Options(system, model,
                     temperature == null ? null : temperature.doubleValue(),
-                    maxTokens == null ? null : maxTokens.intValue()));
+                    maxTokens == null ? null : maxTokens.intValue(),
+                    reasoningEffort));
         }
         String system = missing(options) ? null : cx.toString(options);
         return AiClient.ask(prompt, new AiClient.Options(system, null, null, null));

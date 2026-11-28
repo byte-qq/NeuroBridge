@@ -23,6 +23,7 @@ public final class NeuroConfig {
     public boolean aiEnabled = false;
     public String aiEndpoint = "";
     public String aiModel = "";
+    public String aiReasoningEffort = "";
     public String aiApiKey = "";
     public boolean aiAllowNoApiKey = false;
     public int aiTimeoutSec = 30;

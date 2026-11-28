@@ -23,7 +23,11 @@ public final class AiClient {
             .followRedirects(HttpClient.Redirect.NEVER)
             .build();
 
-    public record Options(String system, String model, Double temperature, Integer maxTokens) {}
+    public record Options(String system, String model, Double temperature, Integer maxTokens, String reasoningEffort) {
+        public Options(String system, String model, Double temperature, Integer maxTokens) {
+            this(system, model, temperature, maxTokens, null);
+        }
+    }
 
     private AiClient() {}
 
@@ -49,6 +53,9 @@ public final class AiClient {
         URI endpoint = validateConfig(config);
         String key = apiKey(config, endpoint);
         String model = blank(options.model()) ? config.aiModel.trim() : options.model().trim();
+        String reasoningEffort = blank(options.reasoningEffort())
+                ? (config.aiReasoningEffort == null ? "" : config.aiReasoningEffort.trim())
+                : options.reasoningEffort().trim();
         int maxTokens = options.maxTokens() == null ? config.aiMaxTokens : options.maxTokens();
         if (maxTokens < 1) throw new AiException("maxTokens must be positive.");
         Double temperature = options.temperature();
@@ -63,6 +70,7 @@ public final class AiClient {
         payload.addProperty("model", model);
         payload.add("messages", messages);
         payload.addProperty("max_tokens", maxTokens);
+        if (!reasoningEffort.isEmpty()) payload.addProperty("reasoning_effort", reasoningEffort);
         if (temperature != null) payload.addProperty("temperature", temperature);
 
         HttpRequest request;
