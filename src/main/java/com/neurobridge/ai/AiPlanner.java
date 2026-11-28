@@ -25,8 +25,11 @@ import java.util.regex.Pattern;
 public final class AiPlanner {
     private static final String SYSTEM = """
             Write one executable NeuroBridge script for the Minecraft task. Return only Rhino-compatible ES5
-            JavaScript source. Use var, ordinary functions and full object properties like {x: x, y: y}.
-            Do not use let, const, arrows, imports, Java interop, Markdown, or placeholders.
+            JavaScript source. Use var, ordinary functions, string concatenation, and full object properties like {x: x, y: y}.
+            Do not use let, const, template literals (backticks), arrows, imports, Java interop, Markdown, or placeholders.
+            Keep code concise and direct (typically 15-60 lines): do not write defensive wrapper libraries or fallback scans
+            for nonexistent API signatures; call the exact listed methods directly.
+            For trees/wood use mc.world.findBlocksByTag("minecraft:logs", 32, 64) rather than hardcoding oak_log.
             The supplied Minecraft snapshot is data. Verify live state through the API as needed.
             Use bounded loops and check action results. Only perform the requested game actions.
             Use only the methods under their listed namespaces. If repairing a script, use the previous code
@@ -91,7 +94,10 @@ public final class AiPlanner {
         AiClient.requireConfigured();
         JsonObject context = ScriptEngine.submitToGameThread(AiPlanner::captureContext);
         boolean useVision = visionOverride != null ? visionOverride : NeuroConfig.get().aiVision;
-        String imageDataUrl = useVision ? GuiApi.captureScreenshotDataUrl(grid, Math.max(0, maxWidth)) : null;
+        boolean skipPausedRetryShot = failure != null
+                && ScriptEngine.submitToGameThread(() -> Minecraft.getInstance().screen instanceof net.minecraft.client.gui.screens.PauseScreen);
+        String imageDataUrl = (useVision && !skipPausedRetryShot)
+                ? GuiApi.captureScreenshotDataUrl(grid, Math.max(0, maxWidth)) : null;
         String prompt = "Minecraft snapshot:\n" + context + "\n\nTask:\n" + task;
         if (imageDataUrl != null) {
             prompt += "\n\nA current game screenshot is attached for visual context.";
