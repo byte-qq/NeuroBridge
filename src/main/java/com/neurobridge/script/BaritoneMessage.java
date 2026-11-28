@@ -1,0 +1,52 @@
+package com.neurobridge.script;
+
+import java.util.List;
+import java.util.Locale;
+import java.util.regex.Pattern;
+
+/**
+ * Classification of Baritone log lines for {@link TelemetryTracker}.
+ *
+ * <p>Kept free of Minecraft classes so the parsing rules can be unit tested
+ * without a running client.
+ */
+public final class BaritoneMessage {
+
+    private static final Pattern COLOUR_CODE = Pattern.compile("\u00A7.");
+
+    private static final List<String> WARNING_MARKERS = List.of(
+            "unable to path",
+            "pathing failed",
+            "no path",
+            "cannot path",
+            "failed",
+            "error",
+            "stuck",
+            "not enough"
+    );
+
+    private BaritoneMessage() {}
+
+    /**
+     * Removes Minecraft colour codes and surrounding whitespace.
+     *
+     * @return cleaned line, or an empty string when the input is null or blank
+     */
+    public static String clean(String raw) {
+        if (raw == null) return "";
+        return COLOUR_CODE.matcher(raw).replaceAll("").trim();
+    }
+
+    /**
+     * Whether a cleaned line looks like a pathing failure worth surfacing to the
+     * caller of {@code br.waitUntil()}.
+     */
+    public static boolean isWarning(String cleaned) {
+        if (cleaned == null || cleaned.isEmpty()) return false;
+        String lower = cleaned.toLowerCase(Locale.ROOT);
+        for (String marker : WARNING_MARKERS) {
+            if (lower.contains(marker)) return true;
+        }
+        return false;
+    }
+}
