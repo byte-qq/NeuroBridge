@@ -866,13 +866,15 @@ public final class InventoryApi {
             Object invVal = ScriptableObject.getProperty(obj, "inv", cx);
             if (invVal instanceof Number n) {
                 throw new IllegalArgumentException(
-                        "Это inventory-индекс (" + n.intValue() + "), используйте {menu: mc.inv.toMenuSlot(" + n.intValue() + ")}");
+                        "This is a player inventory index (" + n.intValue()
+                                + "); pass {menu: mc.inv.toMenuSlot(" + n.intValue() + ")} instead");
             }
             Object slotVal = ScriptableObject.getProperty(obj, "slot", cx);
             Object isPlayer = ScriptableObject.getProperty(obj, "isPlayerInv", cx);
             if (slotVal instanceof Number n && !(isPlayer instanceof Boolean)) {
                 throw new IllegalArgumentException(
-                        "Это inventory-индекс (" + n.intValue() + "), используйте {menu: mc.inv.toMenuSlot(" + n.intValue() + ")}");
+                        "This is a player inventory index (" + n.intValue()
+                                + "); pass {menu: mc.inv.toMenuSlot(" + n.intValue() + ")} instead");
             }
             if (slotVal instanceof Number n) {
                 return n.intValue();
@@ -882,8 +884,9 @@ public final class InventoryApi {
         if (arg instanceof Number num) {
             int slot = num.intValue();
             throw new IllegalArgumentException(
-                    "Числовой индекс (" + slot + ") неоднозначен для menu-операций (0..40 пересекается с Inventory); "
-                            + "передайте объект из findSlot()/getContainerItem() или {menu: mc.inv.toMenuSlot(" + slot + ")} / {menu: " + slot + "}");
+                    "Bare slot numbers are ambiguous for menu actions because 0..40 overlaps the player Inventory; "
+                            + "pass a slot object from findSlot()/getContainerItem() or {menu: mc.inv.toMenuSlot("
+                            + slot + ")}");
         }
         throw new IllegalArgumentException("Expected slot object with {menu: index} or result from findSlot()/getContainerItem()");
     }

@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 2.1.0
+
+Additive release: the scripting contract from 2.0.0 is unchanged, so existing scripts keep
+working.
 
 ### Added
 
@@ -11,6 +14,11 @@
   `{ok:false, reason:"engine_busy", running:{source, script, startedAtMs, elapsedMs, progress}, hint}`
   instead of a bare error string, so a caller can choose between waiting and aborting. The
   run is still refused rather than queued: a plan that waited for another script is stale.
+
+### Changed
+
+- The two slot-argument exceptions in `mc.inv` were the only Russian strings in the mod and
+  now read in English, matching the rest of the messages an agent sees.
 
 ### Docs
 
