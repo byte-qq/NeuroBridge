@@ -33,8 +33,25 @@ import java.util.Set;
 import java.util.function.Predicate;
 
 /**
- * Unified 0-based inventory, container, slot clicking, transfer, and crafting JS API ("mc.inv").
- * Player slots: 0..8 hotbar, 9..35 main inventory, 36..39 armor, 40 offhand.
+ * Unified inventory, container, slot clicking, transfer, and crafting JS API ("mc.inv").
+ *
+ * <p>Two distinct slot index spaces exist in {@code mc.inv}:
+ * <ul>
+ *   <li><b>Player Inventory indices (0..40)</b>: {@code 0..8} hotbar, {@code 9..35} main inventory,
+ *       {@code 36..39} armor, {@code 40} offhand. Used by {@link #getItemInSlot}, {@link #getAllItems},
+ *       {@link #findSlotIndex}, {@link #findSlotsIndices}, {@link #refillSlot}, {@link #equipOffhand},
+ *       {@link #creativeGive}, {@link #creativeClear}, and {@link #toMenuSlot}.</li>
+ *   <li><b>Active AbstractContainerMenu indices (0..N)</b>: depend on the currently open container
+ *       ({@link #getMenuSize} returns total slots; {@link #getContainerSize} returns only external container slots).
+ *       Used by {@link #getContainerItem}, {@link #getContainerAllItems}, {@link #toInventorySlot}, and
+ *       menu actions ({@link #clickMenuSlot}, {@link #moveMenuSlot}, {@link #swapSlots}, {@link #quickMove},
+ *       {@link #dropSlot}, and legacy aliases {@link #clickSlot}, {@link #moveSlot}, {@link #moveItem}).</li>
+ * </ul>
+ *
+ * <p><b>Ambiguity safety policy:</b> bare numeric slot arguments are rejected in all menu click/move/swap
+ * methods because {@code 0..40} overlaps with external container slots and with crafting/armor slots in
+ * {@code InventoryMenu}. Pass a slot object returned by {@link #findSlot}/{@link #getContainerItem}, or
+ * an explicit {@code {menu: index}} (e.g. {@code {menu: mc.inv.toMenuSlot(invSlot)}}).
  */
 @SuppressWarnings("unused")
 public final class InventoryApi {
@@ -48,7 +65,7 @@ public final class InventoryApi {
             "selectHotbar", "getSelectedSlot", "selectBestTool", "refillSlot", "equipOffhand",
             // Player inventory queries (Inventory indices 0..40)
             "getItemInSlot", "getItemInHand", "getItemOffhand", "getAllItems",
-            "hasItem", "countItem", "findSlot", "findSlots", "findBestFood",
+            "hasItem", "countItem", "findSlot", "findSlots", "findSlotIndex", "findSlotsIndices", "findBestFood",
             "toMenuSlot", "toInventorySlot",
             // Active container menu (AbstractContainerMenu indices 0..N)
             "getContainerType", "getContainerSize", "getMenuSize", "getContainerItem", "getContainerAllItems",
@@ -145,11 +162,19 @@ public final class InventoryApi {
         return slot.container instanceof Inventory ? slot.getSlotIndex() : -1;
     }
 
+    /**
+     * Converts a 0-based player {@code Inventory} index ({@code 0..40}) to its slot index in the
+     * currently active {@code AbstractContainerMenu}, or {@code -1} if not mapped.
+     */
     public static int toMenuSlot(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         int invSlot = ((Number) args[0]).intValue();
         return ScriptEngine.submitToGameThread(() -> playerInvSlotToMenuSlot(activeMenu(), invSlot));
     }
 
+    /**
+     * Converts a slot index in the currently active {@code AbstractContainerMenu} back to a
+     * 0-based player {@code Inventory} index ({@code 0..40}), or {@code -1} for non-player container slots.
+     */
     public static int toInventorySlot(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         int menuSlot = ((Number) args[0]).intValue();
         return ScriptEngine.submitToGameThread(() -> menuSlotToPlayerInvSlot(activeMenu(), menuSlot));
@@ -184,7 +209,7 @@ public final class InventoryApi {
 
     // ==================== Creative Inventory ====================
 
-    private record CreativePlacement(LocalPlayer player, int slot, ItemStack stack) {}
+    private record CreativePlacement(LocalPlayer player, int slot, ItemStack stack, int requestedCount) {}
 
     public static boolean creativeGive(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         if (!hasArgument(args, 0)) return false;
@@ -195,6 +220,7 @@ public final class InventoryApi {
         if (count.doubleValue() <= 0 || count.intValue() <= 0) {
             throw new IllegalArgumentException("creativeGive count must be positive, got: " + count.doubleValue());
         }
+        int requested = count.intValue();
         boolean explicitSlot = hasArgument(args, 2);
         int requestedSlot = explicitSlot ? creativeSlotArgument(args[2]) : -1;
         if (explicitSlot && requestedSlot < 0) return false;
@@ -207,33 +233,28 @@ public final class InventoryApi {
             ItemStack stack = new ItemStack(item.get());
             if (stack.isEmpty() || !stack.isItemEnabled(player.connection.enabledFeatures())) return null;
 
-            // The creative slot packet also has a server-side limit of 64.
-            int maxAllowed = Math.min(64, stack.getMaxStackSize());
-            int requested = (int) Math.max(1, Math.min(count.doubleValue(), maxAllowed));
             int slot = requestedSlot;
             if (slot == -1) {
                 slot = findCreativeSlot(player, stack);
                 if (slot == -1) return null;
             }
             Slot target = player.inventoryMenu.getSlot(playerInvSlotToMenuSlot(slot));
-            int slotCap = Math.min(maxAllowed, target.getMaxStackSize(stack));
-            if (explicitSlot) {
-                stack.setCount(Math.min(requested, slotCap));
-            } else {
-                ItemStack cur = player.getInventory().getItem(slot);
-                int existing = cur.isEmpty() ? 0 : cur.getCount();
-                int add = Math.min(requested, slotCap - existing);
-                if (add <= 0) return null;
-                stack.setCount(existing + add);
-            }
+            // The creative slot packet also has a server-side limit of 64.
+            int slotCap = Math.min(64, Math.min(stack.getMaxStackSize(), target.getMaxStackSize(stack)));
+            int targetCount = Math.min(requested, slotCap);
+            if (targetCount <= 0) return null;
+            stack.setCount(targetCount);
             if (!target.mayPlace(stack) || stack.getCount() > target.getMaxStackSize(stack)) return null;
             writeCreativeSlot(target, stack);
-            return new CreativePlacement(player, slot, stack);
+            return new CreativePlacement(player, slot, stack, requested);
         });
         if (placement == null) return false;
         ScriptEngine.waitTicks(2);
-        return ScriptEngine.submitToGameThread(() -> creativePlayer() == placement.player()
-                && ItemStack.matches(placement.stack(), placement.player().getInventory().getItem(placement.slot())));
+        return ScriptEngine.submitToGameThread(() -> {
+            if (creativePlayer() != placement.player()) return false;
+            ItemStack actual = placement.player().getInventory().getItem(placement.slot());
+            return ItemStack.matches(placement.stack(), actual) && actual.getCount() >= placement.requestedCount();
+        });
     }
 
     public static boolean creativeClear(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
@@ -241,17 +262,31 @@ public final class InventoryApi {
         int slot = singleSlot ? creativeSlotArgument(args[0]) : 0;
         if (slot < 0) return false;
         int end = singleSlot ? slot + 1 : 41;
-        LocalPlayer player = ScriptEngine.submitToGameThread(() -> {
-            LocalPlayer creative = creativePlayer();
-            if (creative == null) return null;
-            for (int i = slot; i < end; i++) {
-                Slot target = creative.inventoryMenu.getSlot(playerInvSlotToMenuSlot(i));
-                writeCreativeSlot(target, ItemStack.EMPTY);
-            }
-            return creative;
-        });
+        LocalPlayer player = ScriptEngine.submitToGameThread(InventoryApi::creativePlayer);
         if (player == null) return false;
-        ScriptEngine.waitTicks(2);
+        if (singleSlot) {
+            boolean sent = ScriptEngine.submitToGameThread(() -> {
+                if (creativePlayer() != player) return false;
+                Slot target = player.inventoryMenu.getSlot(playerInvSlotToMenuSlot(slot));
+                writeCreativeSlot(target, ItemStack.EMPTY);
+                return true;
+            });
+            if (!sent) return false;
+            ScriptEngine.waitTicks(2);
+        } else {
+            for (int i = slot; i < end; i++) {
+                final int idx = i;
+                boolean clearedSlot = ScriptEngine.submitToGameThread(() -> {
+                    if (creativePlayer() != player) return false;
+                    if (player.getInventory().getItem(idx).isEmpty()) return false;
+                    Slot target = player.inventoryMenu.getSlot(playerInvSlotToMenuSlot(idx));
+                    writeCreativeSlot(target, ItemStack.EMPTY);
+                    return true;
+                });
+                if (clearedSlot) ScriptEngine.waitTicks(1);
+            }
+            ScriptEngine.waitTicks(1);
+        }
         return ScriptEngine.submitToGameThread(() -> {
             if (creativePlayer() != player) return false;
             for (int i = slot; i < end; i++) {
@@ -383,6 +418,11 @@ public final class InventoryApi {
         return obj;
     }
 
+    /**
+     * Finds the first player inventory slot matching {@code query} and returns both index spaces:
+     * {@code {inv, menu, container: "player"}}, or {@code null} if not found.
+     * For the legacy numeric {@code Inventory} index ({@code 0..40} or {@code -1}), use {@link #findSlotIndex}.
+     */
     public static Scriptable findSlot(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         String query = cx.toString(args[0]);
         return ScriptEngine.submitToGameThread(() -> {
@@ -398,6 +438,9 @@ public final class InventoryApi {
         });
     }
 
+    /**
+     * Finds all player inventory slots matching {@code query} as {@code {inv, menu, container: "player"}} objects.
+     */
     public static Scriptable findSlots(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         String query = cx.toString(args[0]);
         return ScriptEngine.submitToGameThread(() -> {
@@ -409,6 +452,42 @@ public final class InventoryApi {
             for (int i = 0; i < inv.getContainerSize(); i++) {
                 if (matchesItem(inv.getItem(i), query)) {
                     arr.put(cx, idx++, arr, serializeFoundSlot(cx, thisObj, menu, i));
+                }
+            }
+            return arr;
+        });
+    }
+
+    /**
+     * Legacy numeric search returning the first matching 0-based {@code Inventory} slot ({@code 0..40}), or {@code -1}.
+     */
+    public static int findSlotIndex(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+        String query = cx.toString(args[0]);
+        return ScriptEngine.submitToGameThread(() -> {
+            if (MC.player == null) return -1;
+            Inventory inv = MC.player.getInventory();
+            for (int i = 0; i < inv.getContainerSize(); i++) {
+                if (matchesItem(inv.getItem(i), query)) {
+                    return i;
+                }
+            }
+            return -1;
+        });
+    }
+
+    /**
+     * Legacy numeric search returning all matching 0-based {@code Inventory} slot indices ({@code 0..40}).
+     */
+    public static Scriptable findSlotsIndices(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+        String query = cx.toString(args[0]);
+        return ScriptEngine.submitToGameThread(() -> {
+            NativeArray arr = (NativeArray) cx.newArray(thisObj, 0);
+            if (MC.player == null) return arr;
+            Inventory inv = MC.player.getInventory();
+            int idx = 0;
+            for (int i = 0; i < inv.getContainerSize(); i++) {
+                if (matchesItem(inv.getItem(i), query)) {
+                    arr.put(cx, idx++, arr, i);
                 }
             }
             return arr;
@@ -555,20 +634,18 @@ public final class InventoryApi {
         AbstractContainerMenu invMenu = ScriptEngine.submitToGameThread(() -> MC.player != null ? MC.player.inventoryMenu : null);
         if (invMenu == null) return false;
 
-        if (!clickAndWait(invMenu, sourceSlot[0], 0, ClickType.PICKUP)) return false;
-        boolean hasCarried = ScriptEngine.submitToGameThread(() -> activeMenu() == invMenu && !invMenu.getCarried().isEmpty());
-        if (!hasCarried) return false;
+        try {
+            if (!clickAndWait(invMenu, sourceSlot[0], 0, ClickType.PICKUP)) return false;
+            boolean hasCarried = ScriptEngine.submitToGameThread(() -> activeMenu() == invMenu && !invMenu.getCarried().isEmpty());
+            if (!hasCarried) return false;
 
-        if (!clickAndWait(invMenu, 45, 0, ClickType.PICKUP)) {
-            returnCarriedToSlot(invMenu, sourceSlot[0]);
-            return false;
-        }
-        boolean swappedCarried = ScriptEngine.submitToGameThread(() -> activeMenu() == invMenu && !invMenu.getCarried().isEmpty());
-        if (swappedCarried) {
-            clickAndWait(invMenu, sourceSlot[0], 0, ClickType.PICKUP);
-            if (!ScriptEngine.submitToGameThread(() -> activeMenu() == invMenu && invMenu.getCarried().isEmpty())) {
-                returnCarriedToStorage(invMenu);
+            if (!clickAndWait(invMenu, 45, 0, ClickType.PICKUP)) return false;
+            boolean swappedCarried = ScriptEngine.submitToGameThread(() -> activeMenu() == invMenu && !invMenu.getCarried().isEmpty());
+            if (swappedCarried) {
+                clickAndWait(invMenu, sourceSlot[0], 0, ClickType.PICKUP);
             }
+        } finally {
+            ensureCursorCleared(invMenu, sourceSlot[0]);
         }
 
         return ScriptEngine.submitToGameThread(() -> MC.player != null
@@ -662,6 +739,14 @@ public final class InventoryApi {
         });
     }
 
+    /**
+     * Resolves an argument for {@code AbstractContainerMenu}-indexed operations.
+     *
+     * <p>Bare numbers are rejected because {@code 0..40} is ambiguous between player {@code Inventory}
+     * indices and container/crafting menu slots. Callers must pass a slot object from {@link #findSlot},
+     * {@link #findSlots}, {@link #getContainerItem}, or {@link #getContainerAllItems}, or an explicit
+     * {@code {menu: index}} (for example {@code {menu: mc.inv.toMenuSlot(invSlot)}}).
+     */
     private static int resolveMenuSlotArg(Context cx, Object arg, AbstractContainerMenu menu) {
         if (arg instanceof Scriptable obj) {
             Object menuVal = ScriptableObject.getProperty(obj, "menu", cx);
@@ -675,26 +760,26 @@ public final class InventoryApi {
             Object invVal = ScriptableObject.getProperty(obj, "inv", cx);
             if (invVal instanceof Number n) {
                 throw new IllegalArgumentException(
-                        "Это inventory-индекс (" + n.intValue() + "), используйте toMenuSlot(" + n.intValue() + ")");
+                        "Это inventory-индекс (" + n.intValue() + "), используйте {menu: mc.inv.toMenuSlot(" + n.intValue() + ")}");
             }
             Object slotVal = ScriptableObject.getProperty(obj, "slot", cx);
             Object isPlayer = ScriptableObject.getProperty(obj, "isPlayerInv", cx);
             if (slotVal instanceof Number n && !(isPlayer instanceof Boolean)) {
                 throw new IllegalArgumentException(
-                        "Это inventory-индекс (" + n.intValue() + "), используйте toMenuSlot(" + n.intValue() + ")");
+                        "Это inventory-индекс (" + n.intValue() + "), используйте {menu: mc.inv.toMenuSlot(" + n.intValue() + ")}");
             }
             if (slotVal instanceof Number n) {
                 return n.intValue();
             }
-            throw new IllegalArgumentException("Expected menu slot index or slot object with menu field");
+            throw new IllegalArgumentException("Expected slot object with {menu: index} or result from findSlot()/getContainerItem()");
         }
-        int slot = ((Number) arg).intValue();
-        if (menu != null && MC.player != null && menu != MC.player.inventoryMenu
-                && slot >= menu.slots.size() && slot <= 40) {
+        if (arg instanceof Number num) {
+            int slot = num.intValue();
             throw new IllegalArgumentException(
-                    "Это inventory-индекс (" + slot + "), используйте toMenuSlot(" + slot + ")");
+                    "Числовой индекс (" + slot + ") неоднозначен для menu-операций (0..40 пересекается с Inventory); "
+                            + "передайте объект из findSlot()/getContainerItem() или {menu: mc.inv.toMenuSlot(" + slot + ")} / {menu: " + slot + "}");
         }
-        return slot;
+        throw new IllegalArgumentException("Expected slot object with {menu: index} or result from findSlot()/getContainerItem()");
     }
 
     private static boolean isCreativePicker(AbstractContainerMenu menu) {
@@ -745,6 +830,38 @@ public final class InventoryApi {
         }
     }
 
+    /**
+     * Best-effort cleanup of any carried stack after a multi-click sequence completes, throws,
+     * times out, or is aborted. Falls back to {@code MC.execute} if the script thread can no longer
+     * call {@code ScriptEngine.submitToGameThread}.
+     */
+    private static void ensureCursorCleared(AbstractContainerMenu menu, int preferredSlot) {
+        if (menu == null) return;
+        try {
+            if (!Thread.currentThread().isInterrupted() && !ScriptEngine.get().isAborted()) {
+                if (preferredSlot >= 0 && returnCarriedToSlot(menu, preferredSlot)) return;
+                if (returnCarriedToStorage(menu)) return;
+            }
+        } catch (RuntimeException ignored) {
+        }
+        MC.execute(() -> {
+            if (activeMenu() != menu || MC.gameMode == null || MC.player == null || isCreativePicker(menu)) return;
+            if (menu.getCarried().isEmpty()) return;
+            if (preferredSlot >= 0 && preferredSlot < menu.slots.size()) {
+                Slot pref = menu.getSlot(preferredSlot);
+                if (roomFor(pref, menu.getCarried()) > 0) {
+                    clickMenu(menu, preferredSlot, 0, ClickType.PICKUP);
+                }
+            }
+            for (int i = 0; i < menu.slots.size() && !menu.getCarried().isEmpty(); i++) {
+                Slot s = menu.getSlot(i);
+                if (isPlayerStorage(s) && roomFor(s, menu.getCarried()) > 0) {
+                    clickMenu(menu, i, 0, ClickType.PICKUP);
+                }
+            }
+        });
+    }
+
     private static ClickType parseClickType(String typeStr) {
         if (typeStr == null) return ClickType.PICKUP;
         String upper = typeStr.trim().toUpperCase(Locale.ROOT);
@@ -759,6 +876,13 @@ public final class InventoryApi {
         };
     }
 
+    /**
+     * Clicks a slot in the active {@code AbstractContainerMenu}.
+     *
+     * <p>Requires a slot object from {@link #findSlot}/{@link #getContainerItem} or {@code {menu: index}}.
+     * Bare numeric arguments are rejected to prevent accidental cross-space clicks; {@code -999} and
+     * {@code CLONE} are rejected (use {@link #dropCarried()} to drop the carried stack).
+     */
     public static boolean clickMenuSlot(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         Object slotArg = args[0];
         int button = args.length > 1 ? ((Number) args[1]).intValue() : 0;
@@ -839,19 +963,18 @@ public final class InventoryApi {
         });
         if (plan == null) return false;
 
-        if (!clickAndWait(plan.menu(), plan.from(), 0, ClickType.PICKUP)) return false;
-        boolean picked = ScriptEngine.submitToGameThread(() -> activeMenu() == plan.menu() && !plan.menu().getCarried().isEmpty());
-        if (!picked) return false;
+        try {
+            if (!clickAndWait(plan.menu(), plan.from(), 0, ClickType.PICKUP)) return false;
+            boolean picked = ScriptEngine.submitToGameThread(() -> activeMenu() == plan.menu() && !plan.menu().getCarried().isEmpty());
+            if (!picked) return false;
 
-        if (!clickAndWait(plan.menu(), plan.to(), 0, ClickType.PICKUP)) {
-            returnCarriedToSlot(plan.menu(), plan.from());
-            return false;
-        }
-        boolean hasCarried = ScriptEngine.submitToGameThread(() -> activeMenu() == plan.menu() && !plan.menu().getCarried().isEmpty());
-        if (hasCarried) {
-            if (!returnCarriedToSlot(plan.menu(), plan.from())) {
-                returnCarriedToStorage(plan.menu());
+            if (!clickAndWait(plan.menu(), plan.to(), 0, ClickType.PICKUP)) return false;
+            boolean hasCarried = ScriptEngine.submitToGameThread(() -> activeMenu() == plan.menu() && !plan.menu().getCarried().isEmpty());
+            if (hasCarried) {
+                returnCarriedToSlot(plan.menu(), plan.from());
             }
+        } finally {
+            ensureCursorCleared(plan.menu(), plan.from());
         }
         return ScriptEngine.submitToGameThread(() -> {
             AbstractContainerMenu m = activeMenu();
@@ -922,42 +1045,34 @@ public final class InventoryApi {
         if (plan == null) return false;
 
         AbstractContainerMenu m = plan.menu();
-        if (plan.beforeA().isEmpty() || plan.beforeB().isEmpty()) {
-            int nonEmpty = plan.beforeA().isEmpty() ? plan.slotB() : plan.slotA();
-            int empty = plan.beforeA().isEmpty() ? plan.slotA() : plan.slotB();
-            if (!clickAndWait(m, nonEmpty, 0, ClickType.PICKUP)) return false;
-            if (!clickAndWait(m, empty, 0, ClickType.PICKUP)) {
-                returnCarriedToSlot(m, nonEmpty);
+        try {
+            if (plan.beforeA().isEmpty() || plan.beforeB().isEmpty()) {
+                int nonEmpty = plan.beforeA().isEmpty() ? plan.slotB() : plan.slotA();
+                int empty = plan.beforeA().isEmpty() ? plan.slotA() : plan.slotB();
+                if (!clickAndWait(m, nonEmpty, 0, ClickType.PICKUP)) return false;
+                if (!clickAndWait(m, empty, 0, ClickType.PICKUP)) return false;
+            } else if (plan.directHotbarSlot() >= 0) {
+                if (!clickAndWait(m, plan.directOtherMenuSlot(), plan.directHotbarSlot(), ClickType.SWAP)) return false;
+            } else if (plan.helperHotbarInvSlot() >= 0) {
+                if (!clickAndWait(m, plan.slotA(), plan.helperHotbarInvSlot(), ClickType.SWAP)) return false;
+                if (!clickAndWait(m, plan.slotB(), plan.helperHotbarInvSlot(), ClickType.SWAP)) return false;
+                if (!clickAndWait(m, plan.slotA(), plan.helperHotbarInvSlot(), ClickType.SWAP)) return false;
+            } else if (!ItemStack.isSameItemSameTags(plan.beforeA(), plan.beforeB())) {
+                if (!clickAndWait(m, plan.slotA(), 0, ClickType.PICKUP)) return false;
+                if (!clickAndWait(m, plan.slotB(), 0, ClickType.PICKUP)) return false;
+                if (!clickAndWait(m, plan.slotA(), 0, ClickType.PICKUP)) return false;
+            } else if (plan.emptyScratchSlot() >= 0) {
+                if (!clickAndWait(m, plan.slotA(), 0, ClickType.PICKUP)) return false;
+                if (!clickAndWait(m, plan.emptyScratchSlot(), 0, ClickType.PICKUP)) return false;
+                if (!clickAndWait(m, plan.slotB(), 0, ClickType.PICKUP)) return false;
+                if (!clickAndWait(m, plan.slotA(), 0, ClickType.PICKUP)) return false;
+                if (!clickAndWait(m, plan.emptyScratchSlot(), 0, ClickType.PICKUP)) return false;
+                if (!clickAndWait(m, plan.slotB(), 0, ClickType.PICKUP)) return false;
+            } else {
                 return false;
             }
-        } else if (plan.directHotbarSlot() >= 0) {
-            if (!clickAndWait(m, plan.directOtherMenuSlot(), plan.directHotbarSlot(), ClickType.SWAP)) return false;
-        } else if (plan.helperHotbarInvSlot() >= 0) {
-            if (!clickAndWait(m, plan.slotA(), plan.helperHotbarInvSlot(), ClickType.SWAP)) return false;
-            if (!clickAndWait(m, plan.slotB(), plan.helperHotbarInvSlot(), ClickType.SWAP)) return false;
-            if (!clickAndWait(m, plan.slotA(), plan.helperHotbarInvSlot(), ClickType.SWAP)) return false;
-        } else if (!ItemStack.isSameItemSameTags(plan.beforeA(), plan.beforeB())) {
-            if (!clickAndWait(m, plan.slotA(), 0, ClickType.PICKUP)) return false;
-            if (!clickAndWait(m, plan.slotB(), 0, ClickType.PICKUP)) {
-                returnCarriedToSlot(m, plan.slotA());
-                return false;
-            }
-            if (!clickAndWait(m, plan.slotA(), 0, ClickType.PICKUP)) {
-                returnCarriedToStorage(m);
-                return false;
-            }
-        } else if (plan.emptyScratchSlot() >= 0) {
-            if (!clickAndWait(m, plan.slotA(), 0, ClickType.PICKUP)) return false;
-            if (!clickAndWait(m, plan.emptyScratchSlot(), 0, ClickType.PICKUP)) {
-                returnCarriedToSlot(m, plan.slotA());
-                return false;
-            }
-            if (!clickAndWait(m, plan.slotB(), 0, ClickType.PICKUP)) return false;
-            if (!clickAndWait(m, plan.slotA(), 0, ClickType.PICKUP)) return false;
-            if (!clickAndWait(m, plan.emptyScratchSlot(), 0, ClickType.PICKUP)) return false;
-            if (!clickAndWait(m, plan.slotB(), 0, ClickType.PICKUP)) return false;
-        } else {
-            return false;
+        } finally {
+            ensureCursorCleared(m, plan.slotA());
         }
 
         return ScriptEngine.submitToGameThread(() -> {
@@ -1030,12 +1145,13 @@ public final class InventoryApi {
             });
 
             if (candidate == null) {
+                boolean menuClosed = ScriptEngine.submitToGameThread(() -> activeMenu() != menu);
+                if (menuClosed) {
+                    return serializeTransferResult(cx, scope, false, moved, "container_closed");
+                }
                 boolean carriedNonEmpty = ScriptEngine.submitToGameThread(() -> activeMenu() == menu && !menu.getCarried().isEmpty());
                 if (carriedNonEmpty) {
                     return serializeTransferResult(cx, scope, false, moved, "carried_not_empty");
-                }
-                if (activeMenu() != menu) {
-                    return serializeTransferResult(cx, scope, false, moved, "container_closed");
                 }
                 if (sawSpaceShortage) {
                     return serializeTransferResult(cx, scope, false, moved, "no_space");
@@ -1096,36 +1212,39 @@ public final class InventoryApi {
         if (!canStart) return;
 
         boolean pickedUp = false;
-        for (int i = 0; i < menu.slots.size() && remaining > 0; i++) {
-            final int destIdx = i;
-            int amount = ScriptEngine.submitToGameThread(() -> {
-                if (activeMenu() != menu) return 0;
-                Slot destination = menu.getSlot(destIdx);
-                if ((destination.container instanceof Inventory) == deposit) return 0;
-                return roomFor(destination, stack);
-            });
-            amount = Math.min(remaining, amount);
-            if (amount <= 0) continue;
+        try {
+            for (int i = 0; i < menu.slots.size() && remaining > 0; i++) {
+                final int destIdx = i;
+                int amount = ScriptEngine.submitToGameThread(() -> {
+                    if (activeMenu() != menu) return 0;
+                    Slot destination = menu.getSlot(destIdx);
+                    if ((destination.container instanceof Inventory) == deposit) return 0;
+                    return roomFor(destination, stack);
+                });
+                amount = Math.min(remaining, amount);
+                if (amount <= 0) continue;
 
-            if (!pickedUp) {
-                if (!clickAndWait(menu, sourceIndex, 0, ClickType.PICKUP)) return;
-                pickedUp = ScriptEngine.submitToGameThread(() -> activeMenu() == menu && !menu.getCarried().isEmpty());
-                if (!pickedUp) return;
+                if (!pickedUp) {
+                    if (!clickAndWait(menu, sourceIndex, 0, ClickType.PICKUP)) return;
+                    pickedUp = ScriptEngine.submitToGameThread(() -> activeMenu() == menu && !menu.getCarried().isEmpty());
+                    if (!pickedUp) return;
+                }
+                for (int n = 0; n < amount; n++) {
+                    int carriedBefore = ScriptEngine.submitToGameThread(() ->
+                            activeMenu() == menu ? menu.getCarried().getCount() : 0);
+                    if (carriedBefore <= 0) break;
+                    if (!clickAndWait(menu, destIdx, 1, ClickType.PICKUP)) break;
+                    int carriedAfter = ScriptEngine.submitToGameThread(() ->
+                            activeMenu() == menu ? menu.getCarried().getCount() : carriedBefore);
+                    int placed = carriedBefore - carriedAfter;
+                    if (placed <= 0) break;
+                    remaining -= placed;
+                }
             }
-            for (int n = 0; n < amount; n++) {
-                int carriedBefore = ScriptEngine.submitToGameThread(() ->
-                        activeMenu() == menu ? menu.getCarried().getCount() : 0);
-                if (carriedBefore <= 0) break;
-                if (!clickAndWait(menu, destIdx, 1, ClickType.PICKUP)) break;
-                int carriedAfter = ScriptEngine.submitToGameThread(() ->
-                        activeMenu() == menu ? menu.getCarried().getCount() : carriedBefore);
-                int placed = carriedBefore - carriedAfter;
-                if (placed <= 0) break;
-                remaining -= placed;
+        } finally {
+            if (pickedUp) {
+                ensureCursorCleared(menu, sourceIndex);
             }
-        }
-        if (pickedUp) {
-            returnCarriedToSlot(menu, sourceIndex);
         }
     }
 
@@ -1171,8 +1290,12 @@ public final class InventoryApi {
     }
 
     private static void takeOneResultTicks(AbstractContainerMenu menu, int resultSlot) {
-        if (!clickAndWait(menu, resultSlot, 0, ClickType.PICKUP)) return;
-        returnCarriedToStorage(menu);
+        try {
+            if (!clickAndWait(menu, resultSlot, 0, ClickType.PICKUP)) return;
+            returnCarriedToStorage(menu);
+        } finally {
+            ensureCursorCleared(menu, -1);
+        }
     }
 
     private static void clickMenu(AbstractContainerMenu menu, int slot, int button, ClickType type) {
@@ -1291,29 +1414,36 @@ public final class InventoryApi {
     private static boolean prepareRecipeTicks(AbstractContainerMenu menu, String[] recipe) {
         int[] sources = ScriptEngine.submitToGameThread(() -> planRecipeSources(menu, recipe));
         if (sources == null) return false;
-        for (int g = 0; g < sources.length; g++) {
-            int source = sources[g];
-            if (source < 0) continue;
-            final String expectedId = recipe[g];
-            if (!clickAndWait(menu, source, 0, ClickType.PICKUP)) return false;
-            boolean picked = ScriptEngine.submitToGameThread(() ->
-                    activeMenu() == menu && !menu.getCarried().isEmpty() && itemId(menu.getCarried()).equals(expectedId));
-            if (!picked) {
-                returnCarriedToSlot(menu, source);
-                return false;
-            }
-            if (!clickAndWait(menu, 1 + g, 1, ClickType.PICKUP)) {
-                returnCarriedToSlot(menu, source);
-                return false;
-            }
-            boolean hasLeftover = ScriptEngine.submitToGameThread(() -> activeMenu() == menu && !menu.getCarried().isEmpty());
-            if (hasLeftover) {
-                if (!returnCarriedToSlot(menu, source) && !returnCarriedToStorage(menu)) {
+        int currentSource = -1;
+        try {
+            for (int g = 0; g < sources.length; g++) {
+                int source = sources[g];
+                if (source < 0) continue;
+                currentSource = source;
+                final String expectedId = recipe[g];
+                if (!clickAndWait(menu, source, 0, ClickType.PICKUP)) return false;
+                boolean picked = ScriptEngine.submitToGameThread(() ->
+                        activeMenu() == menu && !menu.getCarried().isEmpty() && itemId(menu.getCarried()).equals(expectedId));
+                if (!picked) {
+                    returnCarriedToSlot(menu, source);
                     return false;
                 }
+                if (!clickAndWait(menu, 1 + g, 1, ClickType.PICKUP)) {
+                    returnCarriedToSlot(menu, source);
+                    return false;
+                }
+                boolean hasLeftover = ScriptEngine.submitToGameThread(() -> activeMenu() == menu && !menu.getCarried().isEmpty());
+                if (hasLeftover) {
+                    if (!returnCarriedToSlot(menu, source) && !returnCarriedToStorage(menu)) {
+                        return false;
+                    }
+                }
+                currentSource = -1;
             }
+            return ScriptEngine.submitToGameThread(() -> activeMenu() == menu && menu.getCarried().isEmpty() && gridMatches(menu, recipe));
+        } finally {
+            ensureCursorCleared(menu, currentSource);
         }
-        return ScriptEngine.submitToGameThread(() -> activeMenu() == menu && menu.getCarried().isEmpty() && gridMatches(menu, recipe));
     }
 
     // Empty ItemStack = still pending server update. Null = menu/recipe/space invalid.

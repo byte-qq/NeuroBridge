@@ -60,11 +60,6 @@ public final class AiPlanner {
               if (!placed.success) throw new Error(placed.reason);
             }
 
-            mc.inv slot spaces:
-            - Inventory indices (0..8 hotbar, 9..35 main, 36..39 armor, 40 offhand): getItemInSlot, getAllItems, refillSlot, equipOffhand, creativeGive, creativeClear.
-            - AbstractContainerMenu indices (0..N, depends on open screen): getContainerItem, getContainerAllItems, getMenuSize, clickMenuSlot, quickMove, moveMenuSlot, swapSlots, dropSlot.
-            - findSlot/findSlots return {inv, menu, container: "player"} (or null / [] when missing); convert indices with mc.inv.toMenuSlot(inv) / mc.inv.toInventorySlot(menu). getContainerSize() returns only external container slots (excluding player inventory).
-
             With an empty 2x2 survival inventory grid open, craft planks from one oak log.
             craftGrid takes row-major registry IDs (null for empty), four entries for 2x2 or nine for 3x3.
             var crafted = mc.inv.craftGrid(["minecraft:oak_log", null, null, null], 1);
