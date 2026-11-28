@@ -6,11 +6,13 @@ Created by **byte-qq**, **Gemini** & **OpenAI Codex** · MIT License
 
 ## Install
 
-Put the NeuroBridge JAR and Rhino in your instance’s `mods/` folder. Baritone is optional. The MCP server starts on `127.0.0.1:25566` and uses newline-delimited JSON-RPC over TCP. Only loopback addresses are accepted. Local processes can connect without credentials. MCP scripts can call the game APIs, with Java interop disabled.
+Put the NeuroBridge JAR and Rhino in your instance’s `mods/` folder. Baritone is optional. The MCP server starts on `127.0.0.1:25566` and uses newline-delimited JSON-RPC over TCP.
 
 ## Connect an MCP client
 
 Launch Minecraft with NeuroBridge. The mod serves MCP protocol `2024-11-05` (reported by `initialize` and in `tools/list` metadata) over newline-delimited JSON-RPC on loopback TCP. This connection uses neither TLS nor authentication. The Node.js adapter exposes it as standard MCP stdio on the same machine.
+
+The server accepts only loopback addresses. MCP scripts can call the game APIs with Java interop disabled.
 
 For [Cursor](https://cursor.com/docs/mcp), add this to `.cursor/mcp.json` and replace the adapter path with the absolute path to your checkout. The port must match `mcpPort`.
 
