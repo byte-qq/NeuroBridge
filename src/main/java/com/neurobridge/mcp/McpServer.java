@@ -167,7 +167,7 @@ public final class McpServer {
             JsonObject req = JsonParser.parseString(rawJson).getAsJsonObject();
             if (req.has("id")) id = req.get("id");
 
-            // JSON-RPC 2.0: нотификация — объект без поля "id"; на неё ответ не отправляется.
+            // JSON-RPC 2.0: a notification is an object without "id" and must not get a response.
             if (!req.has("id")) return null;
 
             if (!req.has("method") || !req.get("method").isJsonPrimitive()) {
@@ -198,7 +198,7 @@ public final class McpServer {
                     resp.add("result", r);
                 }
                 case "ping" -> {
-                    // MCP: сервер обязан отвечать на ping пустым result.
+                    // MCP requires the server to answer ping with an empty result.
                     resp.add("result", new JsonObject());
                 }
                 case "tools/list" -> {

@@ -64,10 +64,11 @@ public final class NeuroBridgeMod {
 
     @SubscribeEvent
     public void onPlayerClone(ClientPlayerNetworkEvent.Clone event) {
-        // Смерть/респавн или переход между измерениями: сохранённые координаты и накопленный
-        // ввод относятся уже к другому миру. Скрипт намеренно не абортим (портал может быть
-        // частью задачи), но движение, копание и использование предмета сбрасываем, иначе
-        // breakingPos из старого измерения продолжит ломать блоки по тем же координатам.
+        // Death/respawn or a dimension change: stored coordinates and accumulated input belong
+        // to the previous world. The script is intentionally not aborted (walking through a
+        // portal may be part of the task), but movement, breaking and item use are reset -
+        // otherwise breakingPos from the old dimension keeps breaking blocks at those
+        // coordinates in the new one.
         PlayerController.get().stopAll();
     }
 }
