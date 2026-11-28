@@ -812,6 +812,30 @@ public final class BaritoneBridge {
     }
 
     public static String version(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        return mode(cx, thisObj, args, funObj);
+        var baritone = ModList.get().getModContainerById("baritone");
+        if (baritone.isEmpty()) {
+            baritone = ModList.get().getModContainerById("baritones");
+        }
+        if (baritone.isPresent()) {
+            return baritone.get().getModInfo().getVersion().toString();
+        }
+        for (var modInfo : ModList.get().getMods()) {
+            if (modInfo.getModId().toLowerCase(Locale.ROOT).contains("baritone")) {
+                return modInfo.getVersion().toString();
+            }
+        }
+        Class<?> api = resolveBaritoneApiClass();
+        if (api != null) {
+            Package pkg = api.getPackage();
+            String impl = pkg != null ? pkg.getImplementationVersion() : null;
+            if (impl != null && !impl.isBlank()) {
+                return impl;
+            }
+            return "standalone";
+        }
+        if (hasStandaloneOrMod()) {
+            return "standalone";
+        }
+        throw new IllegalStateException("Baritone is not installed");
     }
 }
