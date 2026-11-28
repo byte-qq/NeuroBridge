@@ -138,17 +138,39 @@ public final class WorldApi {
                 MC.level != null && MC.level.getBlockState(new BlockPos(x, y, z)).is(tag));
     }
 
+    public record BlockSearchOutcome(
+            List<BlockPos> blocks,
+            boolean radiusTruncated,
+            int effectiveRadius,
+            boolean scanLimitHit,
+            int unloadedChunks) {
+        public boolean truncated() {
+            return radiusTruncated || scanLimitHit;
+        }
+    }
+
     /**
      * Searches loaded sections within the radius cube, closest possible match first,
      * with a hard cap on both radius and scanned block volume to avoid stalling the game thread.
      * Call on the game thread so the chunk cache and section palettes stay consistent.
      */
     public static List<BlockPos> findMatchingBlocksList(Predicate<BlockState> predicate, int radius, int maxCount) {
-        if (MC.level == null || MC.player == null || maxCount <= 0) return List.of();
-        if (radius > MAX_RADIUS) {
+        return findMatchingBlocks(predicate, radius, maxCount).blocks();
+    }
+
+    /**
+     * Searches loaded sections within the radius cube and reports truncation/unloaded-chunk metadata.
+     * Call on the game thread so the chunk cache and section palettes stay consistent.
+     */
+    public static BlockSearchOutcome findMatchingBlocks(Predicate<BlockState> predicate, int radius, int maxCount) {
+        boolean radiusTruncated = radius > MAX_RADIUS;
+        int clampedR = Math.max(1, Math.min(radius, MAX_RADIUS));
+        if (radiusTruncated) {
             LOGGER.warn("Clamping block search radius {} to max {}", radius, MAX_RADIUS);
         }
-        int clampedR = Math.max(1, Math.min(radius, MAX_RADIUS));
+        if (MC.level == null || MC.player == null || maxCount <= 0) {
+            return new BlockSearchOutcome(List.of(), radiusTruncated, clampedR, false, 0);
+        }
         int effectiveMax = Math.min(maxCount, MAX_RESULTS);
         BlockPos center = MC.player.blockPosition();
         int minX = center.getX() - clampedR;
@@ -157,14 +179,20 @@ public final class WorldApi {
         int maxY = Math.min(MC.level.getMaxBuildHeight() - 1, center.getY() + clampedR);
         int minZ = center.getZ() - clampedR;
         int maxZ = center.getZ() + clampedR;
-        if (minY > maxY) return List.of();
+        if (minY > maxY) {
+            return new BlockSearchOutcome(List.of(), radiusTruncated, clampedR, false, 0);
+        }
 
         List<SearchSection> sections = new ArrayList<>();
         var chunks = MC.level.getChunkSource();
+        int unloadedChunks = 0;
         for (int chunkX = minX >> 4; chunkX <= maxX >> 4; chunkX++) {
             for (int chunkZ = minZ >> 4; chunkZ <= maxZ >> 4; chunkZ++) {
                 LevelChunk chunk = chunks.getChunk(chunkX, chunkZ, ChunkStatus.FULL, false);
-                if (chunk == null) continue;
+                if (chunk == null) {
+                    unloadedChunks++;
+                    continue;
+                }
                 int x = chunkX << 4;
                 int z = chunkZ << 4;
                 for (int sectionY = minY >> 4; sectionY <= maxY >> 4; sectionY++) {
@@ -192,9 +220,11 @@ public final class WorldApi {
         PriorityQueue<BlockPos> matches = new PriorityQueue<>(nearestFirst.reversed());
         BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
         long scannedBlocks = 0L;
+        boolean scanLimitHit = false;
         outer:
         for (SearchSection section : sections) {
             if (scannedBlocks >= MAX_SCAN_BLOCKS) {
+                scanLimitHit = true;
                 LOGGER.warn("Block search hit traversal volume limit ({} blocks) at radius {}", MAX_SCAN_BLOCKS, clampedR);
                 break;
             }
@@ -206,6 +236,7 @@ public final class WorldApi {
                 for (int y = section.minY(); y <= section.maxY(); y++) {
                     for (int z = section.minZ(); z <= section.maxZ(); z++) {
                         if (scannedBlocks >= MAX_SCAN_BLOCKS) {
+                            scanLimitHit = true;
                             LOGGER.warn("Block search hit traversal volume limit ({} blocks) at radius {}", MAX_SCAN_BLOCKS, clampedR);
                             break outer;
                         }
@@ -223,7 +254,7 @@ public final class WorldApi {
         }
         List<BlockPos> ordered = new ArrayList<>(matches);
         ordered.sort(nearestFirst);
-        return ordered;
+        return new BlockSearchOutcome(ordered, radiusTruncated, clampedR, scanLimitHit, unloadedChunks);
     }
 
     private record SearchSection(LevelChunkSection blocks, boolean empty,
@@ -252,6 +283,21 @@ public final class WorldApi {
         return arr;
     }
 
+    private static Scriptable toJsSearchResult(Context cx, Scriptable scope, BlockSearchOutcome outcome, boolean includeId) {
+        Scriptable res = cx.newObject(scope);
+        res.put(cx, "blocks", res, toJsBlockList(cx, scope, outcome.blocks(), includeId));
+        res.put(cx, "truncated", res, outcome.truncated());
+        res.put(cx, "effectiveRadius", res, outcome.effectiveRadius());
+        res.put(cx, "radiusTruncated", res, outcome.radiusTruncated());
+        res.put(cx, "scanLimitHit", res, outcome.scanLimitHit());
+        res.put(cx, "unloadedChunks", res, outcome.unloadedChunks());
+        return res;
+    }
+
+    /**
+     * Finds blocks matching {@code blockId} within {@code radius} (clamped to {@value #MAX_RADIUS}).
+     * Returns {@code {blocks, truncated, effectiveRadius, radiusTruncated, scanLimitHit, unloadedChunks}}.
+     */
     public static Scriptable findBlocks(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         ResourceLocation id = ResourceLocation.tryParse(normalizeBlockFilter(cx.toString(args[0])));
         int radius = args.length > 1 ? ((Number) args[1]).intValue() : 16;
@@ -259,12 +305,19 @@ public final class WorldApi {
 
         return ScriptEngine.submitToGameThread(() -> {
             Block block = id == null ? null : BuiltInRegistries.BLOCK.getOptional(id).orElse(null);
-            if (block == null) return (NativeArray) cx.newArray(thisObj, 0);
-            List<BlockPos> found = findMatchingBlocksList(st -> st.is(block), radius, maxCount);
-            return toJsBlockList(cx, thisObj, found, false);
+            if (block == null) {
+                int clampedR = Math.max(1, Math.min(radius, MAX_RADIUS));
+                return toJsSearchResult(cx, thisObj, new BlockSearchOutcome(List.of(), radius > MAX_RADIUS, clampedR, false, 0), false);
+            }
+            BlockSearchOutcome outcome = findMatchingBlocks(st -> st.is(block), radius, maxCount);
+            return toJsSearchResult(cx, thisObj, outcome, false);
         });
     }
 
+    /**
+     * Finds blocks matching {@code blockTag} within {@code radius} (clamped to {@value #MAX_RADIUS}).
+     * Returns {@code {blocks, truncated, effectiveRadius, radiusTruncated, scanLimitHit, unloadedChunks}}.
+     */
     public static Scriptable findBlocksByTag(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         String tagStr = cx.toString(args[0]).replace("#", "");
         ResourceLocation rl = ResourceLocation.tryParse(tagStr.contains(":") ? tagStr : ("minecraft:" + tagStr));
@@ -272,32 +325,43 @@ public final class WorldApi {
         int maxCount = args.length > 2 ? ((Number) args[2]).intValue() : 2000;
 
         return ScriptEngine.submitToGameThread(() -> {
-            if (rl == null) return (NativeArray) cx.newArray(thisObj, 0);
+            if (rl == null) {
+                int clampedR = Math.max(1, Math.min(radius, MAX_RADIUS));
+                return toJsSearchResult(cx, thisObj, new BlockSearchOutcome(List.of(), radius > MAX_RADIUS, clampedR, false, 0), false);
+            }
             TagKey<Block> tag = TagKey.create(net.minecraft.core.registries.Registries.BLOCK, rl);
-            List<BlockPos> found = findMatchingBlocksList(st -> st.is(tag), radius, maxCount);
-            return toJsBlockList(cx, thisObj, found, false);
+            BlockSearchOutcome outcome = findMatchingBlocks(st -> st.is(tag), radius, maxCount);
+            return toJsSearchResult(cx, thisObj, outcome, false);
         });
     }
 
+    /**
+     * Finds bed blocks within {@code radius} (clamped to {@value #MAX_RADIUS}).
+     * Returns {@code {blocks, truncated, effectiveRadius, radiusTruncated, scanLimitHit, unloadedChunks}}.
+     */
     public static Scriptable findBeds(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         int radius = args.length > 0 ? ((Number) args[0]).intValue() : 32;
         int maxCount = args.length > 1 ? ((Number) args[1]).intValue() : 20;
         return ScriptEngine.submitToGameThread(() -> {
-            List<BlockPos> found = findMatchingBlocksList(st -> st.getBlock() instanceof BedBlock, radius, maxCount);
-            return toJsBlockList(cx, thisObj, found, true);
+            BlockSearchOutcome outcome = findMatchingBlocks(st -> st.getBlock() instanceof BedBlock, radius, maxCount);
+            return toJsSearchResult(cx, thisObj, outcome, true);
         });
     }
 
+    /**
+     * Finds container/workstation blocks within {@code radius} (clamped to {@value #MAX_RADIUS}).
+     * Returns {@code {blocks, truncated, effectiveRadius, radiusTruncated, scanLimitHit, unloadedChunks}}.
+     */
     public static Scriptable findContainers(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         int radius = args.length > 0 ? ((Number) args[0]).intValue() : 24;
         int maxCount = args.length > 1 ? ((Number) args[1]).intValue() : 50;
         return ScriptEngine.submitToGameThread(() -> {
-            List<BlockPos> found = findMatchingBlocksList(st -> {
+            BlockSearchOutcome outcome = findMatchingBlocks(st -> {
                 Block b = st.getBlock();
                 return b instanceof ChestBlock || b instanceof BarrelBlock || b instanceof ShulkerBoxBlock
                         || b instanceof AbstractFurnaceBlock || b instanceof CraftingTableBlock;
             }, radius, maxCount);
-            return toJsBlockList(cx, thisObj, found, true);
+            return toJsSearchResult(cx, thisObj, outcome, true);
         });
     }
 
