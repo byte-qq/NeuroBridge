@@ -1,3 +1,5 @@
+import org.gradle.api.tasks.compile.JavaCompile
+
 plugins {
     id("net.neoforged.moddev.legacyforge") version "2.0.141"
 }
@@ -65,4 +67,12 @@ tasks.named<ProcessResources>("processResources") {
 
 tasks.named("jar") {
     finalizedBy("reobfJar")
+}
+
+// Source files are UTF-8. Without this, javac falls back to the platform encoding
+// (windows-1251 on a Russian Windows), which mangles or rejects any non-ASCII
+// character whose UTF-8 bytes are undefined there - including plain Russian
+// comments. That failure is intermittent and very hard to attribute.
+tasks.withType<JavaCompile>().configureEach {
+    options.encoding = "UTF-8"
 }
