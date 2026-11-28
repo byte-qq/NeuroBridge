@@ -166,11 +166,19 @@ public final class McpServer {
         try {
             JsonObject req = JsonParser.parseString(rawJson).getAsJsonObject();
             if (req.has("id")) id = req.get("id");
-            String method = req.has("method") ? req.get("method").getAsString() : "";
+
+            // JSON-RPC 2.0: нотификация — объект без поля "id"; на неё ответ не отправляется.
+            if (!req.has("id")) return null;
+
+            if (!req.has("method") || !req.get("method").isJsonPrimitive()) {
+                return errorJson(id, -32600, "Invalid Request: missing method");
+            }
+            String method = req.get("method").getAsString();
+            if (method.isEmpty()) {
+                return errorJson(id, -32600, "Invalid Request: empty method");
+            }
             JsonObject params = req.has("params") && req.get("params").isJsonObject()
                     ? req.getAsJsonObject("params") : new JsonObject();
-
-            if ("notifications/initialized".equals(method)) return null;
 
             JsonObject resp = new JsonObject();
             resp.addProperty("jsonrpc", "2.0");
@@ -188,6 +196,10 @@ public final class McpServer {
                     info.addProperty("version", modVersion());
                     r.add("serverInfo", info);
                     resp.add("result", r);
+                }
+                case "ping" -> {
+                    // MCP: сервер обязан отвечать на ping пустым result.
+                    resp.add("result", new JsonObject());
                 }
                 case "tools/list" -> {
                     JsonObject r = new JsonObject();
@@ -209,15 +221,19 @@ public final class McpServer {
             }
             return GSON.toJson(resp);
         } catch (Exception e) {
-            JsonObject resp = new JsonObject();
-            resp.addProperty("jsonrpc", "2.0");
-            resp.add("id", id);
-            JsonObject err = new JsonObject();
-            err.addProperty("code", -32603);
-            err.addProperty("message", e.getMessage() != null ? e.getMessage() : e.toString());
-            resp.add("error", err);
-            return GSON.toJson(resp);
+            return errorJson(id, -32603, e.getMessage() != null ? e.getMessage() : e.toString());
         }
+    }
+
+    private static String errorJson(JsonElement id, int code, String message) {
+        JsonObject resp = new JsonObject();
+        resp.addProperty("jsonrpc", "2.0");
+        resp.add("id", id);
+        JsonObject err = new JsonObject();
+        err.addProperty("code", code);
+        err.addProperty("message", message);
+        resp.add("error", err);
+        return GSON.toJson(resp);
     }
 
     private JsonArray buildToolsList() {
