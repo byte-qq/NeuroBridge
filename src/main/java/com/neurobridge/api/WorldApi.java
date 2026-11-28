@@ -80,12 +80,60 @@ public final class WorldApi {
         return BlockIds.normalize(id);
     }
 
+    private static void requireWorld() {
+        if (MC.level == null) {
+            throw new IllegalStateException("No world loaded (no_world)");
+        }
+    }
+
+    private static void requirePlayerWorld() {
+        if (MC.level == null || MC.player == null) {
+            throw new IllegalStateException("No world or player loaded (no_world)");
+        }
+    }
+
+    private static void requireLoadedChunk(int x, int y, int z) {
+        requireWorld();
+        if (MC.level.getChunkSource().getChunk(x >> 4, z >> 4, ChunkStatus.FULL, false) == null) {
+            throw new IllegalStateException(String.format(Locale.ROOT,
+                    "Chunk not loaded at %d, %d, %d (chunk_not_loaded)", x, y, z));
+        }
+    }
+
+    private static Block resolveRegisteredBlock(String rawId) {
+        if (rawId == null || rawId.isBlank()) {
+            throw new IllegalArgumentException("Unknown block id: <empty> (unknown_id)");
+        }
+        ResourceLocation id = ResourceLocation.tryParse(normalizeBlockFilter(rawId));
+        Block block = id == null ? null : BuiltInRegistries.BLOCK.getOptional(id).orElse(null);
+        if (block == null) {
+            throw new IllegalArgumentException("Unknown block id: " + rawId + " (unknown_id)");
+        }
+        return block;
+    }
+
+    private static TagKey<Block> resolveBlockTag(String rawTag) {
+        if (rawTag == null || rawTag.isBlank()) {
+            throw new IllegalArgumentException("Unknown block tag: <empty> (unknown_id)");
+        }
+        String tagStr = rawTag.replace("#", "").trim().toLowerCase(Locale.ROOT);
+        ResourceLocation rl = ResourceLocation.tryParse(tagStr.contains(":") ? tagStr : ("minecraft:" + tagStr));
+        if (rl == null) {
+            throw new IllegalArgumentException("Invalid block tag: " + rawTag + " (unknown_id)");
+        }
+        TagKey<Block> tag = TagKey.create(net.minecraft.core.registries.Registries.BLOCK, rl);
+        if (BuiltInRegistries.BLOCK.getTag(tag).map(set -> set.size() == 0).orElse(true)) {
+            throw new IllegalArgumentException("Unknown block tag: " + rawTag + " (unknown_id)");
+        }
+        return tag;
+    }
+
     public static String getBlock(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         int x = ((Number) args[0]).intValue();
         int y = ((Number) args[1]).intValue();
         int z = ((Number) args[2]).intValue();
         return ScriptEngine.submitToGameThread(() -> {
-            if (MC.level == null) return "minecraft:air";
+            requireLoadedChunk(x, y, z);
             return blockId(MC.level.getBlockState(new BlockPos(x, y, z)).getBlock());
         });
     }
@@ -95,8 +143,8 @@ public final class WorldApi {
         int y = ((Number) args[1]).intValue();
         int z = ((Number) args[2]).intValue();
         return ScriptEngine.submitToGameThread(() -> {
+            requireLoadedChunk(x, y, z);
             Scriptable obj = cx.newObject(thisObj);
-            if (MC.level == null) return obj;
             BlockPos pos = new BlockPos(x, y, z);
             BlockState st = MC.level.getBlockState(pos);
             obj.put(cx, "id", obj, blockId(st.getBlock()));
@@ -122,20 +170,22 @@ public final class WorldApi {
         int x = ((Number) args[0]).intValue();
         int y = ((Number) args[1]).intValue();
         int z = ((Number) args[2]).intValue();
-        String expected = normalizeBlockFilter(cx.toString(args[3]));
-        return getBlock(cx, thisObj, new Object[]{x, y, z}, funObj).equals(expected);
+        String rawExpected = cx.toString(args[3]);
+        Block expectedBlock = resolveRegisteredBlock(rawExpected);
+        String expectedId = blockId(expectedBlock);
+        return getBlock(cx, thisObj, new Object[]{x, y, z}, funObj).equals(expectedId);
     }
 
     public static boolean isBlockByTag(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         int x = ((Number) args[0]).intValue();
         int y = ((Number) args[1]).intValue();
         int z = ((Number) args[2]).intValue();
-        String tagStr = cx.toString(args[3]).replace("#", "");
-        ResourceLocation rl = ResourceLocation.tryParse(tagStr.contains(":") ? tagStr : ("minecraft:" + tagStr));
-        if (rl == null) return false;
-        TagKey<Block> tag = TagKey.create(net.minecraft.core.registries.Registries.BLOCK, rl);
-        return ScriptEngine.submitToGameThread(() ->
-                MC.level != null && MC.level.getBlockState(new BlockPos(x, y, z)).is(tag));
+        String rawTag = cx.toString(args[3]);
+        return ScriptEngine.submitToGameThread(() -> {
+            requireLoadedChunk(x, y, z);
+            TagKey<Block> tag = resolveBlockTag(rawTag);
+            return MC.level.getBlockState(new BlockPos(x, y, z)).is(tag);
+        });
     }
 
     public record BlockSearchOutcome(
@@ -296,19 +346,17 @@ public final class WorldApi {
 
     /**
      * Finds blocks matching {@code blockId} within {@code radius} (clamped to {@value #MAX_RADIUS}).
+     * Throws on unknown block id ({@code unknown_id}) or missing world ({@code no_world}).
      * Returns {@code {blocks, truncated, effectiveRadius, radiusTruncated, scanLimitHit, unloadedChunks}}.
      */
     public static Scriptable findBlocks(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        ResourceLocation id = ResourceLocation.tryParse(normalizeBlockFilter(cx.toString(args[0])));
+        String rawId = cx.toString(args[0]);
+        Block block = resolveRegisteredBlock(rawId);
         int radius = args.length > 1 ? ((Number) args[1]).intValue() : 16;
         int maxCount = args.length > 2 ? ((Number) args[2]).intValue() : 2000;
 
         return ScriptEngine.submitToGameThread(() -> {
-            Block block = id == null ? null : BuiltInRegistries.BLOCK.getOptional(id).orElse(null);
-            if (block == null) {
-                int clampedR = Math.max(1, Math.min(radius, MAX_RADIUS));
-                return toJsSearchResult(cx, thisObj, new BlockSearchOutcome(List.of(), radius > MAX_RADIUS, clampedR, false, 0), false);
-            }
+            requirePlayerWorld();
             BlockSearchOutcome outcome = findMatchingBlocks(st -> st.is(block), radius, maxCount);
             return toJsSearchResult(cx, thisObj, outcome, false);
         });
@@ -316,20 +364,17 @@ public final class WorldApi {
 
     /**
      * Finds blocks matching {@code blockTag} within {@code radius} (clamped to {@value #MAX_RADIUS}).
+     * Throws on unknown/invalid tag ({@code unknown_id}) or missing world ({@code no_world}).
      * Returns {@code {blocks, truncated, effectiveRadius, radiusTruncated, scanLimitHit, unloadedChunks}}.
      */
     public static Scriptable findBlocksByTag(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        String tagStr = cx.toString(args[0]).replace("#", "");
-        ResourceLocation rl = ResourceLocation.tryParse(tagStr.contains(":") ? tagStr : ("minecraft:" + tagStr));
+        String rawTag = cx.toString(args[0]);
         int radius = args.length > 1 ? ((Number) args[1]).intValue() : 16;
         int maxCount = args.length > 2 ? ((Number) args[2]).intValue() : 2000;
 
         return ScriptEngine.submitToGameThread(() -> {
-            if (rl == null) {
-                int clampedR = Math.max(1, Math.min(radius, MAX_RADIUS));
-                return toJsSearchResult(cx, thisObj, new BlockSearchOutcome(List.of(), radius > MAX_RADIUS, clampedR, false, 0), false);
-            }
-            TagKey<Block> tag = TagKey.create(net.minecraft.core.registries.Registries.BLOCK, rl);
+            requirePlayerWorld();
+            TagKey<Block> tag = resolveBlockTag(rawTag);
             BlockSearchOutcome outcome = findMatchingBlocks(st -> st.is(tag), radius, maxCount);
             return toJsSearchResult(cx, thisObj, outcome, false);
         });
@@ -343,6 +388,7 @@ public final class WorldApi {
         int radius = args.length > 0 ? ((Number) args[0]).intValue() : 32;
         int maxCount = args.length > 1 ? ((Number) args[1]).intValue() : 20;
         return ScriptEngine.submitToGameThread(() -> {
+            requirePlayerWorld();
             BlockSearchOutcome outcome = findMatchingBlocks(st -> st.getBlock() instanceof BedBlock, radius, maxCount);
             return toJsSearchResult(cx, thisObj, outcome, true);
         });
@@ -356,6 +402,7 @@ public final class WorldApi {
         int radius = args.length > 0 ? ((Number) args[0]).intValue() : 24;
         int maxCount = args.length > 1 ? ((Number) args[1]).intValue() : 50;
         return ScriptEngine.submitToGameThread(() -> {
+            requirePlayerWorld();
             BlockSearchOutcome outcome = findMatchingBlocks(st -> {
                 Block b = st.getBlock();
                 return b instanceof ChestBlock || b instanceof BarrelBlock || b instanceof ShulkerBoxBlock
@@ -370,7 +417,7 @@ public final class WorldApi {
         int y = ((Number) args[1]).intValue();
         int z = ((Number) args[2]).intValue();
         return ScriptEngine.submitToGameThread(() -> {
-            if (MC.level == null) return false;
+            requireLoadedChunk(x, y, z);
             BlockPos floor = new BlockPos(x, y - 1, z);
             BlockPos feet = new BlockPos(x, y, z);
             BlockPos head = new BlockPos(x, y + 1, z);
@@ -384,7 +431,8 @@ public final class WorldApi {
     }
 
     public static Scriptable findBlocksInBox(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        ResourceLocation id = ResourceLocation.tryParse(normalizeBlockFilter(cx.toString(args[0])));
+        String rawId = cx.toString(args[0]);
+        Block block = resolveRegisteredBlock(rawId);
         int x1 = Math.min(((Number) args[1]).intValue(), ((Number) args[4]).intValue());
         int y1 = Math.min(((Number) args[2]).intValue(), ((Number) args[5]).intValue());
         int z1 = Math.min(((Number) args[3]).intValue(), ((Number) args[6]).intValue());
@@ -404,9 +452,8 @@ public final class WorldApi {
         }
 
         return ScriptEngine.submitToGameThread(() -> {
-            if (MC.level == null || maxCount <= 0) return (NativeArray) cx.newArray(thisObj, 0);
-            Block block = id == null ? null : BuiltInRegistries.BLOCK.getOptional(id).orElse(null);
-            if (block == null) return (NativeArray) cx.newArray(thisObj, 0);
+            requireWorld();
+            if (maxCount <= 0) return (NativeArray) cx.newArray(thisObj, 0);
 
             int clampedY1 = Math.max(MC.level.getMinBuildHeight(), y1);
             int clampedY2 = Math.min(MC.level.getMaxBuildHeight() - 1, y2);
@@ -468,9 +515,9 @@ public final class WorldApi {
     public static Scriptable rayTrace(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         double dist = args.length > 0 ? ((Number) args[0]).doubleValue() : 5.0;
         return ScriptEngine.submitToGameThread(() -> {
+            requirePlayerWorld();
             Scriptable res = cx.newObject(thisObj);
             res.put(cx, "type", res, "miss");
-            if (MC.player == null || MC.level == null) return res;
             Vec3 eye = MC.player.getEyePosition();
             Vec3 look = MC.player.getLookAngle();
             Vec3 end = eye.add(look.scale(dist));
@@ -494,6 +541,7 @@ public final class WorldApi {
 
     public static Scriptable facingEntity(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         return ScriptEngine.submitToGameThread(() -> {
+            requirePlayerWorld();
             if (MC.hitResult instanceof EntityHitResult ehr) {
                 return serializeEntity(cx, thisObj, ehr.getEntity());
             }
@@ -527,8 +575,8 @@ public final class WorldApi {
     }
 
     private static Scriptable collectEntities(Context cx, Scriptable scope, double radius, Predicate<Entity> filter) {
+        requirePlayerWorld();
         NativeArray arr = (NativeArray) cx.newArray(scope, 0);
-        if (MC.level == null || MC.player == null) return arr;
         AABB box = MC.player.getBoundingBox().inflate(radius);
         List<Entity> list = new ArrayList<>();
         for (Entity e : MC.level.getEntities(MC.player, box)) {
@@ -564,8 +612,8 @@ public final class WorldApi {
     public static Scriptable getNearbyPlayers(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         double radius = args.length > 0 ? ((Number) args[0]).doubleValue() : 32.0;
         return ScriptEngine.submitToGameThread(() -> {
+            requirePlayerWorld();
             NativeArray arr = (NativeArray) cx.newArray(thisObj, 0);
-            if (MC.level == null || MC.player == null) return arr;
             int idx = 0;
             for (Player p : MC.level.players()) {
                 if (p != MC.player && p.distanceTo(MC.player) <= radius) {
@@ -577,31 +625,52 @@ public final class WorldApi {
     }
 
     public static double getDayTime(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        return ScriptEngine.submitToGameThread(() -> MC.level != null ? (double) (MC.level.getDayTime() % 24000L) : 0.0);
+        return ScriptEngine.submitToGameThread(() -> {
+            requireWorld();
+            return (double) (MC.level.getDayTime() % 24000L);
+        });
     }
 
     public static double getGameTime(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        return ScriptEngine.submitToGameThread(() -> MC.level != null ? (double) MC.level.getGameTime() : 0.0);
+        return ScriptEngine.submitToGameThread(() -> {
+            requireWorld();
+            return (double) MC.level.getGameTime();
+        });
     }
 
     public static boolean isDay(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        return ScriptEngine.submitToGameThread(() -> MC.level != null && MC.level.isDay());
+        return ScriptEngine.submitToGameThread(() -> {
+            requireWorld();
+            return MC.level.isDay();
+        });
     }
 
     public static boolean isNight(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        return ScriptEngine.submitToGameThread(() -> MC.level != null && MC.level.isNight());
+        return ScriptEngine.submitToGameThread(() -> {
+            requireWorld();
+            return MC.level.isNight();
+        });
     }
 
     public static boolean isRaining(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        return ScriptEngine.submitToGameThread(() -> MC.level != null && MC.level.isRaining());
+        return ScriptEngine.submitToGameThread(() -> {
+            requireWorld();
+            return MC.level.isRaining();
+        });
     }
 
     public static boolean isThundering(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        return ScriptEngine.submitToGameThread(() -> MC.level != null && MC.level.isThundering());
+        return ScriptEngine.submitToGameThread(() -> {
+            requireWorld();
+            return MC.level.isThundering();
+        });
     }
 
     public static String getDimension(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        return ScriptEngine.submitToGameThread(() -> MC.level != null ? MC.level.dimension().location().toString() : "unknown");
+        return ScriptEngine.submitToGameThread(() -> {
+            requireWorld();
+            return MC.level.dimension().location().toString();
+        });
     }
 
     public static String getBiome(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
@@ -610,11 +679,17 @@ public final class WorldApi {
 
     public static String getBiomeAt(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         return ScriptEngine.submitToGameThread(() -> {
-            if (MC.level == null) return "unknown";
-            BlockPos pos = args.length >= 3
-                    ? new BlockPos(((Number) args[0]).intValue(), ((Number) args[1]).intValue(), ((Number) args[2]).intValue())
-                    : (MC.player != null ? MC.player.blockPosition() : BlockPos.ZERO);
-            return MC.level.getBiome(pos).unwrapKey().map(k -> k.location().toString()).orElse("unknown");
+            BlockPos pos;
+            if (args.length >= 3) {
+                pos = new BlockPos(((Number) args[0]).intValue(), ((Number) args[1]).intValue(), ((Number) args[2]).intValue());
+            } else {
+                requirePlayerWorld();
+                pos = MC.player.blockPosition();
+            }
+            requireLoadedChunk(pos.getX(), pos.getY(), pos.getZ());
+            return MC.level.getBiome(pos).unwrapKey()
+                    .map(k -> k.location().toString())
+                    .orElseThrow(() -> new IllegalStateException("Biome unavailable at " + pos.toShortString()));
         });
     }
 
@@ -622,12 +697,16 @@ public final class WorldApi {
         int x = ((Number) args[0]).intValue();
         int y = ((Number) args[1]).intValue();
         int z = ((Number) args[2]).intValue();
-        return ScriptEngine.submitToGameThread(() ->
-                MC.level != null ? (double) MC.level.getMaxLocalRawBrightness(new BlockPos(x, y, z)) : 0.0);
+        return ScriptEngine.submitToGameThread(() -> {
+            requireLoadedChunk(x, y, z);
+            return (double) MC.level.getMaxLocalRawBrightness(new BlockPos(x, y, z));
+        });
     }
 
     public static String getDifficulty(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        return ScriptEngine.submitToGameThread(() ->
-                MC.level != null ? MC.level.getDifficulty().getKey() : "unknown");
+        return ScriptEngine.submitToGameThread(() -> {
+            requireWorld();
+            return MC.level.getDifficulty().getKey();
+        });
     }
 }
