@@ -16,8 +16,7 @@ AI is off by default. In your instance’s `config/neurobridge.json`, add these 
 {
   "aiEnabled": true,
   "aiEndpoint": "https://api.example.com/v1/chat/completions",
-  "aiModel": "provider/model-id",
-  "aiReasoningEffort": "high"
+  "aiModel": "provider/model-id"
 }
 ```
 
