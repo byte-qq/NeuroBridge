@@ -512,8 +512,15 @@ public final class InventoryApi {
             AbstractContainerMenu m = activeMenu();
             if (m == null) return "none";
             if (m == MC.player.inventoryMenu) return "player_inventory";
-            var key = BuiltInRegistries.MENU.getKey(m.getType());
-            return key != null ? key.toString() : m.getClass().getSimpleName();
+            if (MC.screen instanceof net.minecraft.client.gui.screens.inventory.CreativeModeInventoryScreen) {
+                return "creative_picker";
+            }
+            try {
+                var key = BuiltInRegistries.MENU.getKey(m.getType());
+                return key != null ? key.toString() : m.getClass().getSimpleName();
+            } catch (UnsupportedOperationException e) {
+                return m.getClass().getSimpleName();
+            }
         });
     }
 
