@@ -61,4 +61,14 @@ public final class NeuroBridgeMod {
         ScriptEngine.get().abort();
         PlayerController.get().stopAll();
     }
+
+    @SubscribeEvent
+    public void onPlayerClone(ClientPlayerNetworkEvent.Clone event) {
+        // Death/respawn or a dimension change: stored coordinates and accumulated input belong
+        // to the previous world. The script is intentionally not aborted (walking through a
+        // portal may be part of the task), but movement, breaking and item use are reset -
+        // otherwise breakingPos from the old dimension keeps breaking blocks at those
+        // coordinates in the new one.
+        PlayerController.get().stopAll();
+    }
 }

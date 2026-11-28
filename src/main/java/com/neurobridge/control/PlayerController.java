@@ -14,6 +14,11 @@ import net.minecraft.world.InteractionHand;
 public final class PlayerController {
     private static final PlayerController INSTANCE = new PlayerController();
 
+    /** Max ticks to keep breaking before the target is treated as unreachable. */
+    private static final int MAX_BREAK_TICKS = 20 * 30;
+    /** Squared max distance to a breaking target; past this we stop instead of mining air. */
+    private static final double BREAK_REACH_SQR = 36.0;
+
     private volatile boolean forward;
     private volatile boolean backward;
     private volatile boolean left;
@@ -29,6 +34,7 @@ public final class PlayerController {
     private volatile BlockPos breakingPos;
     private volatile Direction breakingDir;
     private volatile boolean breaking;
+    private volatile int breakingTicks;
 
     private volatile boolean usingItem;
     private volatile boolean useJustStarted;
@@ -42,6 +48,14 @@ public final class PlayerController {
         return INSTANCE;
     }
 
+    /** Throws when no world is loaded, so stale state cannot apply right after joining. */
+    private static void requireWorld() {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null || mc.level == null) {
+            throw new IllegalStateException("No world loaded: join a world before issuing player actions.");
+        }
+    }
+
     public boolean isForward() { return forward; }
     public boolean isBackward() { return backward; }
     public boolean isLeft() { return left; }
@@ -50,14 +64,14 @@ public final class PlayerController {
     public boolean isSneakHold() { return sneakHold; }
     public boolean isSprinting() { return sprinting; }
 
-    public void setForward(boolean v) { this.forward = v; }
-    public void setBackward(boolean v) { this.backward = v; }
-    public void setLeft(boolean v) { this.left = v; }
-    public void setRight(boolean v) { this.right = v; }
-    public void setJumpOnce() { this.jumpOnce = true; }
-    public void setJumpHold(boolean v) { this.jumpHold = v; }
-    public void setSneak(boolean v) { this.sneakHold = v; }
-    public void setSprinting(boolean v) { this.sprinting = v; }
+    public void setForward(boolean v) { if (v) requireWorld(); this.forward = v; }
+    public void setBackward(boolean v) { if (v) requireWorld(); this.backward = v; }
+    public void setLeft(boolean v) { if (v) requireWorld(); this.left = v; }
+    public void setRight(boolean v) { if (v) requireWorld(); this.right = v; }
+    public void setJumpOnce() { requireWorld(); this.jumpOnce = true; }
+    public void setJumpHold(boolean v) { if (v) requireWorld(); this.jumpHold = v; }
+    public void setSneak(boolean v) { if (v) requireWorld(); this.sneakHold = v; }
+    public void setSprinting(boolean v) { if (v) requireWorld(); this.sprinting = v; }
 
     public void setLook(float yaw, float pitch) {
         this.targetYaw = yaw;
@@ -68,18 +82,22 @@ public final class PlayerController {
     public void setPitch(float pitch) { this.targetPitch = pitch; }
 
     public void startBreaking(BlockPos pos, Direction dir) {
+        requireWorld();
         this.breakingPos = pos;
         this.breakingDir = dir;
         this.breaking = true;
+        this.breakingTicks = 0;
     }
 
     public void stopBreaking() {
         this.breaking = false;
         this.breakingPos = null;
         this.breakingDir = null;
+        this.breakingTicks = 0;
     }
 
     public void startUseItem() {
+        requireWorld();
         this.usingItem = true;
         this.useJustStarted = true;
     }
@@ -91,6 +109,11 @@ public final class PlayerController {
 
     public boolean hasActiveMovement() {
         return forward || backward || left || right || jumpOnce || jumpHold || sneakHold || sprinting;
+    }
+
+    private boolean hasActiveState() {
+        return hasActiveMovement() || this.breaking || this.usingItem
+                || this.targetYaw != null || this.targetPitch != null;
     }
 
     public void ensureBotInput() {
@@ -117,6 +140,7 @@ public final class PlayerController {
         this.sprinting = false;
         this.targetYaw = null;
         this.targetPitch = null;
+        this.useJustStarted = false;
         stopBreaking();
         if (this.usingItem) {
             stopUseItem();
@@ -133,6 +157,14 @@ public final class PlayerController {
         Minecraft mc = Minecraft.getInstance();
         LocalPlayer player = mc.player;
         if (player == null || mc.level == null) return;
+
+        // An open GUI, a singleplayer pause, death or spectator mode must block script actions.
+        // Otherwise the bot keeps mining and swinging behind the inventory or chat screen, and
+        // keeps working while the singleplayer pause menu is up.
+        if (mc.screen != null || mc.isPaused() || !player.isAlive() || player.isSpectator()) {
+            if (hasActiveState()) stopAll();
+            return;
+        }
 
         if (hasActiveMovement()) {
             ensureBotInput();
@@ -161,6 +193,12 @@ public final class PlayerController {
 
         if (this.breaking && this.breakingPos != null && mc.gameMode != null) {
             if (mc.level.getBlockState(this.breakingPos).isAir()) {
+                stopBreaking();
+            } else if (++this.breakingTicks > MAX_BREAK_TICKS
+                    || player.distanceToSqr(this.breakingPos.getX() + 0.5D,
+                            this.breakingPos.getY() + 0.5D, this.breakingPos.getZ() + 0.5D) > BREAK_REACH_SQR) {
+                // Bedrock, a protected region, or a target we walked away from: without these
+                // two checks continueDestroyBlock keeps sending destroy packets forever.
                 stopBreaking();
             } else {
                 mc.gameMode.continueDestroyBlock(this.breakingPos, this.breakingDir != null ? this.breakingDir : Direction.UP);

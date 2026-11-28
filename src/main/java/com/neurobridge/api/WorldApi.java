@@ -69,7 +69,9 @@ public final class WorldApi {
     }
 
     private static String normalizeBlockFilter(String id) {
-        return id.contains(":") ? id : ("minecraft:" + id);
+        // Registry ids are always lowercase, so "STONE" must mean "minecraft:stone".
+        String normalized = id.trim().toLowerCase(java.util.Locale.ROOT);
+        return normalized.contains(":") ? normalized : ("minecraft:" + normalized);
     }
 
     public static String getBlock(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
