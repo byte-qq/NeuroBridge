@@ -11,7 +11,12 @@ import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.network.chat.Component;
 
+import java.util.function.Consumer;
+
 public final class NeuroCommand {
+    // Brigadier dispatch and completion messages both run on the client thread.
+    private static boolean mcpConfigChangePending;
+
     private NeuroCommand() {}
 
     public static LiteralArgumentBuilder<CommandSourceStack> create(String rootName) {
@@ -40,15 +45,8 @@ public final class NeuroCommand {
                     return 1;
                 }))
                 .then(Commands.literal("port")
-                        .then(Commands.argument("port", IntegerArgumentType.integer(1024, 65535)).executes(ctx -> {
-                            int p = IntegerArgumentType.getInteger(ctx, "port");
-                            NeuroConfig cfg = NeuroConfig.get();
-                            cfg.mcpPort = p;
-                            NeuroConfig.save();
-                            McpServer.get().start(cfg.mcpHost, p);
-                            ctx.getSource().sendSuccess(() -> Component.literal("§a[NeuroBridge] Port set to " + p), false);
-                            return 1;
-                        })))
+                        .then(Commands.argument("port", IntegerArgumentType.integer(1024, 65535))
+                                .executes(ctx -> changePort(ctx.getSource(), IntegerArgumentType.getInteger(ctx, "port")))))
                 .then(Commands.literal("abort").executes(ctx -> {
                     boolean ok = ScriptEngine.get().abort();
                     ctx.getSource().sendSuccess(() -> Component.literal(ok
@@ -56,11 +54,7 @@ public final class NeuroCommand {
                             : "§7[NeuroBridge] No script or script navigation running"), false);
                     return 1;
                 }))
-                .then(Commands.literal("reload").executes(ctx -> {
-                    NeuroConfig.load();
-                    ctx.getSource().sendSuccess(() -> Component.literal("§a[NeuroBridge] Config reloaded"), false);
-                    return 1;
-                }))
+                .then(Commands.literal("reload").executes(ctx -> reload(ctx.getSource())))
                 .then(Commands.literal("eat").executes(ctx -> runQuickScript(ctx.getSource(), "eatSmart", "mc.log(JSON.stringify(mc.player.eatSmart()))")))
                 .then(Commands.literal("sleep").executes(ctx -> runQuickScript(ctx.getSource(), "sleepNearestBed", "mc.log(JSON.stringify(mc.player.sleepNearestBed(32, true)))")))
                 .then(Commands.literal("eval")
@@ -74,6 +68,73 @@ public final class NeuroCommand {
                             }
                             return 1;
                         })));
+    }
+
+    private static int changePort(CommandSourceStack source, int port) {
+        if (mcpConfigChangePending) return mcpFailure(source, "An MCP settings change is still in progress");
+        NeuroConfig config = NeuroConfig.get();
+        McpServer server = McpServer.get();
+        if (server.isListeningOn(config.mcpHost, port)) {
+            savePort(source, config, port);
+        } else {
+            startForConfig(config.mcpHost, port, ok -> {
+                if (ok) savePort(source, config, port);
+                else mcpFailure(source, "Could not open MCP on " + config.mcpHost + ":" + port + ". " + listenerStatus(server));
+            });
+        }
+        return 1;
+    }
+
+    private static void savePort(CommandSourceStack source, NeuroConfig config, int port) {
+        config.mcpPort = port;
+        if (NeuroConfig.save()) mcpSuccess(source, "MCP listening on " + config.mcpHost + ":" + port + " (saved)");
+        else mcpFailure(source, "MCP listening on " + config.mcpHost + ":" + port + ", but the config could not be saved");
+    }
+
+    private static int reload(CommandSourceStack source) {
+        if (mcpConfigChangePending) return mcpFailure(source, "An MCP settings change is still in progress");
+        NeuroConfig before = NeuroConfig.get();
+        McpServer server = McpServer.get();
+        if (!NeuroConfig.load()) return mcpFailure(source, "Could not load neurobridge.json. " + listenerStatus(server));
+        NeuroConfig config = NeuroConfig.get();
+        if (!config.mcpEnabled) {
+            server.stop();
+            mcpSuccess(source, "Config reloaded. MCP disabled");
+            return 1;
+        }
+        boolean changed = !before.mcpEnabled || before.mcpPort != config.mcpPort || !before.mcpHost.equals(config.mcpHost);
+        if (!changed && server.isListeningOn(config.mcpHost, config.mcpPort)) {
+            mcpSuccess(source, "Config reloaded. " + listenerStatus(server));
+        } else {
+            startForConfig(config.mcpHost, config.mcpPort, ok -> {
+                if (ok) mcpSuccess(source, "Config reloaded. " + listenerStatus(server));
+                else mcpFailure(source, "Config loaded, but MCP could not start on "
+                        + config.mcpHost + ":" + config.mcpPort + ". " + listenerStatus(server));
+            });
+        }
+        return 1;
+    }
+
+    private static void startForConfig(String host, int port, Consumer<Boolean> finished) {
+        McpServer server = McpServer.get();
+        mcpConfigChangePending = true;
+        server.start(host, port).whenComplete((started, error) -> ScriptEngine.runOnGameThread(() -> {
+            mcpConfigChangePending = false;
+            finished.accept(error == null && Boolean.TRUE.equals(started) && server.isListeningOn(host, port));
+        }));
+    }
+
+    private static String listenerStatus(McpServer server) {
+        return server.isRunning() ? "MCP listening on " + server.getHost() + ":" + server.getPort() : "MCP is offline";
+    }
+
+    private static void mcpSuccess(CommandSourceStack source, String message) {
+        source.sendSuccess(() -> Component.literal("§a[NeuroBridge] " + message), false);
+    }
+
+    private static int mcpFailure(CommandSourceStack source, String message) {
+        source.sendFailure(Component.literal("§c[NeuroBridge] " + message));
+        return 0;
     }
 
     private static int runQuickScript(CommandSourceStack src, String label, String code) {
@@ -91,7 +152,7 @@ public final class NeuroCommand {
         String msg = String.format(
                 "§b[NeuroBridge]§r MCP: %s (%s:%d) | Baritone: native=%s any=%s | Script: %s",
                 srv.isRunning() ? "§aON§r" : "§cOFF§r",
-                NeuroConfig.get().mcpHost,
+                srv.isRunning() ? srv.getHost() : NeuroConfig.get().mcpHost,
                 srv.isRunning() ? srv.getPort() : NeuroConfig.get().mcpPort,
                 BaritoneBridge.isNativeAvailable(),
                 BaritoneBridge.isAnyAvailable(),
