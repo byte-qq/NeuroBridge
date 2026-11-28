@@ -10,6 +10,7 @@ import net.minecraft.client.gui.screens.inventory.InventoryScreen;
 import org.lwjgl.glfw.GLFW;
 
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 
@@ -19,6 +20,17 @@ import java.util.Map;
  */
 public final class InputInjector {
     private static final Map<String, Integer> KEY_MAP = new HashMap<>();
+
+    /** Upper bound on a single pressKey hold, so a script cannot block a caller for minutes. */
+    private static final double MAX_HOLD_SECONDS = 10.0;
+    /** A zero hold still has to last one tick, otherwise press and release land in the same tick. */
+    private static final long MIN_HOLD_MS = 50L;
+
+    /**
+     * GLFW keys currently held by this injector, mapped to whether the human already held
+     * them before we pressed. Touched on the client thread only.
+     */
+    private static final Map<Integer, Boolean> INJECTED_KEYS = new LinkedHashMap<>();
 
     static {
         for (char c = 'A'; c <= 'Z'; c++) {
@@ -55,6 +67,63 @@ public final class InputInjector {
     }
 
     private InputInjector() {}
+
+    /**
+     * Remembers that we are about to press {@code glfwKey}, together with whether the human
+     * already held it down physically. Client thread only.
+     */
+    private static void markInjected(long window, int glfwKey) {
+        boolean humanHolds = GLFW.glfwGetKey(window, glfwKey) == GLFW.GLFW_PRESS;
+        INJECTED_KEYS.putIfAbsent(glfwKey, humanHolds);
+    }
+
+    /**
+     * Releases one key we injected and restores the state it had before, so a key the player
+     * is holding is not cancelled by the bot. Returns false when the key is not ours. Client
+     * thread only.
+     *
+     * @param alwaysSendRelease send the GLFW release event even without an open screen, matching
+     *                          the historical behaviour of {@link #hotkey(String)}; screen
+     *                          handlers such as F3 track their own pressed state from it
+     */
+    private static boolean releaseInjected(int glfwKey, boolean alwaysSendRelease) {
+        Boolean humanHolds = INJECTED_KEYS.remove(glfwKey);
+        if (humanHolds == null) return false;
+
+        Minecraft mc = Minecraft.getInstance();
+        InputConstants.Key icKey = InputConstants.getKey(glfwKey, 0);
+        if (Boolean.TRUE.equals(humanHolds)) {
+            // Still held by the human: restore the flag and do not fake a release event.
+            KeyMapping.set(icKey, true);
+            return true;
+        }
+        KeyMapping.set(icKey, false);
+        if (mc.getWindow() != null && (alwaysSendRelease || mc.screen != null)) {
+            mc.keyboardHandler.keyPress(mc.getWindow().getWindow(), glfwKey, 0, GLFW.GLFW_RELEASE, 0);
+        }
+        return true;
+    }
+
+    /**
+     * Releases everything this injector still holds. Called from the script abort path and on
+     * logout, because an aborted {@code submitToGameThread} can otherwise skip the release and
+     * leave a key pressed forever.
+     */
+    public static void releaseAllInjected() {
+        Minecraft mc = Minecraft.getInstance();
+        if (!mc.isSameThread()) {
+            try {
+                ScriptEngine.submitToGameThread(InputInjector::releaseAllInjected);
+            } catch (RuntimeException ignored) {
+                // Cancelled or timed out: nothing else can be done from this thread.
+            }
+            return;
+        }
+        if (INJECTED_KEYS.isEmpty()) return;
+        for (Integer glfwKey : new java.util.ArrayList<>(INJECTED_KEYS.keySet())) {
+            releaseInjected(glfwKey, true);
+        }
+    }
 
     public static int resolveGlfwKey(String name) {
         if (name == null || name.isEmpty()) return GLFW.GLFW_KEY_UNKNOWN;
@@ -104,14 +173,15 @@ public final class InputInjector {
                     screen.mouseReleased(gx, gy, button);
                 }
             } else if (mc.player != null && mc.gameMode != null) {
-                if (button == 0) {
-                    mc.options.keyAttack.setDown(true);
-                    KeyMapping.click(mc.options.keyAttack.getKey());
-                    mc.options.keyAttack.setDown(false);
-                } else if (button == 1) {
-                    mc.options.keyUse.setDown(true);
-                    KeyMapping.click(mc.options.keyUse.getKey());
-                    mc.options.keyUse.setDown(false);
+                KeyMapping mapping = button == 0 ? mc.options.keyAttack
+                        : (button == 1 ? mc.options.keyUse : null);
+                if (mapping != null) {
+                    InputConstants.Key icKey = mapping.getKey();
+                    // Restore whatever the human was doing instead of forcing the key up.
+                    boolean wasDown = mapping.isDown();
+                    mapping.setDown(true);
+                    KeyMapping.click(icKey);
+                    mapping.setDown(wasDown);
                 }
             }
         });
@@ -169,10 +239,14 @@ public final class InputInjector {
         if (glfwKey == GLFW.GLFW_KEY_UNKNOWN) {
             throw new IllegalArgumentException("Unknown key: " + keyName);
         }
+        double hold = Math.max(0.0, Math.min(holdSeconds, MAX_HOLD_SECONDS));
 
         ScriptEngine.submitToGameThread(() -> {
             Minecraft mc = Minecraft.getInstance();
+            if (mc.getWindow() == null) return;
             long win = mc.getWindow().getWindow();
+            // Record the human's state first: this is the only place that still knows it.
+            markInjected(win, glfwKey);
             if (mc.screen != null) {
                 mc.keyboardHandler.keyPress(win, glfwKey, 0, GLFW.GLFW_PRESS, 0);
             } else {
@@ -196,23 +270,20 @@ public final class InputInjector {
             }
         });
 
-        if (holdSeconds > 0) {
+        try {
+            Thread.sleep(hold <= 0.0 ? MIN_HOLD_MS : (long) (hold * 1000.0));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            // Best effort. When the script was cancelled, submitToGameThread throws before
+            // queueing anything; the guaranteed release then happens on the game thread via
+            // PlayerController.stopAll() -> InputInjector.releaseAllInjected().
             try {
-                Thread.sleep((long) (holdSeconds * 1000.0));
-            } catch (InterruptedException ignored) {
-                Thread.currentThread().interrupt();
+                ScriptEngine.submitToGameThread(() -> releaseInjected(glfwKey, false));
+            } catch (RuntimeException ignored) {
+                // see PlayerController.stopAll()
             }
         }
-
-        ScriptEngine.submitToGameThread(() -> {
-            Minecraft mc = Minecraft.getInstance();
-            long win = mc.getWindow().getWindow();
-            InputConstants.Key icKey = InputConstants.getKey(glfwKey, 0);
-            KeyMapping.set(icKey, false);
-            if (mc.screen != null) {
-                mc.keyboardHandler.keyPress(win, glfwKey, 0, GLFW.GLFW_RELEASE, 0);
-            }
-        });
     }
 
     public static void hotkey(String commaSeparated) {
@@ -229,19 +300,19 @@ public final class InputInjector {
         final int finalMods = mods;
         ScriptEngine.submitToGameThread(() -> {
             Minecraft mc = Minecraft.getInstance();
+            if (mc.getWindow() == null) return;
             long win = mc.getWindow().getWindow();
             for (int k : keys) {
                 if (k == GLFW.GLFW_KEY_UNKNOWN) continue;
-                InputConstants.Key ic = InputConstants.getKey(k, 0);
-                KeyMapping.set(ic, true);
+                markInjected(win, k);
+                KeyMapping.set(InputConstants.getKey(k, 0), true);
                 mc.keyboardHandler.keyPress(win, k, 0, GLFW.GLFW_PRESS, finalMods);
             }
             for (int i = keys.length - 1; i >= 0; i--) {
                 int k = keys[i];
                 if (k == GLFW.GLFW_KEY_UNKNOWN) continue;
-                InputConstants.Key ic = InputConstants.getKey(k, 0);
-                KeyMapping.set(ic, false);
-                mc.keyboardHandler.keyPress(win, k, 0, GLFW.GLFW_RELEASE, 0);
+                // Restores the human's own state instead of clearing the key unconditionally.
+                releaseInjected(k, true);
             }
         });
     }
