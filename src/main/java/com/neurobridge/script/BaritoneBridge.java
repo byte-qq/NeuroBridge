@@ -37,28 +37,72 @@ public final class BaritoneBridge {
             "command", "setting", "eta", "version"
     );
 
+    private enum BaritoneState {
+        ACTIVE,
+        IDLE,
+        UNAVAILABLE,
+        ERROR
+    }
+
+    private record StateCheck(BaritoneState state, String detail) {
+        static StateCheck active() {
+            return new StateCheck(BaritoneState.ACTIVE, "");
+        }
+
+        static StateCheck idle() {
+            return new StateCheck(BaritoneState.IDLE, "");
+        }
+
+        static StateCheck unavailable(String detail) {
+            return new StateCheck(BaritoneState.UNAVAILABLE, detail);
+        }
+
+        static StateCheck error(String detail) {
+            return new StateCheck(BaritoneState.ERROR, detail);
+        }
+    }
+
     private record KnownGoal(int x, int y, int z, double maxDistance) {}
 
     private static volatile Class<?> cachedApiClass;
     private static volatile boolean loggerHooked;
     private static volatile KnownGoal activeKnownGoal;
     private static volatile long lastNavStartMs = 0L;
+    private static volatile String lastBaritoneError = "";
 
     private BaritoneBridge() {}
 
+    public static String getLastBaritoneError() {
+        return lastBaritoneError;
+    }
+
+    private static String describeException(Throwable t) {
+        Throwable root = t;
+        while (root instanceof java.lang.reflect.InvocationTargetException ite && ite.getCause() != null) {
+            root = ite.getCause();
+        }
+        String msg = root.getMessage();
+        return (msg != null && !msg.isBlank())
+                ? (root.getClass().getSimpleName() + ": " + msg)
+                : root.getClass().getSimpleName();
+    }
+
     private static void markNavigationStarted() {
         lastNavStartMs = System.currentTimeMillis();
+        lastBaritoneError = "";
     }
 
     private static void setKnownGoal(int x, int y, int z, double maxDistance) {
         activeKnownGoal = new KnownGoal(x, y, z, maxDistance);
         lastNavStartMs = System.currentTimeMillis();
+        lastBaritoneError = "";
     }
 
     private static void clearKnownGoal(boolean markStart) {
         activeKnownGoal = null;
         if (markStart) {
             lastNavStartMs = System.currentTimeMillis();
+            lastBaritoneError = "";
         }
     }
 
@@ -154,6 +198,7 @@ public final class BaritoneBridge {
                 Object provider = api.getMethod("getProvider").invoke(null);
                 return provider.getClass().getMethod("getPrimaryBaritone").invoke(provider);
             } catch (Exception e) {
+                lastBaritoneError = describeException(e);
                 LOGGER.error("Failed to obtain primary Baritone", e);
                 return null;
             }
@@ -181,7 +226,8 @@ public final class BaritoneBridge {
                     if (executed) trackCommand(cmd);
                     return executed;
                 } catch (Exception e) {
-                    LOGGER.warn("Native Baritone command failed, falling back to chat: {}", e.getMessage());
+                    lastBaritoneError = describeException(e);
+                    LOGGER.warn("Native Baritone command failed, falling back to chat: {}", lastBaritoneError);
                     return false;
                 }
             });
@@ -421,26 +467,70 @@ public final class BaritoneBridge {
         return execCommand("resume");
     }
 
-    public static boolean isActiveInternal() {
-        Object br = getPrimaryBaritone();
-        if (br == null) return false;
-        return ScriptEngine.submitToGameThread(() -> {
-            try {
-                Object pb = br.getClass().getMethod("getPathingBehavior").invoke(br);
-                boolean pathing = (boolean) pb.getClass().getMethod("isPathing").invoke(pb);
-                if (pathing) return true;
-                Object curPath = pb.getClass().getMethod("getCurrent").invoke(pb);
-                if (curPath != null) return true;
-                Object pcm = br.getClass().getMethod("getPathingControlManager").invoke(br);
-                Object ctrl = pcm.getClass().getMethod("mostRecentInControl").invoke(pcm);
-                if (ctrl instanceof java.util.Optional<?> opt && opt.isPresent()) {
-                    return true;
+    private static StateCheck queryBaritoneState() {
+        if (!isAnyAvailable()) {
+            return StateCheck.unavailable("Baritone is not installed.");
+        }
+        Class<?> api = resolveBaritoneApiClass();
+        if (api == null) {
+            String detail = "Baritone native API (baritone.api.BaritoneAPI) is unavailable in "
+                    + mode(null, null, null, null) + " mode; cannot observe Baritone state.";
+            lastBaritoneError = detail;
+            return StateCheck.error(detail);
+        }
+        try {
+            return ScriptEngine.submitToGameThread(() -> {
+                try {
+                    Object provider = api.getMethod("getProvider").invoke(null);
+                    if (provider == null) {
+                        String detail = "BaritoneAPI.getProvider() returned null";
+                        lastBaritoneError = detail;
+                        return StateCheck.error(detail);
+                    }
+                    Object br = provider.getClass().getMethod("getPrimaryBaritone").invoke(provider);
+                    if (br == null) {
+                        String detail = "IBaritoneProvider.getPrimaryBaritone() returned null";
+                        lastBaritoneError = detail;
+                        return StateCheck.error(detail);
+                    }
+                    Object pb = br.getClass().getMethod("getPathingBehavior").invoke(br);
+                    if (pb == null) {
+                        String detail = "IBaritone.getPathingBehavior() returned null";
+                        lastBaritoneError = detail;
+                        return StateCheck.error(detail);
+                    }
+                    boolean pathing = (boolean) pb.getClass().getMethod("isPathing").invoke(pb);
+                    if (pathing) return StateCheck.active();
+                    Object curPath = pb.getClass().getMethod("getCurrent").invoke(pb);
+                    if (curPath != null) return StateCheck.active();
+                    Object pcm = br.getClass().getMethod("getPathingControlManager").invoke(br);
+                    if (pcm == null) {
+                        String detail = "IBaritone.getPathingControlManager() returned null";
+                        lastBaritoneError = detail;
+                        return StateCheck.error(detail);
+                    }
+                    Object ctrl = pcm.getClass().getMethod("mostRecentInControl").invoke(pcm);
+                    if (ctrl instanceof java.util.Optional<?> opt && opt.isPresent()) {
+                        return StateCheck.active();
+                    }
+                    return StateCheck.idle();
+                } catch (Exception | LinkageError e) {
+                    String detail = describeException(e);
+                    lastBaritoneError = detail;
+                    LOGGER.warn("Failed to read Baritone state: {}", detail);
+                    return StateCheck.error(detail);
                 }
-                return false;
-            } catch (Exception e) {
-                return false;
-            }
-        });
+            });
+        } catch (Exception e) {
+            String detail = describeException(e);
+            lastBaritoneError = detail;
+            LOGGER.warn("Failed to query Baritone state on game thread: {}", detail);
+            return StateCheck.error(detail);
+        }
+    }
+
+    public static boolean isActiveInternal() {
+        return queryBaritoneState().state() == BaritoneState.ACTIVE;
     }
 
     public static boolean isActive(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
@@ -458,12 +548,15 @@ public final class BaritoneBridge {
         }
         try {
             Object provider = api.getMethod("getProvider").invoke(null);
+            if (provider == null) return false;
             Object br = provider.getClass().getMethod("getPrimaryBaritone").invoke(provider);
             if (br == null) return false;
             Object pb = br.getClass().getMethod("getPathingBehavior").invoke(br);
+            if (pb == null) return false;
             boolean pathing = (boolean) pb.getClass().getMethod("isPathing").invoke(pb);
             if (!pathing) return false;
             Object pcm = br.getClass().getMethod("getPathingControlManager").invoke(br);
+            if (pcm == null) return false;
             Object ctrl = pcm.getClass().getMethod("mostRecentInControl").invoke(pcm);
             if (ctrl instanceof java.util.Optional<?> opt && opt.isPresent()) {
                 if (opt.get().getClass().getSimpleName().toLowerCase().contains("pause")) {
@@ -471,15 +564,21 @@ public final class BaritoneBridge {
                 }
             }
             return true;
-        } catch (Exception e) {
+        } catch (Exception | LinkageError e) {
+            String detail = describeException(e);
+            if (!detail.equals(lastBaritoneError)) {
+                lastBaritoneError = detail;
+                LOGGER.warn("Fast Baritone state check failed: {}", detail);
+            }
             return false;
         }
     }
 
     /**
      * waitUntil(timeoutSec?, stallSec?, failOnWarning?)
-     * Smart Baritone waiter that checks warnings before completion, verifies known coordinate goals,
-     * and detects movement stalls without false-positive "completed" results.
+     * Smart Baritone waiter that distinguishes Baritone unavailability/reflection errors from idle state,
+     * checks warnings before completion, verifies known coordinate goals, and requires either an observed
+     * active sample or a verified coordinate goal before reporting completion.
      */
     public static Scriptable waitUntil(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         double timeoutSec = args.length > 0 && args[0] instanceof Number n ? n.doubleValue() : 15.0;
@@ -490,74 +589,127 @@ public final class BaritoneBridge {
         long warnSinceMs = (lastNavStartMs > 0L && startMs - lastNavStartMs <= 10_000L) ? lastNavStartMs : startMs;
         KnownGoal expectedGoal = activeKnownGoal;
         long deadline = startMs + (long) (Math.max(0.5, timeoutSec) * 1000.0);
+        long startGraceDeadline = Math.min(deadline, startMs + 2000L);
         long stallMs = (long) (Math.max(0.0, stallSec) * 1000.0);
 
-        ScriptEngine.waitTicks(3);
         String reason = "completed";
         boolean ok = true;
         String detail = "";
+        boolean sawActive = false;
 
-        while (true) {
-            if (ScriptEngine.get().isAborted()) {
-                cancelInternal();
+        if (ScriptEngine.get().isAborted()) {
+            cancelInternal();
+            ok = false;
+            reason = "aborted";
+            detail = "Script aborted";
+        } else {
+            StateCheck initialCheck = queryBaritoneState();
+            if (initialCheck.state() == BaritoneState.UNAVAILABLE) {
                 ok = false;
-                reason = "aborted";
-                detail = "Script aborted";
-                break;
-            }
-            // Check warnings BEFORE !isActiveInternal(): if Baritone logged "Unable to path" and already stopped,
-            // it must fail fast as baritone_warning rather than returning a false "completed".
-            if (failOnWarning) {
-                String warn = TelemetryTracker.get().getLatestWarningSince(warnSinceMs);
-                if (warn != null) {
-                    cancelInternal();
-                    ok = false;
-                    reason = "baritone_warning";
-                    detail = warn;
-                    break;
+                reason = "baritone_unavailable";
+                detail = initialCheck.detail();
+            } else if (initialCheck.state() == BaritoneState.ERROR) {
+                ok = false;
+                reason = "baritone_reflection_error";
+                detail = initialCheck.detail();
+            } else {
+                if (initialCheck.state() == BaritoneState.ACTIVE) {
+                    sawActive = true;
                 }
-            }
-            if (!isActiveInternal()) {
-                if (expectedGoal != null) {
-                    double dist = distanceToKnownGoal(expectedGoal);
-                    if (dist < 0) {
+                ScriptEngine.waitTicks(3);
+                while (true) {
+                    if (ScriptEngine.get().isAborted()) {
+                        cancelInternal();
                         ok = false;
-                        reason = "goal_not_reached";
-                        detail = "Player/world not ready while verifying target ("
-                                + expectedGoal.x() + ", " + expectedGoal.y() + ", " + expectedGoal.z() + ")";
-                        activeKnownGoal = null;
+                        reason = "aborted";
+                        detail = "Script aborted";
                         break;
                     }
-                    if (dist > expectedGoal.maxDistance()) {
+                    // Check warnings BEFORE Baritone state: if Baritone logged "Unable to path" and already stopped,
+                    // it must fail fast as baritone_warning rather than returning a false "completed".
+                    if (failOnWarning) {
+                        String warn = TelemetryTracker.get().getLatestWarningSince(warnSinceMs);
+                        if (warn != null) {
+                            cancelInternal();
+                            ok = false;
+                            reason = "baritone_warning";
+                            detail = warn;
+                            break;
+                        }
+                    }
+                    StateCheck stateCheck = queryBaritoneState();
+                    if (stateCheck.state() == BaritoneState.UNAVAILABLE) {
                         ok = false;
-                        reason = "goal_not_reached";
-                        detail = String.format(Locale.ROOT,
-                                "Baritone stopped %.1f blocks from target (%d, %d, %d) [max=%.1f]",
-                                dist, expectedGoal.x(), expectedGoal.y(), expectedGoal.z(), expectedGoal.maxDistance());
-                        activeKnownGoal = null;
+                        reason = "baritone_unavailable";
+                        detail = stateCheck.detail();
                         break;
                     }
+                    if (stateCheck.state() == BaritoneState.ERROR) {
+                        cancelInternal();
+                        ok = false;
+                        reason = "baritone_reflection_error";
+                        detail = stateCheck.detail();
+                        break;
+                    }
+                    if (stateCheck.state() == BaritoneState.ACTIVE) {
+                        sawActive = true;
+                    } else {
+                        // IDLE
+                        if (expectedGoal != null) {
+                            double dist = distanceToKnownGoal(expectedGoal);
+                            if (dist < 0) {
+                                ok = false;
+                                reason = "goal_not_reached";
+                                detail = "Player/world not ready while verifying target ("
+                                        + expectedGoal.x() + ", " + expectedGoal.y() + ", " + expectedGoal.z() + ")";
+                                activeKnownGoal = null;
+                                break;
+                            }
+                            if (dist > expectedGoal.maxDistance()) {
+                                ok = false;
+                                reason = "goal_not_reached";
+                                detail = String.format(Locale.ROOT,
+                                        "Baritone stopped %.1f blocks from target (%d, %d, %d) [max=%.1f]",
+                                        dist, expectedGoal.x(), expectedGoal.y(), expectedGoal.z(), expectedGoal.maxDistance());
+                                activeKnownGoal = null;
+                                break;
+                            }
+                            activeKnownGoal = null;
+                            ok = true;
+                            reason = "completed";
+                            break;
+                        }
+                        if (sawActive) {
+                            activeKnownGoal = null;
+                            ok = true;
+                            reason = "completed";
+                            break;
+                        }
+                        if (System.currentTimeMillis() >= startGraceDeadline) {
+                            cancelInternal();
+                            ok = false;
+                            reason = "baritone_not_started";
+                            detail = "Baritone never became active (no active navigation sample observed)";
+                            break;
+                        }
+                    }
+                    if (stallMs > 0 && TelemetryTracker.get().getCurrentStallMs() >= stallMs) {
+                        cancelInternal();
+                        ok = false;
+                        reason = "stalled";
+                        detail = "No movement for " + String.format(Locale.ROOT, "%.1fs", TelemetryTracker.get().getCurrentStallMs() / 1000.0);
+                        break;
+                    }
+                    if (System.currentTimeMillis() >= deadline) {
+                        cancelInternal();
+                        ok = false;
+                        reason = "timeout";
+                        detail = "Exceeded " + timeoutSec + "s";
+                        break;
+                    }
+                    ScriptEngine.waitTicks(2);
                 }
-                activeKnownGoal = null;
-                ok = true;
-                reason = "completed";
-                break;
             }
-            if (stallMs > 0 && TelemetryTracker.get().getCurrentStallMs() >= stallMs) {
-                cancelInternal();
-                ok = false;
-                reason = "stalled";
-                detail = "No movement for " + String.format(Locale.ROOT, "%.1fs", TelemetryTracker.get().getCurrentStallMs() / 1000.0);
-                break;
-            }
-            if (System.currentTimeMillis() >= deadline) {
-                cancelInternal();
-                ok = false;
-                reason = "timeout";
-                detail = "Exceeded " + timeoutSec + "s";
-                break;
-            }
-            ScriptEngine.waitTicks(2);
         }
 
         if (!ok) ScriptEngine.recordNavigationFailure(reason, detail);
