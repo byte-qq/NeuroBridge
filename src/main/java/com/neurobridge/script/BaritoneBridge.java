@@ -588,8 +588,10 @@ public final class BaritoneBridge {
         long startMs = System.currentTimeMillis();
         long warnSinceMs = (lastNavStartMs > 0L && startMs - lastNavStartMs <= 10_000L) ? lastNavStartMs : startMs;
         KnownGoal expectedGoal = activeKnownGoal;
-        long deadline = startMs + (long) (Math.max(0.5, timeoutSec) * 1000.0);
-        long startGraceDeadline = Math.min(deadline, startMs + 2000L);
+        long timeoutMs = (long) (Math.max(0.5, timeoutSec) * 1000.0);
+        long deadline = startMs + timeoutMs;
+        long graceMs = Math.max(2000L, timeoutMs / 3L);
+        long startGraceDeadline = Math.min(deadline, startMs + graceMs);
         long stallMs = (long) (Math.max(0.0, stallSec) * 1000.0);
 
         String reason = "completed";
@@ -685,8 +687,16 @@ public final class BaritoneBridge {
                             reason = "completed";
                             break;
                         }
-                        if (System.currentTimeMillis() >= startGraceDeadline) {
+                        long now = System.currentTimeMillis();
+                        if (now >= deadline) {
                             cancelInternal();
+                            ok = false;
+                            reason = "timeout";
+                            detail = "Exceeded " + timeoutSec + "s";
+                            break;
+                        }
+                        if (now >= startGraceDeadline) {
+                            // Do not call cancelInternal(): Baritone may still be scanning before starting movement.
                             ok = false;
                             reason = "baritone_not_started";
                             detail = "Baritone never became active (no active navigation sample observed)";
