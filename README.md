@@ -48,15 +48,33 @@ npx --yes @modelcontextprotocol/inspector --cli node scripts/mcp-stdio.mjs --met
 
 ## Scripting
 
+### Result objects
+
+Every mutating call returns `{ok, reason, ...}`. `ok` is `true` on success and `reason` is then the empty string. On failure `reason` says why, and the remaining fields carry whatever evidence the call gathered.
+
+| `reason` | Meaning |
+| --- | --- |
+| `no_world` | No world is loaded, so there is nothing to act on |
+| `chunk_not_loaded` | The target chunk is not loaded |
+| `unknown_id` | The block, item, or tag ID is not registered |
+| `out_of_reach` | The target is outside interaction range |
+| `blocked` | Refused: obstructed, no screen open, or an invalid game state |
+| `config_disabled` | Disabled in `config/neurobridge.json` |
+| `timeout` | Started, but no effect was observed before the deadline |
+| `not_verified` | The effect could not be confirmed and may still have happened |
+| `invalid_argument` | Wrong argument type or value, including the bare slot numbers that menu actions refuse |
+
+Reads do not return a result object. They throw `Error` and end the message with the same code in parentheses, such as `Chunk not loaded at 12, 64, -3 (chunk_not_loaded)`. Wrap a read in `try` only if the script can keep going without it.
+
 - `mc.player` and `mc.world` cover player actions and world queries. Use `br.gotoNear()` and `br.waitUntil()` for navigation, `br.version()` for the installed Baritone mod version, and `br.mode()` for `"native"`, `"chat_fallback"`, or `"none"`. MCP clients can discover tools with `tools/list`.
-  - **Read-fail policy (`mc.world` / `mc.inv`):** reading methods throw an `Error` instead of returning `"minecraft:air"`, `0`, `false`, or `[]` when no world is loaded (`no_world`), when a queried chunk is not loaded (`chunk_not_loaded`), or when a block/tag ID is unknown (`unknown_id`, e.g. `mc.world.findBlocks("diamn_ore")`).
+  - **Read-fail policy (`mc.world` / `mc.inv`):** reading methods throw an `Error` instead of returning `"minecraft:air"`, `0`, `false`, or `[]` when no world is loaded, when a queried chunk is not loaded, or when a block/tag ID is unknown (e.g. `mc.world.findBlocks("diamn_ore")`). The message ends with the code in parentheses; see [Result objects](#result-objects).
   - `mc.world.findBlocks()`, `findBlocksByTag()`, `findBeds()`, and `findContainers()` return `{blocks, truncated, effectiveRadius, radiusTruncated, scanLimitHit, unloadedChunks}`.
 - `mc.inv` separates **player Inventory indices (`0..40`: `0..8` hotbar, `9..35` main, `36..39` armor, `40` offhand)** from **open AbstractContainerMenu indices (`0..N`)**:
   - `mc.inv.findSlot(query)` and `mc.inv.findSlots(query)` return `{inv, menu, container: "player"}` (or `null` / `[]`). Legacy numeric lookups remain available via `mc.inv.findSlotIndex(query)` and `mc.inv.findSlotsIndices(query)`.
   - Item stack objects from `mc.inv` expose `damage`, `maxDamage`, and `durabilityLeft` (replacing the misnamed `durability` / `maxDurability` fields).
   - Convert between spaces with `mc.inv.toMenuSlot(invSlot)` and `mc.inv.toInventorySlot(menuSlot)`. `mc.inv.getContainerSize()` counts only external container slots; `mc.inv.getMenuSize()` returns all slots in the active menu.
   - Menu actions (`clickMenuSlot`, `moveMenuSlot`, `swapSlots`, `quickMove`, `dropSlot`, and aliases `clickSlot`, `moveSlot`, `moveItem`) reject bare numeric arguments so a player inventory index can never silently click a chest or crafting slot — pass a slot object from `findSlot()` / `getContainerItem()` or `{menu: index}` (e.g. `{menu: mc.inv.toMenuSlot(12)}`).
-  - Mutating contract actions return `{ok, reason, ...}` using shared reason codes (`no_world`, `chunk_not_loaded`, `unknown_id`, `out_of_reach`, `blocked`, `config_disabled`, `timeout`, `not_verified`, `invalid_argument`, or `""` on success):
+  - Mutating contract actions return `{ok, reason, ...}` using the codes listed in [Result objects](#result-objects):
     - `mc.inv.refillSlot(slot, item?)` returns `{ok, reason, slot, id?, count?, detail?}` after verifying the slot updated.
     - `mc.inv.craftGrid(recipe, repeat?)` (and `craft`) returns `{ok, reason, crafted, detail?}`.
     - `mc.inv.depositItem()`, `mc.inv.withdrawItem()`, and `mc.inv.storeAllExcept()` return `{ok, moved, reason, detail?}`. Use `mc.inv.dropCarried()` instead of slot `-999`.
@@ -67,7 +85,7 @@ npx --yes @modelcontextprotocol/inspector --cli node scripts/mcp-stdio.mjs --met
 
 ### Player and GUI action results
 
-`mc.player` and `mc.gui` actions return `{ok, reason}` with optional fields listed below. The reason is empty on success. Failure codes are `no_world`, `chunk_not_loaded`, `unknown_id`, `out_of_reach`, `blocked`, `config_disabled`, `timeout`, `not_verified`, and `invalid_argument`. Check `result.ok` in scripts. `not_verified` means the requested effect could not be confirmed and may still have happened.
+`mc.player` and `mc.gui` actions return `{ok, reason}` with optional fields listed below. The reason is empty on success. Failure codes are listed in [Result objects](#result-objects). Check `result.ok` in scripts. `not_verified` means the requested effect could not be confirmed and may still have happened.
 
 | Methods | What the result reports |
 | --- | --- |
@@ -92,6 +110,82 @@ Player position, look, status, and reach/visibility reads return their usual val
 The MCP tools `gui/openInventory`, `gui/close`, `gui/clickButton`, and `gui/selectListItem` return the same action objects. `gui/enumerateWidgets` requires an open screen.
 
 If a requested MCP endpoint is already in use, the commands report the actual listener state. A failed `/nb port` preserves the previous listener and saved port.
+
+### Examples for agents
+
+These are templates for an agent driving the mod, not a tutorial. Each script ends by logging a JSON report with `mc.log`, because `/nb eval` and `script/eval` print only the final expression as a string, so a bare object literal would show up as `[object Object]`. Read the report instead of assuming that a write succeeded.
+
+**Break a reachable ore.** Skip candidates the player cannot reach, and fail loudly on anything else.
+
+```js
+var found = mc.world.findBlocks("minecraft:iron_ore", 16, 8);
+var broken = null;
+for (var i = 0; i < found.blocks.length; i++) {
+  var pos = found.blocks[i];
+  var res = mc.player.breakBlockAt(pos.x, pos.y, pos.z);
+  if (res.ok) { broken = { x: pos.x, y: pos.y, z: pos.z }; break; }
+  if (res.reason !== "out_of_reach" && res.reason !== "blocked") {
+    throw new Error("breakBlockAt: " + res.reason);
+  }
+}
+mc.log(JSON.stringify({
+  broken: broken,
+  candidates: found.blocks.length,
+  truncated: found.truncated,
+  unloadedChunks: found.unloadedChunks
+}));
+```
+
+**Read state without inventing it.** A read throws when the world or chunk is gone, so a script that continues afterwards has to catch.
+
+```js
+var report = { world: false, position: null, error: null };
+try {
+  var p = mc.player.getPos();
+  report.world = true;
+  report.position = { x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z) };
+} catch (e) {
+  report.error = e.message; // "No world loaded"; block reads add "(chunk_not_loaded)"
+}
+mc.log(JSON.stringify(report));
+```
+
+**Move a stack in an open chest.** `findSlot()` returns `{inv, menu, container}`; menu actions refuse bare numbers, so pass that object. Verify the move by counting before and after.
+
+```js
+var slot = mc.inv.findSlot("minecraft:gold_ingot");
+if (!slot) throw new Error("no gold_ingot in the player inventory");
+var before = mc.inv.countItem("minecraft:gold_ingot");
+var moved = mc.inv.quickMove(slot); // shift-click, one click per tick
+var after = mc.inv.countItem("minecraft:gold_ingot");
+mc.log(JSON.stringify({ menuSlot: slot.menu, accepted: moved, before: before, after: after }));
+```
+
+**Navigate, or explain why not.** Baritone presence is not implied, and `waitUntil` distinguishes "arrived" from "could not see Baritone".
+
+```js
+if (br.mode() === "none") throw new Error("Baritone is not installed");
+if (!br.gotoNear(120, 64, -40, 2)) throw new Error("pathing did not start");
+var done = br.waitUntil(120, 5); // timeout seconds, stall seconds
+if (!done.ok) mc.warn("navigation stopped: " + done.reason + " " + done.detail);
+mc.log(JSON.stringify({ ok: done.ok, reason: done.reason, elapsedMs: done.elapsedMs }));
+```
+
+**Click a widget, not a pixel.** `clickElement()` indexes the same list that `getElements()` returns.
+
+```js
+if (!mc.gui.isOpen()) throw new Error("no screen is open");
+var elements = mc.gui.getElements();
+var index = -1;
+for (var i = 0; i < elements.length; i++) {
+  if (elements[i].text === "Join Server") { index = i; break; }
+}
+if (index < 0) throw new Error("no widget with that text");
+var res = mc.gui.clickElement(index);
+mc.log(JSON.stringify({ index: index, ok: res.ok, reason: res.reason }));
+```
+
+Over MCP, `script/eval` runs the same code with `Java.type`, `Packages`, and host class access removed, and `mcpEvalTimeoutSeconds` aborts a run that overruns. Fall back to framebuffer pixel clicks (`mc.gui.click` plus `gui/screenshot` coordinates) only for custom screens that expose no widgets.
 
 ## Build
 

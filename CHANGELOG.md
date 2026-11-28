@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Docs
+
+- README: add an "Examples for agents" section with five worked scripts (ore mining,
+  defensive reads, container moves, Baritone navigation, widget clicks) and consolidate the
+  reason-code vocabulary into one "Result objects" table instead of three separate lists.
+
 ## 2.0.0
 
 The scripting API changed shape, so existing scripts need updating. Everything below was
