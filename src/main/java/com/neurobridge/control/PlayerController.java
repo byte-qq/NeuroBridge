@@ -127,6 +127,9 @@ public final class PlayerController {
             player.setShiftKeyDown(false);
         }
         restoreOriginalInput();
+        // Last line of defence for injected keys: an aborted script skips its own release,
+        // and stopAll() is the only path that runs on the game thread in every abort case.
+        InputInjector.releaseAllInjected();
     }
 
     public void onClientTick() {
