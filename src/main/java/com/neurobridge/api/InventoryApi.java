@@ -5,6 +5,7 @@ import dev.latvian.mods.rhino.Context;
 import dev.latvian.mods.rhino.Function;
 import dev.latvian.mods.rhino.NativeArray;
 import dev.latvian.mods.rhino.Scriptable;
+import dev.latvian.mods.rhino.ScriptableObject;
 import dev.latvian.mods.rhino.Undefined;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
@@ -45,13 +46,14 @@ public final class InventoryApi {
             "creativeGive", "creativeClear",
             // Hotbar & tools
             "selectHotbar", "getSelectedSlot", "selectBestTool", "refillSlot", "equipOffhand",
-            // Player inventory queries
+            // Player inventory queries (Inventory indices 0..40)
             "getItemInSlot", "getItemInHand", "getItemOffhand", "getAllItems",
             "hasItem", "countItem", "findSlot", "findSlots", "findBestFood",
-            // Active container menu (chest, furnace, inventory, crafting table, etc.)
-            "getContainerType", "getContainerSize", "getContainerItem", "getContainerAllItems",
-            "clickSlot", "clickSlotRight", "quickMove", "quickMoveItem",
-            "moveItem", "moveSlot", "swapSlots", "dropSlot",
+            "toMenuSlot", "toInventorySlot",
+            // Active container menu (AbstractContainerMenu indices 0..N)
+            "getContainerType", "getContainerSize", "getMenuSize", "getContainerItem", "getContainerAllItems",
+            "clickMenuSlot", "clickSlot", "clickSlotRight", "quickMove", "quickMoveItem",
+            "moveMenuSlot", "moveItem", "moveSlot", "swapSlots", "dropSlot",
             "depositItem", "withdrawItem", "storeAllExcept",
             // Crafting in 2x2 inventory or 3x3 crafting table
             "craft", "craftGrid"
@@ -118,6 +120,39 @@ public final class InventoryApi {
         if (invSlot >= 36 && invSlot <= 39) return 5 + (39 - invSlot);
         if (invSlot == 40) return 45;
         return -1;
+    }
+
+    /**
+     * Maps 0-based Inventory slot (0..40) to the slot index inside the given AbstractContainerMenu.
+     */
+    static int playerInvSlotToMenuSlot(AbstractContainerMenu menu, int invSlot) {
+        if (menu == null || invSlot < 0 || invSlot > 40) return -1;
+        for (int i = 0; i < menu.slots.size(); i++) {
+            Slot slot = menu.slots.get(i);
+            if (slot.container instanceof Inventory && slot.getSlotIndex() == invSlot) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * Maps an AbstractContainerMenu slot index back to 0-based Inventory slot (0..40), or -1 if container-only.
+     */
+    static int menuSlotToPlayerInvSlot(AbstractContainerMenu menu, int menuSlot) {
+        if (menu == null || menuSlot < 0 || menuSlot >= menu.slots.size()) return -1;
+        Slot slot = menu.getSlot(menuSlot);
+        return slot.container instanceof Inventory ? slot.getSlotIndex() : -1;
+    }
+
+    public static int toMenuSlot(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+        int invSlot = ((Number) args[0]).intValue();
+        return ScriptEngine.submitToGameThread(() -> playerInvSlotToMenuSlot(activeMenu(), invSlot));
+    }
+
+    public static int toInventorySlot(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+        int menuSlot = ((Number) args[0]).intValue();
+        return ScriptEngine.submitToGameThread(() -> menuSlotToPlayerInvSlot(activeMenu(), menuSlot));
     }
 
     // ==================== Open / Close Inventory ====================
@@ -327,17 +362,26 @@ public final class InventoryApi {
         return countItem(cx, thisObj, args, funObj) >= minCount;
     }
 
-    public static int findSlot(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    private static Scriptable serializeFoundSlot(Context cx, Scriptable scope, AbstractContainerMenu menu, int invSlot) {
+        Scriptable obj = cx.newObject(scope);
+        obj.put(cx, "inv", obj, invSlot);
+        obj.put(cx, "menu", obj, playerInvSlotToMenuSlot(menu, invSlot));
+        obj.put(cx, "container", obj, "player");
+        return obj;
+    }
+
+    public static Scriptable findSlot(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         String query = cx.toString(args[0]);
         return ScriptEngine.submitToGameThread(() -> {
-            if (MC.player == null) return -1;
+            if (MC.player == null) return null;
             Inventory inv = MC.player.getInventory();
+            AbstractContainerMenu menu = activeMenu();
             for (int i = 0; i < inv.getContainerSize(); i++) {
                 if (matchesItem(inv.getItem(i), query)) {
-                    return i;
+                    return serializeFoundSlot(cx, thisObj, menu, i);
                 }
             }
-            return -1;
+            return null;
         });
     }
 
@@ -347,10 +391,11 @@ public final class InventoryApi {
             NativeArray arr = (NativeArray) cx.newArray(thisObj, 0);
             if (MC.player == null) return arr;
             Inventory inv = MC.player.getInventory();
+            AbstractContainerMenu menu = activeMenu();
             int idx = 0;
             for (int i = 0; i < inv.getContainerSize(); i++) {
                 if (matchesItem(inv.getItem(i), query)) {
-                    arr.put(cx, idx++, arr, i);
+                    arr.put(cx, idx++, arr, serializeFoundSlot(cx, thisObj, menu, i));
                 }
             }
             return arr;
@@ -524,10 +569,22 @@ public final class InventoryApi {
         });
     }
 
-    public static int getContainerSize(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static int getMenuSize(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         return ScriptEngine.submitToGameThread(() -> {
             AbstractContainerMenu m = activeMenu();
             return m != null ? m.slots.size() : 0;
+        });
+    }
+
+    public static int getContainerSize(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+        return ScriptEngine.submitToGameThread(() -> {
+            AbstractContainerMenu m = activeMenu();
+            if (m == null || (MC.player != null && m == MC.player.inventoryMenu)) return 0;
+            int count = 0;
+            for (Slot sl : m.slots) {
+                if (!(sl.container instanceof Inventory)) count++;
+            }
+            return count;
         });
     }
 
@@ -536,7 +593,17 @@ public final class InventoryApi {
         return ScriptEngine.submitToGameThread(() -> {
             AbstractContainerMenu m = activeMenu();
             if (m == null || slot < 0 || slot >= m.slots.size()) return null;
-            return serializeStack(cx, thisObj, slot, m.getSlot(slot).getItem());
+            Slot sl = m.getSlot(slot);
+            Scriptable obj = serializeStack(cx, thisObj, slot, sl.getItem());
+            if (obj != null) {
+                boolean isPlayer = sl.container instanceof Inventory;
+                obj.put(cx, "menu", obj, slot);
+                obj.put(cx, "isPlayerInv", obj, isPlayer);
+                if (isPlayer) {
+                    obj.put(cx, "inv", obj, sl.getSlotIndex());
+                }
+            }
+            return obj;
         });
     }
 
@@ -550,12 +617,52 @@ public final class InventoryApi {
                 Slot sl = m.slots.get(i);
                 Scriptable o = serializeStack(cx, thisObj, i, sl.getItem());
                 if (o != null) {
-                    o.put(cx, "isPlayerInv", o, sl.container instanceof Inventory);
+                    boolean isPlayer = sl.container instanceof Inventory;
+                    o.put(cx, "menu", o, i);
+                    o.put(cx, "isPlayerInv", o, isPlayer);
+                    if (isPlayer) {
+                        o.put(cx, "inv", o, sl.getSlotIndex());
+                    }
                     arr.put(cx, idx++, arr, o);
                 }
             }
             return arr;
         });
+    }
+
+    private static int resolveMenuSlotArg(Context cx, Object arg, AbstractContainerMenu menu) {
+        if (arg instanceof Scriptable obj) {
+            Object menuVal = ScriptableObject.getProperty(obj, "menu", cx);
+            if (menuVal instanceof Number n) {
+                int idx = n.intValue();
+                if (idx < 0) {
+                    throw new IllegalArgumentException("Slot is not present in the active container menu (menu=" + idx + ")");
+                }
+                return idx;
+            }
+            Object invVal = ScriptableObject.getProperty(obj, "inv", cx);
+            if (invVal instanceof Number n) {
+                throw new IllegalArgumentException(
+                        "Это inventory-индекс (" + n.intValue() + "), используйте toMenuSlot(" + n.intValue() + ")");
+            }
+            Object slotVal = ScriptableObject.getProperty(obj, "slot", cx);
+            Object isPlayer = ScriptableObject.getProperty(obj, "isPlayerInv", cx);
+            if (slotVal instanceof Number n && !(isPlayer instanceof Boolean)) {
+                throw new IllegalArgumentException(
+                        "Это inventory-индекс (" + n.intValue() + "), используйте toMenuSlot(" + n.intValue() + ")");
+            }
+            if (slotVal instanceof Number n) {
+                return n.intValue();
+            }
+            throw new IllegalArgumentException("Expected menu slot index or slot object with menu field");
+        }
+        int slot = ((Number) arg).intValue();
+        if (menu != null && MC.player != null && menu != MC.player.inventoryMenu
+                && slot >= menu.slots.size() && slot <= 40) {
+            throw new IllegalArgumentException(
+                    "Это inventory-индекс (" + slot + "), используйте toMenuSlot(" + slot + ")");
+        }
+        return slot;
     }
 
     private static ClickType parseClickType(String typeStr) {
@@ -570,13 +677,14 @@ public final class InventoryApi {
         };
     }
 
-    public static boolean clickSlot(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        int slot = ((Number) args[0]).intValue();
+    public static boolean clickMenuSlot(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+        Object slotArg = args[0];
         int button = args.length > 1 ? ((Number) args[1]).intValue() : 0;
         ClickType type = args.length > 2 ? parseClickType(cx.toString(args[2])) : ClickType.PICKUP;
         boolean ok = ScriptEngine.submitToGameThread(() -> {
             AbstractContainerMenu m = activeMenu();
             if (m == null || MC.gameMode == null || MC.player == null) return false;
+            int slot = resolveMenuSlotArg(cx, slotArg, m);
             if (slot < 0 && slot != -999) return false;
             if (slot >= m.slots.size()) return false;
             MC.gameMode.handleInventoryMouseClick(m.containerId, slot, button, type, MC.player);
@@ -586,14 +694,16 @@ public final class InventoryApi {
         return ok;
     }
 
+    public static boolean clickSlot(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+        return clickMenuSlot(cx, thisObj, args, funObj);
+    }
+
     public static boolean clickSlotRight(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        int slot = ((Number) args[0]).intValue();
-        return clickSlot(cx, thisObj, new Object[]{slot, 1, "PICKUP"}, funObj);
+        return clickMenuSlot(cx, thisObj, new Object[]{args[0], 1, "PICKUP"}, funObj);
     }
 
     public static boolean quickMove(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        int slot = ((Number) args[0]).intValue();
-        return clickSlot(cx, thisObj, new Object[]{slot, 0, "QUICK_MOVE"}, funObj);
+        return clickMenuSlot(cx, thisObj, new Object[]{args[0], 0, "QUICK_MOVE"}, funObj);
     }
 
     public static boolean quickMoveItem(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
@@ -601,33 +711,36 @@ public final class InventoryApi {
     }
 
     public static boolean dropSlot(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        int slot = ((Number) args[0]).intValue();
         boolean all = args.length > 1 && cx.toBoolean(args[1]);
-        return clickSlot(cx, thisObj, new Object[]{slot, all ? 1 : 0, "THROW"}, funObj);
+        return clickMenuSlot(cx, thisObj, new Object[]{args[0], all ? 1 : 0, "THROW"}, funObj);
     }
 
-    public static boolean moveSlot(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        int from = ((Number) args[0]).intValue();
-        int to = ((Number) args[1]).intValue();
-        if (!clickSlot(cx, thisObj, new Object[]{from, 0, "PICKUP"}, funObj)) return false;
-        if (!clickSlot(cx, thisObj, new Object[]{to, 0, "PICKUP"}, funObj)) return false;
+    public static boolean moveMenuSlot(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+        Object fromArg = args[0];
+        Object toArg = args[1];
+        if (!clickMenuSlot(cx, thisObj, new Object[]{fromArg, 0, "PICKUP"}, funObj)) return false;
+        if (!clickMenuSlot(cx, thisObj, new Object[]{toArg, 0, "PICKUP"}, funObj)) return false;
         // If swap left an item on cursor, put it back in `from`
         boolean hasCarried = ScriptEngine.submitToGameThread(() -> {
             AbstractContainerMenu m = activeMenu();
             return m != null && !m.getCarried().isEmpty();
         });
         if (hasCarried) {
-            clickSlot(cx, thisObj, new Object[]{from, 0, "PICKUP"}, funObj);
+            clickMenuSlot(cx, thisObj, new Object[]{fromArg, 0, "PICKUP"}, funObj);
         }
         return true;
     }
 
+    public static boolean moveSlot(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+        return moveMenuSlot(cx, thisObj, args, funObj);
+    }
+
     public static boolean moveItem(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        return moveSlot(cx, thisObj, args, funObj);
+        return moveMenuSlot(cx, thisObj, args, funObj);
     }
 
     public static boolean swapSlots(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        return moveSlot(cx, thisObj, args, funObj);
+        return moveMenuSlot(cx, thisObj, args, funObj);
     }
 
     public static int depositItem(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
