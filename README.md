@@ -83,6 +83,25 @@ Reads do not return a result object. They throw `Error` and end the message with
 - Click, drag, and scroll use framebuffer pixels. Widget bounds include GUI coordinates (`guiX`, `guiY`, `width`, `height`) and framebuffer coordinates (`pxX`, `pxY`, `pxWidth`, `pxHeight`). Legacy `x` and `y` are GUI coordinates. In JS, `mc.gui.clickElement(index, button?)` clicks an entry from the current `mc.gui.getElements()` list.
 - Each script starts in a fresh Rhino scope. MCP `script/eval` uses `mcpEvalTimeoutSeconds` (default 120) from `config/neurobridge.json` and automatically aborts the run on timeout.
 
+### Baritone
+
+Baritone is optional, and `br.mode()` reports how NeuroBridge reached it: `"native"` (API present), `"chat_fallback"` (chat commands only), or `"none"`. Most calls report whether the request was accepted, not whether it succeeded, so navigation is verified with `br.waitUntil()`.
+
+| Group | Methods |
+| --- | --- |
+| State | `isLoaded`, `mode`, `isActive`, `isPaused`, `paused`, `version`, `eta`, `setting` |
+| Navigation | `goto`, `gotoNear`, `goal`, `path`, `come`, `axis`, `thisWay`, `surface` |
+| Tasks | `mine`, `follow`, `farm`, `explore`, `build`, `tunnel` |
+| Control | `stop`, `cancel`, `forceCancel`, `pause`, `resume` |
+| Waiting | `waitUntil(timeoutSeconds?, stallSeconds?, failOnWarning?)` |
+| Escape hatch | `command("goto 100 64 -20")` |
+
+`goto(x, y, z)` and `gotoNear(x, y, z, radius)` return `true` when pathing started. `stop()` and `cancel()` are the same call. `eta()` returns seconds, or `-1` when no path is active. `setting(name)` reads a Baritone setting and `setting(name, value)` writes it.
+
+`waitUntil()` returns `{ok, reason, detail, elapsedMs}` and reports success only when the path really ended. `reason` is `completed`, `timeout`, `stalled`, `aborted`, `baritone_warning`, `baritone_unavailable`, `baritone_reflection_error`, `baritone_not_started`, or `goal_not_reached`. Baritone warnings such as "Unable to path" fail as `baritone_warning` instead of a false `completed`.
+
+Over MCP the same navigation is three tools: `baritone/goto` blocks until the path ends and returns that same object, `baritone/status` reports mode, activity, and ETA, and `baritone/stop` cancels. Prefer `baritone/goto` over polling `baritone/status`: one call carries the result. Its `timeoutSeconds` must stay below `mcpEvalTimeoutSeconds`, otherwise the MCP eval aborts the path first.
+
 ### Player and GUI action results
 
 `mc.player` and `mc.gui` actions return `{ok, reason}` with optional fields listed below. The reason is empty on success. Failure codes are listed in [Result objects](#result-objects). Check `result.ok` in scripts. `not_verified` means the requested effect could not be confirmed and may still have happened.

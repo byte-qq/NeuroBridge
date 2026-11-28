@@ -317,6 +317,15 @@ public final class McpServer {
         t.add(tool("inv/refill", "Packet-swap matching item from main inventory (9-35) into a hotbar slot (0-8) without opening GUI.", schema(
                 prop("slot", "integer", "Hotbar slot (0-8)", true),
                 prop("item", "string", "Optional item id/name (defaults to item currently in slot)", false))));
+        t.add(tool("baritone/goto", "Walk to coordinates and block until Baritone arrives, times out, or stalls. Returns {ok, reason, detail, elapsedMs}.", schema(
+                prop("x", "integer", "Target block X", true),
+                prop("y", "integer", "Target block Y", true),
+                prop("z", "integer", "Target block Z", true),
+                prop("radius", "integer", "Arrival radius in blocks (default 2)", false),
+                prop("timeoutSeconds", "number", "Give up after this long (default 60; must stay below mcpEvalTimeoutSeconds)", false),
+                prop("stallSeconds", "number", "Fail if the player stops moving for this long (default 5; 0 disables)", false))));
+        t.add(tool("baritone/status", "Report Baritone mode, active pathing, and ETA in seconds.", schema(prop("_", "string", "Unused", false))));
+        t.add(tool("baritone/stop", "Cancel active Baritone pathing.", schema(prop("_", "string", "Unused", false))));
         return t;
     }
 
@@ -474,6 +483,47 @@ public final class McpServer {
                     String item = args.has("item") ? GSON.toJson(args.get("item").getAsString()) : "null";
                     String out = ScriptEngine.get().evalMcpSync(
                             "JSON.stringify({refilled: mc.inv.refillSlot(" + slot + ", " + item + ")})");
+                    content.add(text(out));
+                }
+                case "baritone/goto" -> {
+                    if (!args.has("x") || !args.has("y") || !args.has("z")) {
+                        throw new IllegalArgumentException("baritone/goto requires x, y and z.");
+                    }
+                    int x = args.get("x").getAsInt();
+                    int y = args.get("y").getAsInt();
+                    int z = args.get("z").getAsInt();
+                    int radius = args.has("radius") ? args.get("radius").getAsInt() : 2;
+                    double timeoutSec = args.has("timeoutSeconds") ? args.get("timeoutSeconds").getAsDouble() : 60.0;
+                    double stallSec = args.has("stallSeconds") ? args.get("stallSeconds").getAsDouble() : 5.0;
+                    if (radius < 0) throw new IllegalArgumentException("radius must be 0 or greater.");
+                    if (timeoutSec < 1 || timeoutSec > 600) {
+                        throw new IllegalArgumentException("timeoutSeconds must be between 1 and 600.");
+                    }
+                    if (stallSec < 0) throw new IllegalArgumentException("stallSeconds must be 0 or greater.");
+                    int evalLimit = Math.max(1, NeuroConfig.get().mcpEvalTimeoutSeconds);
+                    if (timeoutSec >= evalLimit) {
+                        throw new IllegalArgumentException("timeoutSeconds (" + timeoutSec
+                                + ") must stay below mcpEvalTimeoutSeconds (" + evalLimit
+                                + ") in config/neurobridge.json, otherwise the MCP eval aborts the path first."
+                                + " Raise the config value, or use script/evalAsync with script/watch for longer routes.");
+                    }
+                    // Blocking on purpose: the wait is the tool result, so a caller never has to poll.
+                    String out = ScriptEngine.get().evalMcpSync(
+                            "JSON.stringify((function(){"
+                                    + "if (br.mode() === \"none\") return {ok:false, reason:\"baritone_unavailable\", detail:\"Baritone is not installed\", elapsedMs:0};"
+                                    + "if (!br.gotoNear(" + x + ", " + y + ", " + z + ", " + radius + ")) return {ok:false, reason:\"baritone_not_started\", detail:\"pathing did not start\", elapsedMs:0};"
+                                    + "return br.waitUntil(" + timeoutSec + ", " + stallSec + ");"
+                                    + "})())");
+                    content.add(text(out));
+                }
+                case "baritone/status" -> {
+                    String out = ScriptEngine.get().evalMcpSync(
+                            "JSON.stringify({mode: br.mode(), loaded: br.isLoaded(),"
+                                    + " active: br.isActive(), paused: br.isPaused(), etaSeconds: br.eta()})");
+                    content.add(text(out));
+                }
+                case "baritone/stop" -> {
+                    String out = ScriptEngine.get().evalMcpSync("JSON.stringify({stopped: br.stop()})");
                     content.add(text(out));
                 }
                 default -> {

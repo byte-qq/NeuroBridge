@@ -2,11 +2,18 @@
 
 ## Unreleased
 
+### Added
+
+- MCP `baritone/goto`, `baritone/status`, and `baritone/stop`. `baritone/goto` blocks until
+  the path ends and returns `{ok, reason, detail, elapsedMs}`, so an agent gets the outcome in
+  one call instead of polling for it.
+
 ### Docs
 
 - README: add an "Examples for agents" section with five worked scripts (ore mining,
   defensive reads, container moves, Baritone navigation, widget clicks) and consolidate the
   reason-code vocabulary into one "Result objects" table instead of three separate lists.
+- README: document every `br.*` binding and the three Baritone MCP tools.
 
 ## 2.0.0
 
