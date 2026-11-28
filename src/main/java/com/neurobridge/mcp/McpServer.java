@@ -10,7 +10,6 @@ import com.neurobridge.script.BaritoneBridge;
 import com.neurobridge.script.ScriptEngine;
 import com.neurobridge.script.TelemetryTracker;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.screens.inventory.InventoryScreen;
 import net.minecraftforge.fml.ModList;
 import org.slf4j.Logger;
 
@@ -36,6 +35,7 @@ public final class McpServer {
     private final ScreenshotCapture screenshots = ScreenshotCapture.get();
     private final Set<Socket> clients = new HashSet<>();
     private volatile ServerSocket serverSocket;
+    private volatile String activeHost;
     private volatile int activePort;
     private ExecutorService clientPool;
     private long lifecycleVersion;
@@ -54,6 +54,14 @@ public final class McpServer {
         return activePort;
     }
 
+    public String getHost() {
+        return activeHost;
+    }
+
+    public synchronized boolean isListeningOn(String host, int port) {
+        return serverSocket != null && port == activePort && host.equals(activeHost);
+    }
+
     public void onRenderFrame() {
         screenshots.onRenderFrame();
     }
@@ -69,7 +77,7 @@ public final class McpServer {
         return CompletableFuture.supplyAsync(() -> {
             try {
                 InetAddress addr = InetAddress.getByName(host);
-                return startListener(addr, port, version);
+                return startListener(host, addr, port, version);
             } catch (IOException e) {
                 LOGGER.error("Failed to start NeuroBridge MCP on {}:{}: {}", host, port, e.getMessage());
                 return false;
@@ -77,20 +85,26 @@ public final class McpServer {
         });
     }
 
-    private synchronized boolean startListener(InetAddress addr, int port, long version) throws IOException {
+    private synchronized boolean startListener(String host, InetAddress addr, int port, long version) throws IOException {
         if (version != lifecycleVersion) return false;
         if (!addr.isLoopbackAddress()) {
             LOGGER.error("NeuroBridge MCP requires a loopback address, got {}", addr.getHostAddress());
             return false;
         }
-        closeListener();
+        ServerSocket oldListener = serverSocket;
+        if (oldListener != null && oldListener.getLocalPort() == port && oldListener.getInetAddress().equals(addr)) {
+            closeListener();
+        }
         ServerSocket listener = new ServerSocket(port, 50, addr);
+        // Keep the old endpoint alive until a different address successfully binds.
+        closeListener();
         clientPool = Executors.newCachedThreadPool(r -> {
             Thread thread = new Thread(r, "NeuroBridge-MCP-Client");
             thread.setDaemon(true);
             return thread;
         });
         activePort = listener.getLocalPort();
+        activeHost = host;
         serverSocket = listener;
         Thread acceptThread = new Thread(() -> acceptClients(listener), "NeuroBridge-MCP-Accept");
         acceptThread.setDaemon(true);
@@ -377,39 +391,17 @@ public final class McpServer {
                     screenshot.addProperty("inputHeight", capture.inputHeight());
                     content.add(text(GSON.toJson(screenshot)));
                 }
-                case "gui/openInventory" -> {
-                    boolean ok = ScriptEngine.submitToGameThread(() -> {
-                        Minecraft mc = Minecraft.getInstance();
-                        if (mc.player == null) return false;
-                        mc.setScreen(new InventoryScreen(mc.player));
-                        return true;
-                    });
-                    content.add(text("{\"opened\":" + ok + "}"));
-                }
-                case "gui/close" -> {
-                    ScriptEngine.submitToGameThread(() -> {
-                        Minecraft mc = Minecraft.getInstance();
-                        if (mc.player != null) mc.player.closeContainer();
-                        mc.setScreen(null);
-                    });
-                    content.add(text("{\"closed\":true}"));
+                case "gui/openInventory", "gui/close", "gui/clickButton", "gui/selectListItem" -> {
+                    JsonObject outcome = switch (name) {
+                        case "gui/openInventory" -> GuiApi.openPlayerInventory();
+                        case "gui/close" -> GuiApi.closeScreen();
+                        case "gui/clickButton" -> GuiApi.clickButtonByMatch(args.get("target").getAsString());
+                        default -> GuiApi.selectListItemByMatch(args.get("text").getAsString());
+                    };
+                    isError = !outcome.get("ok").getAsBoolean();
+                    content.add(text(GSON.toJson(outcome)));
                 }
                 case "gui/enumerateWidgets" -> content.add(text(GSON.toJson(GuiApi.enumerateWidgetsJson())));
-                case "gui/clickButton" -> {
-                    String target = args.get("target").getAsString();
-                    JsonObject hit = GuiApi.clickButtonByMatch(target);
-                    if (hit == null) {
-                        isError = true;
-                        content.add(text("Widget not found: " + target));
-                    } else {
-                        content.add(text(GSON.toJson(hit)));
-                    }
-                }
-                case "gui/selectListItem" -> {
-                    String txt = args.get("text").getAsString();
-                    boolean ok = GuiApi.selectListItemByMatch(txt);
-                    content.add(text("{\"selected\":" + ok + "}"));
-                }
                 case "simulate/click" -> {
                     int x = args.get("x").getAsInt();
                     int y = args.get("y").getAsInt();

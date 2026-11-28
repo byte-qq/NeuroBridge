@@ -30,29 +30,34 @@ public final class NeuroConfig {
         return Minecraft.getInstance().gameDirectory.toPath().resolve("config").resolve("neurobridge.json");
     }
 
-    public static void load() {
+    public static boolean load() {
         Path p = configPath();
         try {
             if (Files.exists(p)) {
                 NeuroConfig loaded = GSON.fromJson(Files.readString(p), NeuroConfig.class);
-                if (loaded != null) {
-                    instance = loaded;
-                    return;
+                if (loaded == null || loaded.mcpHost == null || loaded.mcpHost.isBlank()
+                        || loaded.mcpPort < 1 || loaded.mcpPort > 65535) {
+                    throw new IllegalArgumentException("Invalid MCP host or port");
                 }
+                instance = loaded;
+                return true;
             }
-            save();
+            return save();
         } catch (Exception e) {
-            LOGGER.warn("Failed to load neurobridge.json, using defaults");
+            LOGGER.warn("Failed to load neurobridge.json, keeping current settings");
+            return false;
         }
     }
 
-    public static void save() {
+    public static boolean save() {
         Path p = configPath();
         try {
             Files.createDirectories(p.getParent());
             Files.writeString(p, GSON.toJson(instance));
+            return true;
         } catch (Exception e) {
             LOGGER.warn("Failed to save neurobridge.json");
+            return false;
         }
     }
 }

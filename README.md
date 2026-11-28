@@ -41,7 +41,8 @@ npx --yes @modelcontextprotocol/inspector --cli node scripts/mcp-stdio.mjs --met
 | Command | What it does |
 | --- | --- |
 | `/nb status` | Show MCP, Baritone, and script status |
-| `/nb reload` | Reload the local config |
+| `/nb reload` | Reload the config and apply changes to the MCP host, port, or enabled state |
+| `/nb port <port>` | Start MCP on the requested port and save it after the listener binds |
 | `/nb eval <js>` | Run JavaScript |
 | `/nb abort` | Cancel the script and script navigation |
 
@@ -57,6 +58,34 @@ npx --yes @modelcontextprotocol/inspector --cli node scripts/mcp-stdio.mjs --met
 - JS exposes `mc.gui.screenshotBase64(maxWidth?, grid?)` for local capture. MCP tool `gui/screenshot` returns a base64 PNG sized to `maxWidth` (default 960, range 1–1920). The response includes image dimensions, source dimensions, and horizontal `scale = sourceWidth / width`. Pass `grid: false` to hide the grid. Grid labels are framebuffer coordinates. For clicks, map image coordinates using `floor((x + 0.5) * inputWidth / width)` and `floor((y + 0.5) * inputHeight / height)`.
 - Click, drag, and scroll use framebuffer pixels. Widget bounds include GUI coordinates (`guiX`, `guiY`, `width`, `height`) and framebuffer coordinates (`pxX`, `pxY`, `pxWidth`, `pxHeight`). Legacy `x` and `y` are GUI coordinates. In JS, `mc.gui.clickElement(index, button?)` clicks an entry from the current `mc.gui.getElements()` list.
 - Each script starts in a fresh Rhino scope. MCP `script/eval` uses `mcpEvalTimeoutSeconds` (default 120) from `config/neurobridge.json` and automatically aborts the run on timeout.
+
+### Player and GUI action results
+
+`mc.player` and `mc.gui` actions return `{ok, reason}` with optional fields listed below. The reason is empty on success. Failure codes are `no_world`, `chunk_not_loaded`, `unknown_id`, `out_of_reach`, `blocked`, `config_disabled`, `timeout`, `not_verified`, and `invalid_argument`. Check `result.ok` in scripts. `not_verified` means the requested effect could not be confirmed and may still have happened.
+
+| Methods | What the result reports |
+| --- | --- |
+| `player.forward`, `back`, `left`, `right`, `strafe`, `jump`, `jumpHold`, `stop` | Observed movement, upward displacement, or stopped input |
+| `player.sneak`, `sprint`, `stopSprint`, `lookAt`, `lookAtBlock`, `setYaw`, `setPitch` | Observed sneak, sprint or rotation state. `sprint` also reports whether sprint input is `armed` for the next forward movement |
+| `player.chat`, `sendChat`, `command` | `sent` indicates dispatch. Server-side execution or delivery may be unobservable |
+| `player.attack`, `attackEntity`, `attackNearestHostile` | Observed hit, with `target` and `entityId` when a hit was attempted |
+| `player.interactBlock` | Observed block, held item, or GUI change. `face` and `hit: {x,y,z}` describe the actual raycast hit |
+| `player.interactEntity`, `use`, `useItem`, `startUse`, `stopUse` | Observed interaction or item-use state |
+| `player.eat`, `eatSmart` | Verified consumption, with `item`, `slot`, `hungerBefore`, `hungerAfter`, `hpBefore`, `hpAfter` on success |
+| `player.wakeUp`, `sleepAt`, `sleepNearestBed`, `skipNight` | Observed wake or daytime state. Sleep outcomes can include `slept`, `isDayAfter`, and `bedPos` |
+| `player.collectNearbyDrops` | `collected` counts drops verified against inventory changes |
+| `player.breakBlock`, `breakBlockAt`, `placeBlock`, `placeBlockAt`, `jumpAndPlaceBelow` | Verified block change. Breaking reports `timeout` if the block remains after its wait |
+| `player.swapHands`, `pickBlock` | Observed held-item change or requested picked item in hand |
+| `player.drop`, `dropSelectedStack` | Verified stack reduction with `dropped`. Use `dropSelectedStack()` in place of the old `dropAll()` |
+| `gui.openInventory`, `openChat`, `close`, `pauseGame`, `creativeSearch` | Observed screen or search state |
+| `gui.clickElement`, `clickButton`, `selectListItem` | Observed GUI change or row selection. Button matches include `widget`, list matches include `text` and `index` |
+| `gui.click`, `pressKey`, `hotkey`, `typeText`, `pasteText`, `scroll`, `mouseDrag` | Observed GUI, selection, or inventory change after injecting input |
+
+Player position, look, status, and reach/visibility reads return their usual values in a loaded world. They throw `Error("No world loaded")` outside a world. Block reach and visibility reads also throw if the target chunk is unloaded. `mc.gui.getTitle()`, `getScreenClass()`, and `getElements()` throw when there is no screen. `mc.gui.isOpen()` can be used to check first.
+
+The MCP tools `gui/openInventory`, `gui/close`, `gui/clickButton`, and `gui/selectListItem` return the same action objects. `gui/enumerateWidgets` requires an open screen.
+
+If a requested MCP endpoint is already in use, the commands report the actual listener state. A failed `/nb port` preserves the previous listener and saved port.
 
 ## Build
 
