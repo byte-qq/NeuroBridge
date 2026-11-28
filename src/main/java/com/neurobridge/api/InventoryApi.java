@@ -88,9 +88,11 @@ public final class InventoryApi {
         obj.put(cx, "count", obj, st.getCount());
         obj.put(cx, "maxStack", obj, st.getMaxStackSize());
         if (st.isDamageableItem()) {
-            obj.put(cx, "durability", obj, st.getDamageValue());
-            obj.put(cx, "maxDurability", obj, st.getMaxDamage());
-            obj.put(cx, "durabilityLeft", obj, st.getMaxDamage() - st.getDamageValue());
+            int damage = st.getDamageValue();
+            int maxDamage = st.getMaxDamage();
+            obj.put(cx, "damage", obj, damage);
+            obj.put(cx, "maxDamage", obj, maxDamage);
+            obj.put(cx, "durabilityLeft", obj, maxDamage - damage);
         }
         return obj;
     }
@@ -168,7 +170,10 @@ public final class InventoryApi {
      */
     public static int toMenuSlot(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         int invSlot = ((Number) args[0]).intValue();
-        return ScriptEngine.submitToGameThread(() -> playerInvSlotToMenuSlot(activeMenu(), invSlot));
+        return ScriptEngine.submitToGameThread(() -> {
+            requirePlayer();
+            return playerInvSlotToMenuSlot(activeMenu(), invSlot);
+        });
     }
 
     /**
@@ -177,7 +182,10 @@ public final class InventoryApi {
      */
     public static int toInventorySlot(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         int menuSlot = ((Number) args[0]).intValue();
-        return ScriptEngine.submitToGameThread(() -> menuSlotToPlayerInvSlot(activeMenu(), menuSlot));
+        return ScriptEngine.submitToGameThread(() -> {
+            requirePlayer();
+            return menuSlotToPlayerInvSlot(activeMenu(), menuSlot);
+        });
     }
 
     // ==================== Open / Close Inventory ====================
@@ -345,8 +353,17 @@ public final class InventoryApi {
         });
     }
 
+    private static void requirePlayer() {
+        if (MC.player == null) {
+            throw new IllegalStateException("No player/world loaded (no_world)");
+        }
+    }
+
     public static int getSelectedSlot(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        return ScriptEngine.submitToGameThread(() -> MC.player != null ? MC.player.getInventory().selected : 0);
+        return ScriptEngine.submitToGameThread(() -> {
+            requirePlayer();
+            return MC.player.getInventory().selected;
+        });
     }
 
     // ==================== Player Inventory Queries (0-based) ====================
@@ -354,7 +371,7 @@ public final class InventoryApi {
     public static Scriptable getItemInSlot(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         int slot = ((Number) args[0]).intValue();
         return ScriptEngine.submitToGameThread(() -> {
-            if (MC.player == null) return null;
+            requirePlayer();
             Inventory inv = MC.player.getInventory();
             if (slot < 0 || slot >= inv.getContainerSize()) return null;
             return serializeStack(cx, thisObj, slot, inv.getItem(slot));
@@ -363,22 +380,22 @@ public final class InventoryApi {
 
     public static Scriptable getItemInHand(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         return ScriptEngine.submitToGameThread(() -> {
-            if (MC.player == null) return null;
+            requirePlayer();
             return serializeStack(cx, thisObj, MC.player.getInventory().selected, MC.player.getMainHandItem());
         });
     }
 
     public static Scriptable getItemOffhand(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         return ScriptEngine.submitToGameThread(() -> {
-            if (MC.player == null) return null;
+            requirePlayer();
             return serializeStack(cx, thisObj, 40, MC.player.getOffhandItem());
         });
     }
 
     public static Scriptable getAllItems(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         return ScriptEngine.submitToGameThread(() -> {
+            requirePlayer();
             NativeArray arr = (NativeArray) cx.newArray(thisObj, 0);
-            if (MC.player == null) return arr;
             Inventory inv = MC.player.getInventory();
             int idx = 0;
             for (int i = 0; i < inv.getContainerSize(); i++) {
@@ -392,7 +409,7 @@ public final class InventoryApi {
     public static int countItem(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         String query = cx.toString(args[0]);
         return ScriptEngine.submitToGameThread(() -> {
-            if (MC.player == null) return 0;
+            requirePlayer();
             Inventory inv = MC.player.getInventory();
             int total = 0;
             for (int i = 0; i < inv.getContainerSize(); i++) {
@@ -426,7 +443,7 @@ public final class InventoryApi {
     public static Scriptable findSlot(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         String query = cx.toString(args[0]);
         return ScriptEngine.submitToGameThread(() -> {
-            if (MC.player == null) return null;
+            requirePlayer();
             Inventory inv = MC.player.getInventory();
             AbstractContainerMenu menu = activeMenu();
             for (int i = 0; i < inv.getContainerSize(); i++) {
@@ -444,8 +461,8 @@ public final class InventoryApi {
     public static Scriptable findSlots(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         String query = cx.toString(args[0]);
         return ScriptEngine.submitToGameThread(() -> {
+            requirePlayer();
             NativeArray arr = (NativeArray) cx.newArray(thisObj, 0);
-            if (MC.player == null) return arr;
             Inventory inv = MC.player.getInventory();
             AbstractContainerMenu menu = activeMenu();
             int idx = 0;
@@ -464,7 +481,7 @@ public final class InventoryApi {
     public static int findSlotIndex(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         String query = cx.toString(args[0]);
         return ScriptEngine.submitToGameThread(() -> {
-            if (MC.player == null) return -1;
+            requirePlayer();
             Inventory inv = MC.player.getInventory();
             for (int i = 0; i < inv.getContainerSize(); i++) {
                 if (matchesItem(inv.getItem(i), query)) {
@@ -481,8 +498,8 @@ public final class InventoryApi {
     public static Scriptable findSlotsIndices(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         String query = cx.toString(args[0]);
         return ScriptEngine.submitToGameThread(() -> {
+            requirePlayer();
             NativeArray arr = (NativeArray) cx.newArray(thisObj, 0);
-            if (MC.player == null) return arr;
             Inventory inv = MC.player.getInventory();
             int idx = 0;
             for (int i = 0; i < inv.getContainerSize(); i++) {
@@ -526,8 +543,9 @@ public final class InventoryApi {
     public static Scriptable findBestFood(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         boolean includeMain = args.length == 0 || cx.toBoolean(args[0]);
         return ScriptEngine.submitToGameThread(() -> {
+            requirePlayer();
             int slot = findBestFoodSlot(includeMain);
-            if (slot < 0 || MC.player == null) return null;
+            if (slot < 0) return null;
             return serializeStack(cx, thisObj, slot, MC.player.getInventory().getItem(slot));
         });
     }
@@ -570,7 +588,12 @@ public final class InventoryApi {
         int y = ((Number) args[1]).intValue();
         int z = ((Number) args[2]).intValue();
         int minDur = args.length > 3 ? ((Number) args[3]).intValue() : 5;
-        return ScriptEngine.submitToGameThread(() -> selectBestToolInternal(new BlockPos(x, y, z), minDur));
+        return ScriptEngine.submitToGameThread(() -> {
+            if (MC.player == null || MC.level == null) {
+                throw new IllegalStateException("No world loaded (no_world)");
+            }
+            return selectBestToolInternal(new BlockPos(x, y, z), minDur);
+        });
     }
 
     /**
@@ -591,24 +614,101 @@ public final class InventoryApi {
         return false;
     }
 
-    public static boolean refillSlot(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        int hotbarSlot = ((Number) args[0]).intValue();
-        String explicitQuery = args.length > 1 && args[1] != null && args[1] != dev.latvian.mods.rhino.Undefined.instance
-                ? cx.toString(args[1]) : null;
-        boolean ok = ScriptEngine.submitToGameThread(() -> {
-            if (MC.player == null) return false;
+    private static boolean isUnknownExplicitItemId(String query) {
+        if (query == null) return true;
+        String q = query.trim().toLowerCase(Locale.ROOT);
+        if (q.isEmpty()) return true;
+        if (!q.contains(":") || q.contains("*")) return false;
+        ResourceLocation rl = ResourceLocation.tryParse(q);
+        return rl == null || BuiltInRegistries.ITEM.getOptional(rl).isEmpty();
+    }
+
+    private static Scriptable serializeRefillResult(Context cx, Scriptable scope, boolean ok, String reason,
+                                                    int slot, String detail, String itemId, int count) {
+        Scriptable res = cx.newObject(scope);
+        res.put(cx, "ok", res, ok);
+        res.put(cx, "reason", res, reason != null ? reason : "");
+        res.put(cx, "slot", res, slot);
+        if (detail != null && !detail.isEmpty()) res.put(cx, "detail", res, detail);
+        if (itemId != null) res.put(cx, "id", res, itemId);
+        if (count >= 0) res.put(cx, "count", res, count);
+        return res;
+    }
+
+    private record RefillAttempt(boolean dispatched, String reason, String detail, String query, ItemStack beforeStack) {}
+
+    public static Scriptable refillSlot(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+        if (args.length == 0 || !(args[0] instanceof Number slotNum)) {
+            return serializeRefillResult(cx, thisObj, false, "invalid_argument", -1,
+                    "refillSlot requires hotbarSlot (0..8)", null, -1);
+        }
+        int hotbarSlot = slotNum.intValue();
+        if (hotbarSlot < 0 || hotbarSlot >= 9) {
+            return serializeRefillResult(cx, thisObj, false, "invalid_argument", hotbarSlot,
+                    "Hotbar slot must be 0..8", null, -1);
+        }
+        String explicitQuery = args.length > 1 && args[1] != null && args[1] != Undefined.instance
+                ? cx.toString(args[1]).trim() : null;
+        if (explicitQuery != null && explicitQuery.isEmpty()) {
+            return serializeRefillResult(cx, thisObj, false, "invalid_argument", hotbarSlot,
+                    "Explicit item query cannot be empty", null, -1);
+        }
+        if (explicitQuery != null && isUnknownExplicitItemId(explicitQuery)) {
+            return serializeRefillResult(cx, thisObj, false, "unknown_id", hotbarSlot,
+                    "Unknown item id: " + explicitQuery, null, -1);
+        }
+
+        RefillAttempt attempt = ScriptEngine.submitToGameThread(() -> {
+            if (MC.player == null || MC.gameMode == null) {
+                return new RefillAttempt(false, "no_world", "No world loaded", null, ItemStack.EMPTY);
+            }
+            if (MC.player.containerMenu != MC.player.inventoryMenu) {
+                return new RefillAttempt(false, "blocked", "Close open container before refilling hotbar", null, ItemStack.EMPTY);
+            }
+            Inventory inv = MC.player.getInventory();
+            ItemStack cur = inv.getItem(hotbarSlot);
             String q = explicitQuery;
-            if (q == null || q.isEmpty()) {
-                ItemStack cur = MC.player.getInventory().getItem(hotbarSlot);
-                if (cur.isEmpty()) return false;
+            if (q == null) {
+                if (cur.isEmpty()) {
+                    return new RefillAttempt(false, "invalid_argument",
+                            "Hotbar slot is empty and no item query was provided", null, ItemStack.EMPTY);
+                }
                 ResourceLocation key = BuiltInRegistries.ITEM.getKey(cur.getItem());
-                if (key == null) return false;
+                if (key == null) {
+                    return new RefillAttempt(false, "unknown_id", "Cannot resolve item in hotbar slot", null, ItemStack.EMPTY);
+                }
                 q = key.toString();
             }
-            return refillHotbarFromMain(hotbarSlot, q);
+            for (int i = 9; i < 36; i++) {
+                ItemStack st = inv.getItem(i);
+                if (matchesItem(st, q)) {
+                    ItemStack before = cur.copy();
+                    MC.gameMode.handleInventoryMouseClick(
+                            MC.player.inventoryMenu.containerId, i, hotbarSlot, ClickType.SWAP, MC.player);
+                    return new RefillAttempt(true, "", "", q, before);
+                }
+            }
+            return new RefillAttempt(false, "blocked", "No matching item in main inventory (9..35)", q, ItemStack.EMPTY);
         });
-        if (ok) ScriptEngine.waitTicks(1);
-        return ok;
+        if (!attempt.dispatched()) {
+            return serializeRefillResult(cx, thisObj, false, attempt.reason(), hotbarSlot, attempt.detail(), null, -1);
+        }
+
+        ScriptEngine.waitTicks(2);
+        return ScriptEngine.submitToGameThread(() -> {
+            if (MC.player == null) {
+                return serializeRefillResult(cx, thisObj, false, "no_world", hotbarSlot, "No world loaded", null, -1);
+            }
+            ItemStack after = MC.player.getInventory().getItem(hotbarSlot);
+            boolean updated = !after.isEmpty()
+                    && matchesItem(after, attempt.query())
+                    && (!ItemStack.matches(attempt.beforeStack(), after) || after.getCount() > attempt.beforeStack().getCount());
+            if (!updated) {
+                return serializeRefillResult(cx, thisObj, false, "not_verified", hotbarSlot,
+                        "Hotbar slot did not update after SWAP", null, after.isEmpty() ? 0 : after.getCount());
+            }
+            return serializeRefillResult(cx, thisObj, true, "", hotbarSlot, "", itemId(after), after.getCount());
+        });
     }
 
     public static boolean equipOffhand(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
@@ -663,6 +763,7 @@ public final class InventoryApi {
 
     public static String getContainerType(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         return ScriptEngine.submitToGameThread(() -> {
+            requirePlayer();
             AbstractContainerMenu m = activeMenu();
             if (m == null) return "none";
             if (m == MC.player.inventoryMenu) return "player_inventory";
@@ -680,6 +781,7 @@ public final class InventoryApi {
 
     public static int getMenuSize(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         return ScriptEngine.submitToGameThread(() -> {
+            requirePlayer();
             AbstractContainerMenu m = activeMenu();
             return m != null ? m.slots.size() : 0;
         });
@@ -687,8 +789,9 @@ public final class InventoryApi {
 
     public static int getContainerSize(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         return ScriptEngine.submitToGameThread(() -> {
+            requirePlayer();
             AbstractContainerMenu m = activeMenu();
-            if (m == null || (MC.player != null && m == MC.player.inventoryMenu)) return 0;
+            if (m == null || m == MC.player.inventoryMenu) return 0;
             int count = 0;
             for (Slot sl : m.slots) {
                 if (!(sl.container instanceof Inventory)) count++;
@@ -700,6 +803,7 @@ public final class InventoryApi {
     public static Scriptable getContainerItem(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         int slot = ((Number) args[0]).intValue();
         return ScriptEngine.submitToGameThread(() -> {
+            requirePlayer();
             AbstractContainerMenu m = activeMenu();
             if (m == null || slot < 0 || slot >= m.slots.size()) return null;
             Slot sl = m.getSlot(slot);
@@ -718,6 +822,7 @@ public final class InventoryApi {
 
     public static Scriptable getContainerAllItems(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         return ScriptEngine.submitToGameThread(() -> {
+            requirePlayer();
             NativeArray arr = (NativeArray) cx.newArray(thisObj, 0);
             AbstractContainerMenu m = activeMenu();
             if (m == null) return arr;
@@ -1084,22 +1189,43 @@ public final class InventoryApi {
     }
 
     public static Scriptable depositItem(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        String query = cx.toString(args[0]);
+        if (args.length == 0 || args[0] == null || args[0] == Undefined.instance) {
+            return serializeTransferResult(cx, thisObj, false, 0, "invalid_argument", "depositItem requires an item query");
+        }
+        String query = cx.toString(args[0]).trim();
+        if (query.isEmpty()) {
+            return serializeTransferResult(cx, thisObj, false, 0, "invalid_argument", "Item query cannot be empty");
+        }
+        if (isUnknownExplicitItemId(query)) {
+            return serializeTransferResult(cx, thisObj, false, 0, "unknown_id", "Unknown item id: " + query);
+        }
         int limit = args.length > 1 ? ((Number) args[1]).intValue() : Integer.MAX_VALUE;
         return transferItems(cx, thisObj, stack -> matchesItem(stack, query), true, false, limit);
     }
 
     public static Scriptable withdrawItem(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        String query = cx.toString(args[0]);
+        if (args.length == 0 || args[0] == null || args[0] == Undefined.instance) {
+            return serializeTransferResult(cx, thisObj, false, 0, "invalid_argument", "withdrawItem requires an item query");
+        }
+        String query = cx.toString(args[0]).trim();
+        if (query.isEmpty()) {
+            return serializeTransferResult(cx, thisObj, false, 0, "invalid_argument", "Item query cannot be empty");
+        }
+        if (isUnknownExplicitItemId(query)) {
+            return serializeTransferResult(cx, thisObj, false, 0, "unknown_id", "Unknown item id: " + query);
+        }
         int limit = args.length > 1 ? ((Number) args[1]).intValue() : Integer.MAX_VALUE;
         return transferItems(cx, thisObj, stack -> matchesItem(stack, query), false, false, limit);
     }
 
-    private static Scriptable serializeTransferResult(Context cx, Scriptable scope, boolean ok, int moved, String reason) {
+    private static Scriptable serializeTransferResult(Context cx, Scriptable scope, boolean ok, int moved, String reason, String detail) {
         Scriptable res = cx.newObject(scope);
         res.put(cx, "ok", res, ok);
         res.put(cx, "moved", res, moved);
         res.put(cx, "reason", res, reason != null ? reason : "");
+        if (detail != null && !detail.isEmpty()) {
+            res.put(cx, "detail", res, detail);
+        }
         return res;
     }
 
@@ -1108,18 +1234,23 @@ public final class InventoryApi {
     private static Scriptable transferItems(Context cx, Scriptable scope, Predicate<ItemStack> matches,
                                             boolean deposit, boolean skipHotbar, int limit) {
         if (limit <= 0) {
-            return serializeTransferResult(cx, scope, false, 0, "invalid_limit");
+            return serializeTransferResult(cx, scope, false, 0, "invalid_argument", "Transfer limit must be positive");
         }
         AbstractContainerMenu menu = ScriptEngine.submitToGameThread(InventoryApi::activeMenu);
-        String initError = ScriptEngine.submitToGameThread(() -> {
-            if (menu == null || MC.player == null || MC.gameMode == null || menu == MC.player.inventoryMenu || isCreativePicker(menu)) {
-                return "no_container_open";
+        String[] initCheck = ScriptEngine.submitToGameThread(() -> {
+            if (MC.player == null || MC.gameMode == null) {
+                return new String[]{"no_world", "No world loaded"};
             }
-            if (!menu.getCarried().isEmpty()) return "carried_not_empty";
+            if (menu == null || menu == MC.player.inventoryMenu || isCreativePicker(menu)) {
+                return new String[]{"blocked", "No external container open"};
+            }
+            if (!menu.getCarried().isEmpty()) {
+                return new String[]{"blocked", "Cursor is not empty"};
+            }
             return null;
         });
-        if (initError != null) {
-            return serializeTransferResult(cx, scope, false, 0, initError);
+        if (initCheck != null) {
+            return serializeTransferResult(cx, scope, false, 0, initCheck[0], initCheck[1]);
         }
 
         int moved = 0;
@@ -1145,25 +1276,29 @@ public final class InventoryApi {
             });
 
             if (candidate == null) {
+                boolean noWorld = ScriptEngine.submitToGameThread(() -> MC.player == null);
+                if (noWorld) {
+                    return serializeTransferResult(cx, scope, false, moved, "no_world", "Player left world during transfer");
+                }
                 boolean menuClosed = ScriptEngine.submitToGameThread(() -> activeMenu() != menu);
                 if (menuClosed) {
-                    return serializeTransferResult(cx, scope, false, moved, "container_closed");
+                    return serializeTransferResult(cx, scope, false, moved, "blocked", "Container closed during transfer");
                 }
                 boolean carriedNonEmpty = ScriptEngine.submitToGameThread(() -> activeMenu() == menu && !menu.getCarried().isEmpty());
                 if (carriedNonEmpty) {
-                    return serializeTransferResult(cx, scope, false, moved, "carried_not_empty");
+                    return serializeTransferResult(cx, scope, false, moved, "not_verified", "Item remained on cursor");
                 }
                 if (sawSpaceShortage) {
-                    return serializeTransferResult(cx, scope, false, moved, "no_space");
+                    return serializeTransferResult(cx, scope, false, moved, "blocked", "No space in destination");
                 }
                 if (moved == 0 && !skipHotbar) {
-                    return serializeTransferResult(cx, scope, false, 0, "no_matching_items");
+                    return serializeTransferResult(cx, scope, false, 0, "blocked", "No matching items in source");
                 }
-                return serializeTransferResult(cx, scope, true, moved, "");
+                return serializeTransferResult(cx, scope, true, moved, "", "");
             }
 
             if (candidate.roomAvailable() <= 0 || (candidate.isResultSlot() && candidate.stack().getCount() > Math.min(remaining, candidate.roomAvailable()))) {
-                return serializeTransferResult(cx, scope, false, moved, "no_space");
+                return serializeTransferResult(cx, scope, false, moved, "blocked", "No space in destination");
             }
 
             int before = ScriptEngine.submitToGameThread(() -> countPlayerItems(candidate.stack()));
@@ -1185,23 +1320,26 @@ public final class InventoryApi {
                     int after = ScriptEngine.submitToGameThread(() -> MC.player != null ? countPlayerItems(candidate.stack()) : before);
                     int partial = deposit ? (before - after) : (after - before);
                     if (partial > 0) moved += partial;
-                    return serializeTransferResult(cx, scope, false, moved, "carried_not_empty");
+                    return serializeTransferResult(cx, scope, false, moved, "not_verified", "Item remained on cursor");
                 }
             }
 
-            if (ScriptEngine.submitToGameThread(() -> activeMenu() != menu || MC.player == null)) {
-                return serializeTransferResult(cx, scope, false, moved, "container_closed");
+            if (ScriptEngine.submitToGameThread(() -> MC.player == null)) {
+                return serializeTransferResult(cx, scope, false, moved, "no_world", "Player left world during transfer");
+            }
+            if (ScriptEngine.submitToGameThread(() -> activeMenu() != menu)) {
+                return serializeTransferResult(cx, scope, false, moved, "blocked", "Container closed during transfer");
             }
 
             int after = ScriptEngine.submitToGameThread(() -> countPlayerItems(candidate.stack()));
             int batch = deposit ? (before - after) : (after - before);
             if (batch <= 0) {
                 sawSpaceShortage = true;
-                return serializeTransferResult(cx, scope, false, moved, "no_space");
+                return serializeTransferResult(cx, scope, false, moved, "blocked", "Destination rejected transfer or has no space");
             }
             moved += batch;
         }
-        return serializeTransferResult(cx, scope, true, moved, "");
+        return serializeTransferResult(cx, scope, true, moved, "", "");
     }
 
     private static void transferPartialTicks(AbstractContainerMenu menu, int sourceIndex, ItemStack stack,
@@ -1320,57 +1458,127 @@ public final class InventoryApi {
                 true, true, Integer.MAX_VALUE);
     }
 
+    private static Scriptable serializeCraftResult(Context cx, Scriptable scope, boolean ok, String reason,
+                                                   int crafted, String detail) {
+        Scriptable res = cx.newObject(scope);
+        res.put(cx, "ok", res, ok);
+        res.put(cx, "reason", res, reason != null ? reason : "");
+        res.put(cx, "crafted", res, crafted);
+        if (detail != null && !detail.isEmpty()) {
+            res.put(cx, "detail", res, detail);
+        }
+        return res;
+    }
+
+    private record RecipePlan(int[] sources, String reason, String detail) {}
+
     /**
      * craftGrid(recipeIdsArray, repeatCount?)
      * recipeIdsArray: 4 entries for 2x2 inventory crafting (slots 1..4) or 9 entries for 3x3 CraftingMenu (slots 1..9).
      * Null or "" marks an empty slot in the crafting grid.
+     * Returns {@code {ok, reason, crafted, detail?}}.
      */
-    public static int craftGrid(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static Scriptable craftGrid(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         if (args.length == 0 || !(args[0] instanceof NativeArray arr)) {
-            throw new IllegalArgumentException("craftGrid expects an array of 4 or 9 item IDs");
+            return serializeCraftResult(cx, thisObj, false, "invalid_argument", 0,
+                    "craftGrid expects an array of 4 or 9 item IDs");
         }
-        int repeats = args.length > 1 ? Math.max(1, ((Number) args[1]).intValue()) : 1;
         if (arr.getLength() != 4 && arr.getLength() != 9) {
-            throw new IllegalArgumentException("craftGrid expects exactly 4 or 9 slots");
+            return serializeCraftResult(cx, thisObj, false, "invalid_argument", 0,
+                    "craftGrid expects exactly 4 or 9 slots");
+        }
+        int repeats = 1;
+        if (args.length > 1 && args[1] != null && args[1] != Undefined.instance) {
+            if (!(args[1] instanceof Number num) || !Double.isFinite(num.doubleValue()) || num.intValue() <= 0) {
+                return serializeCraftResult(cx, thisObj, false, "invalid_argument", 0,
+                        "repeatCount must be a positive integer");
+            }
+            repeats = num.intValue();
         }
         int len = (int) arr.getLength();
         String[] recipe = new String[len];
         for (int i = 0; i < len; i++) {
             Object v = arr.get(cx, i, arr);
-            String s = (v == null || v == dev.latvian.mods.rhino.Undefined.instance) ? "" : cx.toString(v).trim();
-            recipe[i] = s.isEmpty() ? "" : normalizeItemId(s);
+            String s = (v == null || v == Undefined.instance) ? "" : cx.toString(v).trim();
+            if (s.isEmpty()) {
+                recipe[i] = "";
+            } else {
+                String norm = normalizeItemId(s);
+                ResourceLocation rl = ResourceLocation.tryParse(norm);
+                if (rl == null || BuiltInRegistries.ITEM.getOptional(rl).isEmpty()) {
+                    return serializeCraftResult(cx, thisObj, false, "unknown_id", 0,
+                            "Unknown item id in recipe: " + s);
+                }
+                recipe[i] = norm;
+            }
+        }
+
+        String[] openCheck = ScriptEngine.submitToGameThread(() -> {
+            if (MC.player == null || MC.gameMode == null) {
+                return new String[]{"no_world", "No world loaded"};
+            }
+            AbstractContainerMenu m = activeMenu();
+            if (m == null || isCreativePicker(m) || (len == 4 ? !(m instanceof InventoryMenu) : !(m instanceof CraftingMenu))) {
+                return new String[]{"blocked",
+                        len == 4 ? "Open 2x2 inventory crafting menu first" : "Open 3x3 crafting table menu first"};
+            }
+            return null;
+        });
+        if (openCheck != null) {
+            return serializeCraftResult(cx, thisObj, false, openCheck[0], 0, openCheck[1]);
         }
 
         AbstractContainerMenu menu = ScriptEngine.submitToGameThread(InventoryApi::activeMenu);
-        if (len == 4 ? !(menu instanceof InventoryMenu) : !(menu instanceof CraftingMenu)) return 0;
         int crafted = 0;
         for (int r = 0; r < repeats; r++) {
-            if (!prepareRecipeTicks(menu, recipe)) {
+            RecipePlan prep = prepareRecipeTicks(menu, recipe);
+            if (!prep.reason().isEmpty()) {
                 clearCraftingGridTicks(menu, recipe.length);
-                break;
+                return serializeCraftResult(cx, thisObj, false, prep.reason(), crafted, prep.detail());
             }
             // The result slot can be populated by a server update after the ingredient clicks.
             int result = 0;
+            String failReason = "timeout";
+            String failDetail = "Crafting result did not appear within 10 ticks";
             for (int attempt = 0; attempt < 10 && result == 0; attempt++) {
                 ScriptEngine.waitTicks(1);
-                ItemStack readyOutput = ScriptEngine.submitToGameThread(() -> checkCraftingResultReady(menu, recipe));
-                if (readyOutput == null) {
+                String status = ScriptEngine.submitToGameThread(() -> {
+                    if (MC.player == null || MC.gameMode == null) return "no_world";
+                    if (activeMenu() != menu) return "blocked_closed";
+                    if (!gridMatches(menu, recipe) || !menu.getCarried().isEmpty()) return "not_verified_grid";
+                    ItemStack output = menu.getSlot(0).getItem();
+                    if (output.isEmpty()) return "pending";
+                    if (playerRoomFor(menu, output, false) < output.getCount()) return "blocked_space";
+                    return "ready";
+                });
+                if ("pending".equals(status)) continue;
+                if (!"ready".equals(status)) {
                     result = -1;
+                    switch (status) {
+                        case "no_world" -> { failReason = "no_world"; failDetail = "No world loaded"; }
+                        case "blocked_closed" -> { failReason = "blocked"; failDetail = "Crafting menu closed"; }
+                        case "blocked_space" -> { failReason = "blocked"; failDetail = "No player inventory space for output"; }
+                        default -> { failReason = "not_verified"; failDetail = "Crafting grid or cursor changed unexpectedly"; }
+                    }
                     break;
                 }
-                if (readyOutput.isEmpty()) continue;
 
+                ItemStack readyOutput = ScriptEngine.submitToGameThread(() -> menu.getSlot(0).getItem().copy());
                 int before = ScriptEngine.submitToGameThread(() -> countPlayerItems(readyOutput));
                 takeOneResultTicks(menu, 0);
                 boolean okCarried = ScriptEngine.submitToGameThread(() -> activeMenu() == menu && menu.getCarried().isEmpty());
                 if (!okCarried) {
                     result = -1;
+                    failReason = "not_verified";
+                    failDetail = "Crafted item remained on cursor";
                     break;
                 }
-                int after = ScriptEngine.submitToGameThread(() -> countPlayerItems(readyOutput));
+                int after = ScriptEngine.submitToGameThread(() -> MC.player != null ? countPlayerItems(readyOutput) : before);
                 int delta = after - before;
                 if (delta <= 0) {
                     result = -1;
+                    failReason = "not_verified";
+                    failDetail = "Crafted output was not added to inventory";
                     break;
                 }
                 clearCraftingGridTicks(menu, recipe.length);
@@ -1378,22 +1586,34 @@ public final class InventoryApi {
             }
             if (result <= 0) {
                 clearCraftingGridTicks(menu, recipe.length);
-                break;
+                return serializeCraftResult(cx, thisObj, false, failReason, crafted, failDetail);
             }
             crafted += result;
         }
-        return crafted;
+        return serializeCraftResult(cx, thisObj, true, "", crafted, "");
     }
 
-    private static int[] planRecipeSources(AbstractContainerMenu menu, String[] recipe) {
-        if (activeMenu() != menu || MC.gameMode == null || !menu.getCarried().isEmpty()
-                || !menu.getSlot(0).getItem().isEmpty()) return null;
+    private static RecipePlan planRecipeSources(AbstractContainerMenu menu, String[] recipe) {
+        if (MC.player == null || MC.gameMode == null) {
+            return new RecipePlan(null, "no_world", "No world loaded");
+        }
+        if (activeMenu() != menu) {
+            return new RecipePlan(null, "blocked", "Crafting menu closed");
+        }
+        if (!menu.getCarried().isEmpty()) {
+            return new RecipePlan(null, "blocked", "Cursor is not empty");
+        }
+        if (!menu.getSlot(0).getItem().isEmpty()) {
+            return new RecipePlan(null, "blocked", "Crafting output slot is not empty");
+        }
         int[] sources = new int[recipe.length];
         Arrays.fill(sources, -1);
         int[] reserved = new int[menu.slots.size()];
         for (int g = 0; g < recipe.length; g++) {
             Slot target = menu.getSlot(1 + g);
-            if (!target.getItem().isEmpty()) return null;
+            if (!target.getItem().isEmpty()) {
+                return new RecipePlan(null, "blocked", "Crafting grid is not empty");
+            }
             if (recipe[g].isEmpty()) continue;
             for (int i = 0; i < menu.slots.size(); i++) {
                 Slot source = menu.getSlot(i);
@@ -1406,14 +1626,17 @@ public final class InventoryApi {
                     break;
                 }
             }
-            if (sources[g] < 0) return null;
+            if (sources[g] < 0) {
+                return new RecipePlan(null, "blocked", "Missing ingredient: " + recipe[g]);
+            }
         }
-        return sources;
+        return new RecipePlan(sources, "", "");
     }
 
-    private static boolean prepareRecipeTicks(AbstractContainerMenu menu, String[] recipe) {
-        int[] sources = ScriptEngine.submitToGameThread(() -> planRecipeSources(menu, recipe));
-        if (sources == null) return false;
+    private static RecipePlan prepareRecipeTicks(AbstractContainerMenu menu, String[] recipe) {
+        RecipePlan plan = ScriptEngine.submitToGameThread(() -> planRecipeSources(menu, recipe));
+        if (plan.sources() == null) return plan;
+        int[] sources = plan.sources();
         int currentSource = -1;
         try {
             for (int g = 0; g < sources.length; g++) {
@@ -1421,39 +1644,35 @@ public final class InventoryApi {
                 if (source < 0) continue;
                 currentSource = source;
                 final String expectedId = recipe[g];
-                if (!clickAndWait(menu, source, 0, ClickType.PICKUP)) return false;
+                if (!clickAndWait(menu, source, 0, ClickType.PICKUP)) {
+                    return new RecipePlan(null, "blocked", "Failed to pick up ingredient " + expectedId);
+                }
                 boolean picked = ScriptEngine.submitToGameThread(() ->
                         activeMenu() == menu && !menu.getCarried().isEmpty() && itemId(menu.getCarried()).equals(expectedId));
                 if (!picked) {
                     returnCarriedToSlot(menu, source);
-                    return false;
+                    return new RecipePlan(null, "not_verified", "Ingredient did not move to cursor: " + expectedId);
                 }
                 if (!clickAndWait(menu, 1 + g, 1, ClickType.PICKUP)) {
                     returnCarriedToSlot(menu, source);
-                    return false;
+                    return new RecipePlan(null, "blocked", "Failed to place ingredient into grid slot " + (1 + g));
                 }
                 boolean hasLeftover = ScriptEngine.submitToGameThread(() -> activeMenu() == menu && !menu.getCarried().isEmpty());
                 if (hasLeftover) {
                     if (!returnCarriedToSlot(menu, source) && !returnCarriedToStorage(menu)) {
-                        return false;
+                        return new RecipePlan(null, "not_verified", "Could not return excess ingredient from cursor");
                     }
                 }
                 currentSource = -1;
             }
-            return ScriptEngine.submitToGameThread(() -> activeMenu() == menu && menu.getCarried().isEmpty() && gridMatches(menu, recipe));
+            boolean ready = ScriptEngine.submitToGameThread(() -> activeMenu() == menu && menu.getCarried().isEmpty() && gridMatches(menu, recipe));
+            if (!ready) {
+                return new RecipePlan(null, "not_verified", "Crafting grid state did not match recipe after placement");
+            }
+            return new RecipePlan(sources, "", "");
         } finally {
             ensureCursorCleared(menu, currentSource);
         }
-    }
-
-    // Empty ItemStack = still pending server update. Null = menu/recipe/space invalid.
-    private static ItemStack checkCraftingResultReady(AbstractContainerMenu menu, String[] recipe) {
-        if (activeMenu() != menu || MC.gameMode == null || !gridMatches(menu, recipe)
-                || !menu.getCarried().isEmpty()) return null;
-        ItemStack output = menu.getSlot(0).getItem();
-        if (output.isEmpty()) return ItemStack.EMPTY;
-        if (playerRoomFor(menu, output, false) < output.getCount()) return null;
-        return output.copy();
     }
 
     private static boolean gridMatches(AbstractContainerMenu menu, String[] recipe) {
@@ -1481,7 +1700,7 @@ public final class InventoryApi {
         return BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
     }
 
-    public static int craft(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static Scriptable craft(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         return craftGrid(cx, thisObj, args, funObj);
     }
 }
