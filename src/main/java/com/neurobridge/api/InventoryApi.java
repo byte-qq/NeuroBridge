@@ -323,15 +323,16 @@ public final class InventoryApi {
 
     private static int findCreativeSlot(LocalPlayer player, ItemStack stack) {
         Inventory inv = player.getInventory();
+        int firstEmpty = -1;
         for (int i = 0; i < 36; i++) {
-            if (inv.getItem(i).isEmpty()) return i;
+            ItemStack existing = inv.getItem(i);
+            if (existing.isEmpty()) {
+                if (firstEmpty == -1) firstEmpty = i;
+            } else if (ItemStack.isSameItemSameTags(existing, stack)) {
+                return i;
+            }
         }
-        for (int i = 0; i < 36; i++) {
-            Slot target = player.inventoryMenu.getSlot(playerInvSlotToMenuSlot(i));
-            int packetRoom = 64 - target.getItem().getCount();
-            if (Math.min(roomFor(target, stack), packetRoom) > 0) return i;
-        }
-        return -1;
+        return firstEmpty;
     }
 
     private static void writeCreativeSlot(Slot target, ItemStack stack) {

@@ -43,7 +43,7 @@ npx --yes @modelcontextprotocol/inspector --cli node scripts/mcp-stdio.mjs --met
 | `/nb status` | Show MCP, Baritone, and script status |
 | `/nb reload` | Reload the config and apply changes to the MCP host, port, or enabled state |
 | `/nb port <port>` | Start MCP on the requested port and save it after the listener binds |
-| `/nb eval <js>` | Run JavaScript |
+| `/nb eval <js>` | Run trusted local JavaScript. Load a Java class with `Java.type("java.util.UUID")` |
 | `/nb abort` | Cancel the script and script navigation |
 
 ## Scripting
@@ -60,7 +60,7 @@ npx --yes @modelcontextprotocol/inspector --cli node scripts/mcp-stdio.mjs --met
     - `mc.inv.refillSlot(slot, item?)` returns `{ok, reason, slot, id?, count?, detail?}` after verifying the slot updated.
     - `mc.inv.craftGrid(recipe, repeat?)` (and `craft`) returns `{ok, reason, crafted, detail?}`.
     - `mc.inv.depositItem()`, `mc.inv.withdrawItem()`, and `mc.inv.storeAllExcept()` return `{ok, moved, reason, detail?}`. Use `mc.inv.dropCarried()` instead of slot `-999`.
-- In creative mode, `mc.inv.creativeGive(id, count?, slot?)` sets up to `count` items in a slot and `mc.inv.creativeClear(slot?)` clears one slot or the entire inventory. Player slot indices start at 0. `mc.gui.creativeSearch(query)` searches the open creative picker by name or registry ID.
+- In creative mode, `mc.inv.creativeGive(id, count?, slot?)` sets up to `count` items in a slot. With no slot, it uses the first matching stack in the hotbar or main inventory, or the first empty slot if there is no match. `mc.inv.creativeClear(slot?)` clears one slot or the entire inventory. Player slot indices start at 0. `mc.gui.creativeSearch(query)` searches the open creative picker by name or registry ID.
 - JS exposes `mc.gui.screenshotBase64(maxWidth?, grid?)` for local capture. MCP tool `gui/screenshot` returns a base64 PNG sized to `maxWidth` (default 960, range 1–1920). The response includes image dimensions, source dimensions, and horizontal `scale = sourceWidth / width`. Pass `grid: false` to hide the grid. Grid labels are framebuffer coordinates. For clicks, map image coordinates using `floor((x + 0.5) * inputWidth / width)` and `floor((y + 0.5) * inputHeight / height)`.
 - Click, drag, and scroll use framebuffer pixels. Widget bounds include GUI coordinates (`guiX`, `guiY`, `width`, `height`) and framebuffer coordinates (`pxX`, `pxY`, `pxWidth`, `pxHeight`). Legacy `x` and `y` are GUI coordinates. In JS, `mc.gui.clickElement(index, button?)` clicks an entry from the current `mc.gui.getElements()` list.
 - Each script starts in a fresh Rhino scope. MCP `script/eval` uses `mcpEvalTimeoutSeconds` (default 120) from `config/neurobridge.json` and automatically aborts the run on timeout.

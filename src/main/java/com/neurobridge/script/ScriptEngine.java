@@ -65,6 +65,13 @@ public final class ScriptEngine {
 
     private static ScriptableObject createScope(Context cx, boolean mcp) throws NoSuchMethodException {
         ScriptableObject scope = mcp ? cx.initSafeStandardObjects() : cx.initStandardObjects();
+        if (!mcp) {
+            Scriptable java = cx.newObject(scope);
+            Method type = ScriptEngine.class.getMethod("javaType",
+                    Context.class, Scriptable.class, Object[].class, Function.class);
+            ScriptableObject.putProperty(java, "type", new FunctionObject("type", type, scope, cx), cx);
+            ScriptableObject.putProperty(scope, "Java", java, cx);
+        }
         ScriptableObject mcObj = (ScriptableObject) cx.newObject(scope);
         bindFunctions(cx, mcObj, McRootApi.FUNCTIONS, McRootApi.class);
         ScriptableObject.putProperty(scope, "mc", mcObj, cx);
@@ -95,6 +102,20 @@ public final class ScriptEngine {
         ScriptableObject.putProperty(scope, "br", brObj, cx);
         ScriptableObject.putProperty(scope, "baritone", brObj, cx);
         return scope;
+    }
+
+    /** Resolves Java classes for the local command scope. */
+    public static Scriptable javaType(Context cx, Scriptable self, Object[] args, Function fn) {
+        if (args.length != 1 || !(args[0] instanceof CharSequence)) {
+            throw ScriptRuntime.constructError(cx, "TypeError", "Java.type requires a Java class name");
+        }
+        String name = cx.toString(args[0]);
+        try {
+            Class<?> type = Class.forName(name, false, ScriptEngine.class.getClassLoader());
+            return new NativeJavaClass(cx, ScriptableObject.getTopLevelScope(self), type);
+        } catch (ClassNotFoundException ex) {
+            throw ScriptRuntime.constructError(cx, "Error", "Java class not found: " + name);
+        }
     }
 
     private static void bindFunctions(Context cx, ScriptableObject target, List<String> names, Class<?> owner) {
