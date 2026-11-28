@@ -23,9 +23,14 @@ public final class AiClient {
             .followRedirects(HttpClient.Redirect.NEVER)
             .build();
 
-    public record Options(String system, String model, Double temperature, Integer maxTokens, String reasoningEffort) {
+    public record Options(String system, String model, Double temperature, Integer maxTokens,
+                          String reasoningEffort, String imageDataUrl) {
         public Options(String system, String model, Double temperature, Integer maxTokens) {
-            this(system, model, temperature, maxTokens, null);
+            this(system, model, temperature, maxTokens, null, null);
+        }
+
+        public Options(String system, String model, Double temperature, Integer maxTokens, String reasoningEffort) {
+            this(system, model, temperature, maxTokens, reasoningEffort, null);
         }
     }
 
@@ -65,7 +70,7 @@ public final class AiClient {
 
         JsonArray messages = new JsonArray();
         if (!blank(options.system())) messages.add(message("system", options.system()));
-        messages.add(message("user", prompt));
+        messages.add(userMessage(prompt, options.imageDataUrl()));
         JsonObject payload = new JsonObject();
         payload.addProperty("model", model);
         payload.add("messages", messages);
@@ -175,6 +180,27 @@ public final class AiClient {
         message.addProperty("role", role);
         message.addProperty("content", content);
         return message;
+    }
+
+    private static JsonObject userMessage(String prompt, String imageDataUrl) {
+        if (blank(imageDataUrl)) return message("user", prompt);
+        JsonArray parts = new JsonArray();
+        JsonObject textPart = new JsonObject();
+        textPart.addProperty("type", "text");
+        textPart.addProperty("text", prompt);
+        parts.add(textPart);
+
+        JsonObject imagePart = new JsonObject();
+        imagePart.addProperty("type", "image_url");
+        JsonObject urlObj = new JsonObject();
+        urlObj.addProperty("url", imageDataUrl.trim());
+        imagePart.add("image_url", urlObj);
+        parts.add(imagePart);
+
+        JsonObject msg = new JsonObject();
+        msg.addProperty("role", "user");
+        msg.add("content", parts);
+        return msg;
     }
 
     private static String readAnswer(String body) {

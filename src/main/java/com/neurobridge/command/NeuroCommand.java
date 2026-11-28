@@ -52,10 +52,21 @@ public final class NeuroCommand {
                             return 1;
                         })))
                 .then(Commands.literal("abort").executes(ctx -> abort(ctx.getSource())))
+                .then(Commands.literal("reload").executes(ctx -> {
+                    NeuroConfig.load();
+                    NeuroConfig cfg = NeuroConfig.get();
+                    ctx.getSource().sendSuccess(() -> Component.literal(String.format(
+                            "§a[NeuroBridge] Config reloaded (aiEnabled=%s, aiVision=%s, maxTokens=%d)",
+                            cfg.aiEnabled, cfg.aiVision, cfg.aiMaxTokens)), false);
+                    return 1;
+                }))
                 .then(Commands.literal("ai")
                         .then(Commands.literal("stop").executes(ctx -> abort(ctx.getSource())))
                         .then(Commands.argument("task", StringArgumentType.greedyString()).executes(ctx ->
-                                runAi(ctx.getSource(), StringArgumentType.getString(ctx, "task")))))
+                                runAi(ctx.getSource(), StringArgumentType.getString(ctx, "task"), null))))
+                .then(Commands.literal("aivision")
+                        .then(Commands.argument("task", StringArgumentType.greedyString()).executes(ctx ->
+                                runAi(ctx.getSource(), StringArgumentType.getString(ctx, "task"), Boolean.TRUE))))
                 .then(Commands.literal("eat").executes(ctx -> runQuickScript(ctx.getSource(), "eatSmart", "mc.log(JSON.stringify(mc.player.eatSmart()))")))
                 .then(Commands.literal("sleep").executes(ctx -> runQuickScript(ctx.getSource(), "sleepNearestBed", "mc.log(JSON.stringify(mc.player.sleepNearestBed(32, true)))")))
                 .then(Commands.literal("eval")
@@ -79,7 +90,7 @@ public final class NeuroCommand {
         return 1;
     }
 
-    private static int runAi(CommandSourceStack src, String task) {
+    private static int runAi(CommandSourceStack src, String task, Boolean visionOverride) {
         try {
             AiClient.requireConfigured();
             ScriptEngine.get().startPlannedScript(failure -> {
@@ -88,7 +99,7 @@ public final class NeuroCommand {
                             () -> Component.literal("§e[NeuroBridge] AI script failed. Asking for a fix: "
                                     + failure.error()), false));
                 }
-                String code = AiPlanner.generate(task, failure);
+                String code = AiPlanner.generate(task, failure, visionOverride, false, 960);
                 ScriptEngine.runOnGameThread(() -> src.sendSuccess(
                         () -> Component.literal("§a[NeuroBridge] AI script started"), false));
                 return code;

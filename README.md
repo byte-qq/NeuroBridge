@@ -29,16 +29,18 @@ In a world, run `/nb eval mc.log(mc.ai.ask("Reply with OK"))` and check `logs/la
 | Command | What it does |
 | --- | --- |
 | `/nb status` | Show MCP, Baritone, and script status |
+| `/nb reload` | Reload `config/neurobridge.json` |
 | `/nb eval <js>` | Run JavaScript |
 | `/nb ai <task>` | Send the task and a game snapshot to the model, then run the generated script |
+| `/nb aivision <task>` | Same as `/nb ai`, attaching a live downscaled game screenshot |
 | `/nb abort` or `/nb ai stop` | Cancel the AI request, script, and script navigation |
 
 `/nb ai` can ask for up to two repairs after an error or failed `br.waitUntil()`. The initial request and repairs share `aiMaxCallsPerScript` (default 3). Actions already taken in the world still apply.
 
 ## Scripting
 
-- `mc.ai.isConfigured()` checks local settings. `mc.ai.ask(prompt, systemOrOptions?)` returns an answer. `mc.ai.planJs(task)` returns generated code for review.
-- `mc.player` and `mc.world` cover player actions and world queries. Use `br.gotoNear()` and `br.waitUntil()` for navigation. MCP clients can discover tools with `tools/list`.
+- `mc.ai.isConfigured()` checks local settings. `mc.ai.ask(prompt, systemOrOptions?)` returns an answer (pass `{ screenshot: true }` to attach a live game screenshot). `mc.ai.planJs(task, opts?)` returns generated code for review.
+- `mc.player` and `mc.world` cover player actions and world queries. `mc.gui.screenshotBase64(maxWidth?, grid?)` captures a scaled PNG screenshot. Use `br.gotoNear()` and `br.waitUntil()` for navigation. MCP clients can discover tools with `tools/list`.
 - In creative mode, `mc.inv.creativeGive(id, count?, slot?)` gives an item and `mc.inv.creativeClear(slot?)` clears one slot or the entire inventory. Player slot indices start at 0. `mc.gui.creativeSearch(query)` searches the open creative picker by name or registry ID.
 
 ## Build

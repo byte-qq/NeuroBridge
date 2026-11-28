@@ -3,11 +3,13 @@ package com.neurobridge.ai;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.neurobridge.ai.AiClient.AiException;
+import com.neurobridge.api.AiApi;
 import com.neurobridge.api.GuiApi;
 import com.neurobridge.api.InventoryApi;
 import com.neurobridge.api.McRootApi;
 import com.neurobridge.api.PlayerApi;
 import com.neurobridge.api.WorldApi;
+import com.neurobridge.config.NeuroConfig;
 import com.neurobridge.script.BaritoneBridge;
 import com.neurobridge.script.ScriptEngine;
 import com.neurobridge.script.ScriptEngine.PlanFailure;
@@ -37,9 +39,13 @@ public final class AiPlanner {
             mc.world: %s
             mc.inv: %s
             mc.gui: %s
+            mc.ai: %s
             br: %s
 
             Patterns (adapt to the task, do not run the examples as-is):
+            To inspect the current scene or GUI visually mid-script, call mc.ai.ask sparingly (counts toward per-script limit):
+            var look = mc.ai.ask("Briefly describe what blocks or GUI are in front of you", {screenshot: true});
+
             Reach a target before acting. waitUntil takes timeout seconds, stall seconds, and failOnWarning.
             if (!br.isLoaded() || !br.gotoNear(x, y, z, 2)) throw new Error("Cannot start navigation");
             var nav = br.waitUntil(15, 4, true);
@@ -63,7 +69,11 @@ public final class AiPlanner {
     private AiPlanner() {}
 
     public static String planJs(String task) {
-        String code = generate(task, null);
+        return planJs(task, null, false, 960);
+    }
+
+    public static String planJs(String task, Boolean visionOverride, boolean grid, int maxWidth) {
+        String code = generate(task, null, visionOverride, grid, maxWidth);
         try {
             Context.enter().compileString(code, "<ai>", 1, null);
         } catch (RhinoException e) {
@@ -73,17 +83,26 @@ public final class AiPlanner {
     }
 
     public static String generate(String task, PlanFailure failure) {
+        return generate(task, failure, null, false, 960);
+    }
+
+    public static String generate(String task, PlanFailure failure, Boolean visionOverride, boolean grid, int maxWidth) {
         if (task == null || task.isBlank()) throw new AiException("AI task is empty.");
         AiClient.requireConfigured();
         JsonObject context = ScriptEngine.submitToGameThread(AiPlanner::captureContext);
+        boolean useVision = visionOverride != null ? visionOverride : NeuroConfig.get().aiVision;
+        String imageDataUrl = useVision ? GuiApi.captureScreenshotDataUrl(grid, Math.max(0, maxWidth)) : null;
         String prompt = "Minecraft snapshot:\n" + context + "\n\nTask:\n" + task;
+        if (imageDataUrl != null) {
+            prompt += "\n\nA current game screenshot is attached for visual context.";
+        }
         if (failure != null) {
             JsonObject feedback = new JsonObject();
             feedback.addProperty("previousCode", failure.previousCode());
             feedback.addProperty("error", failure.error());
             prompt += "\n\nRepair the script using this execution feedback:\n" + feedback;
         }
-        String answer = AiClient.ask(prompt, new AiClient.Options(systemPrompt(), null, null, null));
+        String answer = AiClient.ask(prompt, new AiClient.Options(systemPrompt(), null, null, null, null, imageDataUrl));
         var fence = FENCE.matcher(answer);
         String code = answer.strip();
         if (fence.find()) {
@@ -101,6 +120,7 @@ public final class AiPlanner {
                 String.join(", ", WorldApi.FUNCTIONS),
                 String.join(", ", InventoryApi.FUNCTIONS),
                 String.join(", ", GuiApi.FUNCTIONS),
+                String.join(", ", AiApi.FUNCTIONS),
                 "goto, " + String.join(", ", BaritoneBridge.FUNCTIONS));
     }
 

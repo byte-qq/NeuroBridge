@@ -1,7 +1,6 @@
 package com.neurobridge.mcp;
 
 import com.google.gson.*;
-import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.logging.LogUtils;
 import com.neurobridge.NeuroBridgeMod;
 import com.neurobridge.api.GuiApi;
@@ -15,9 +14,6 @@ import net.minecraft.client.gui.screens.inventory.InventoryScreen;
 import net.minecraftforge.fml.ModList;
 import org.slf4j.Logger;
 
-import javax.imageio.ImageIO;
-import java.awt.*;
-import java.awt.image.BufferedImage;
 import java.io.*;
 import java.net.InetAddress;
 import java.net.ServerSocket;
@@ -330,7 +326,7 @@ public final class McpServer {
                 case "gui/screenshot" -> {
                     boolean grid = !args.has("grid") || args.get("grid").getAsBoolean();
                     String savePath = args.has("path") ? args.get("path").getAsString() : null;
-                    byte[] png = captureScreenshotPng(grid);
+                    byte[] png = GuiApi.captureScreenshotPng(grid, 0);
                     if (png == null) {
                         isError = true;
                         content.add(text("Failed to capture screenshot"));
@@ -500,53 +496,6 @@ public final class McpServer {
             }
             return GSON.toJson(h);
         });
-    }
-
-    private static byte[] captureScreenshotPng(boolean grid) {
-        return ScriptEngine.submitToGameThread(() -> {
-            Minecraft mc = Minecraft.getInstance();
-            int w = mc.getWindow().getWidth();
-            int h = mc.getWindow().getHeight();
-            if (w <= 0 || h <= 0) return null;
-
-            File tmp = null;
-            try {
-                NativeImage img = new NativeImage(w, h, false);
-                mc.getMainRenderTarget().bindRead();
-                img.downloadTexture(0, false);
-                img.flipY();
-                tmp = File.createTempFile("nb_ss_", ".png");
-                img.writeToFile(tmp);
-                img.close();
-                byte[] bytes = Files.readAllBytes(tmp.toPath());
-                return grid ? overlayGrid(bytes, w, h) : bytes;
-            } catch (Exception e) {
-                LOGGER.warn("Screenshot capture failed: {}", e.getMessage());
-                return null;
-            } finally {
-                if (tmp != null) tmp.delete();
-            }
-        });
-    }
-
-    private static byte[] overlayGrid(byte[] pngBytes, int width, int height) {
-        try {
-            BufferedImage img = ImageIO.read(new ByteArrayInputStream(pngBytes));
-            Graphics2D g = img.createGraphics();
-            g.setFont(new Font("Monospaced", Font.PLAIN, 11));
-            g.setColor(new Color(255, 255, 255, 55));
-            for (int x = 100; x < width; x += 100) g.drawLine(x, 0, x, height);
-            for (int y = 100; y < height; y += 100) g.drawLine(0, y, width, y);
-            g.setColor(new Color(255, 255, 80, 200));
-            for (int x = 100; x < width; x += 100) g.drawString(String.valueOf(x), x + 2, 12);
-            for (int y = 100; y < height; y += 100) g.drawString(String.valueOf(y), 2, y - 2);
-            g.dispose();
-            ByteArrayOutputStream baos = new ByteArrayOutputStream();
-            ImageIO.write(img, "png", baos);
-            return baos.toByteArray();
-        } catch (Exception e) {
-            return pngBytes;
-        }
     }
 
     private static JsonObject text(String s) {
