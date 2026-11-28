@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- MCP `baritone/command` for every Baritone verb that has no verifiable end state (`mine`,
+  `farm`, `explore`, `build`, `tunnel`, `follow`, ...), plus `baritone/pause` and
+  `baritone/resume`. `baritone/command` reports acceptance, not success, because the mod
+  cannot know when "mine" is finished.
+
 ## 2.1.0
 
 Additive release: the scripting contract from 2.0.0 is unchanged, so existing scripts keep

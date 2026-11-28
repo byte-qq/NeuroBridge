@@ -101,7 +101,9 @@ Baritone is optional, and `br.mode()` reports how NeuroBridge reached it: `"nati
 
 `waitUntil()` returns `{ok, reason, detail, elapsedMs}` and reports success only when the path really ended. `reason` is `completed`, `timeout`, `stalled`, `aborted`, `baritone_warning`, `baritone_unavailable`, `baritone_reflection_error`, `baritone_not_started`, or `goal_not_reached`. Baritone warnings such as "Unable to path" fail as `baritone_warning` instead of a false `completed`.
 
-Over MCP the same navigation is three tools: `baritone/goto` blocks until the path ends and returns that same object, `baritone/status` reports mode, activity, and ETA, and `baritone/stop` cancels. Prefer `baritone/goto` over polling `baritone/status`: one call carries the result. Its `timeoutSeconds` must stay below `mcpEvalTimeoutSeconds`, otherwise the MCP eval aborts the path first.
+Over MCP the same navigation is six tools. `baritone/goto` blocks until the path ends and returns that same object, `baritone/status` reports mode, activity, and ETA, `baritone/stop`, `baritone/pause` and `baritone/resume` change the path, and `baritone/command` sends any other verb (`mine`, `farm`, `explore`, `build`, `tunnel`, `follow`, ...).
+
+`baritone/goto` is the only one that promises an outcome. `baritone/command` is fire and forget on purpose: it reports whether Baritone accepted the command, not whether the task succeeded, because "mine until done", "farm", and "explore" have no terminal condition the mod could verify. Use `baritone/status` to watch them, or `script/eval` with `br.waitUntil()` when a script needs to wait for a specific end state. `baritone/goto` also needs its `timeoutSeconds` to stay below `mcpEvalTimeoutSeconds`, otherwise the MCP eval aborts the path first.
 
 ### Player and GUI action results
 

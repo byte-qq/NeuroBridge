@@ -326,6 +326,10 @@ public final class McpServer {
                 prop("stallSeconds", "number", "Fail if the player stops moving for this long (default 5; 0 disables)", false))));
         t.add(tool("baritone/status", "Report Baritone mode, active pathing, and ETA in seconds.", schema(prop("_", "string", "Unused", false))));
         t.add(tool("baritone/stop", "Cancel active Baritone pathing.", schema(prop("_", "string", "Unused", false))));
+        t.add(tool("baritone/command", "Send a raw Baritone command (mine, farm, explore, build, tunnel, follow, ...). Fire and forget: reports whether Baritone accepted it, not whether the task succeeded.", schema(
+                prop("command", "string", "Baritone command without the leading #", true))));
+        t.add(tool("baritone/pause", "Pause the active Baritone path.", schema(prop("_", "string", "Unused", false))));
+        t.add(tool("baritone/resume", "Resume a paused Baritone path.", schema(prop("_", "string", "Unused", false))));
         return t;
     }
 
@@ -526,6 +530,19 @@ public final class McpServer {
                     String out = ScriptEngine.get().evalMcpSync("JSON.stringify({stopped: br.stop()})");
                     content.add(text(out));
                 }
+                case "baritone/command" -> {
+                    if (!args.has("command") || args.get("command").getAsString().isBlank()) {
+                        throw new IllegalArgumentException("baritone/command requires a non-empty command.");
+                    }
+                    String argJs = GSON.toJson(args.get("command").getAsString());
+                    content.add(text(ScriptEngine.get().evalMcpSync(
+                            "JSON.stringify({accepted: br.command(" + argJs + "), mode: br.mode(),"
+                                    + " active: br.isActive(), etaSeconds: br.eta()})")));
+                }
+                case "baritone/pause" -> content.add(text(ScriptEngine.get().evalMcpSync(
+                        "JSON.stringify({accepted: br.pause(), paused: br.isPaused()})")));
+                case "baritone/resume" -> content.add(text(ScriptEngine.get().evalMcpSync(
+                        "JSON.stringify({accepted: br.resume(), paused: br.isPaused()})")));
                 default -> {
                     isError = true;
                     content.add(text("Unknown tool: " + name));
