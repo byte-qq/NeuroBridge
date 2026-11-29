@@ -12,23 +12,42 @@ import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.gui.screens.inventory.InventoryScreen;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.NonNullList;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.tags.ItemTags;
+import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.entity.player.StackedContents;
 import net.minecraft.world.food.FoodProperties;
 import net.minecraft.world.inventory.AbstractContainerMenu;
+import net.minecraft.world.inventory.AbstractFurnaceMenu;
 import net.minecraft.world.inventory.ClickType;
 import net.minecraft.world.inventory.CraftingMenu;
 import net.minecraft.world.inventory.InventoryMenu;
+import net.minecraft.world.inventory.RecipeBookMenu;
 import net.minecraft.world.inventory.ResultSlot;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.crafting.CraftingRecipe;
+import net.minecraft.world.item.crafting.CraftingBookCategory;
+import net.minecraft.world.item.crafting.Ingredient;
+import net.minecraft.world.item.crafting.RecipeType;
+import net.minecraft.world.item.crafting.ShapedRecipe;
+import net.minecraft.world.item.crafting.ShapelessRecipe;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.GameRules;
+import net.minecraft.network.protocol.game.ServerboundPlaceRecipePacket;
 
 import java.util.Arrays;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Predicate;
 
@@ -71,9 +90,9 @@ public final class InventoryApi {
             "getContainerType", "getContainerSize", "getMenuSize", "getContainerItem", "getContainerAllItems",
             "clickMenuSlot", "clickSlot", "clickSlotRight", "quickMove", "quickMoveItem",
             "moveMenuSlot", "moveItem", "moveSlot", "swapSlots", "dropSlot", "dropCarried",
-            "depositItem", "withdrawItem", "storeAllExcept",
+            "depositItem", "withdrawItem", "storeAllExcept", "furnaceLoad", "furnaceTake", "furnaceStatus",
             // Crafting in 2x2 inventory or 3x3 crafting table
-            "craft", "craftGrid"
+            "craft", "craftGrid", "craftRecipe"
     );
 
     private InventoryApi() {}
@@ -200,15 +219,21 @@ public final class InventoryApi {
         return ok;
     }
 
-    public static void close(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static Scriptable close(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         ScriptEngine.submitToGameThread(() -> {
             if (MC.player != null) {
                 MC.player.closeContainer();
-            } else {
-                MC.setScreen(null);
             }
+            MC.setScreen(null);
         });
-        ScriptEngine.waitTicks(1);
+        for (int tick = 0; tick < 10; tick++) {
+            ScriptEngine.waitTicks(1);
+            if (ScriptEngine.submitToGameThread(() -> MC.screen == null)) {
+                return ActionResult.result(cx, thisObj, ActionResult.OK);
+            }
+        }
+        return ActionResult.result(cx, thisObj, ActionResult.TIMEOUT,
+                "detail", "Screen remained open after closing the container");
     }
 
     public static boolean isOpen(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
@@ -1533,11 +1558,21 @@ public final class InventoryApi {
         }
 
         AbstractContainerMenu menu = ScriptEngine.submitToGameThread(InventoryApi::activeMenu);
+        return executeCraftGrid(cx, thisObj, menu, recipe, repeats, null);
+    }
+
+    private static Scriptable executeCraftGrid(Context cx, Scriptable thisObj, AbstractContainerMenu menu,
+                                               String[] recipe, int repeats, String expectedItem) {
+        return executeCraftGrid(cx, thisObj, menu, recipe, repeats, expectedItem, null);
+    }
+
+    private static Scriptable executeCraftGrid(Context cx, Scriptable thisObj, AbstractContainerMenu menu,
+                                               String[] recipe, int repeats, String expectedItem, CraftingRecipe possiblyLocked) {
         int crafted = 0;
         for (int r = 0; r < repeats; r++) {
-            RecipePlan prep = prepareRecipeTicks(menu, recipe);
+            RecipePlan prep = prepareRecipeTicks(menu, recipe, expectedItem != null);
             if (!prep.reason().isEmpty()) {
-                clearCraftingGridTicks(menu, recipe.length);
+                if (expectedItem == null) clearCraftingGridTicks(menu, recipe.length);
                 return serializeCraftResult(cx, thisObj, false, prep.reason(), crafted, prep.detail());
             }
             // The result slot can be populated by a server update after the ingredient clicks.
@@ -1552,6 +1587,7 @@ public final class InventoryApi {
                     if (!gridMatches(menu, recipe) || !menu.getCarried().isEmpty()) return "not_verified_grid";
                     ItemStack output = menu.getSlot(0).getItem();
                     if (output.isEmpty()) return "pending";
+                    if (expectedItem != null && !expectedItem.equals(itemId(output))) return "wrong_output";
                     if (playerRoomFor(menu, output, false) < output.getCount()) return "blocked_space";
                     return "ready";
                 });
@@ -1562,6 +1598,7 @@ public final class InventoryApi {
                         case ActionResult.NO_WORLD -> { failReason = ActionResult.NO_WORLD; failDetail = "No world loaded"; }
                         case "blocked_closed" -> { failReason = ActionResult.BLOCKED; failDetail = "Crafting menu closed"; }
                         case "blocked_space" -> { failReason = ActionResult.BLOCKED; failDetail = "No player inventory space for output"; }
+                        case "wrong_output" -> { failReason = ActionResult.NOT_VERIFIED; failDetail = "The grid produced a different item"; }
                         default -> { failReason = ActionResult.NOT_VERIFIED; failDetail = "Crafting grid or cursor changed unexpectedly"; }
                     }
                     break;
@@ -1589,7 +1626,13 @@ public final class InventoryApi {
                 result = delta;
             }
             if (result <= 0) {
+                boolean locked = result == 0 && possiblyLocked != null && ScriptEngine.submitToGameThread(() ->
+                        activeMenu() == menu && MC.player != null && !MC.player.getRecipeBook().contains(possiblyLocked)
+                                && gridMatches(menu, recipe) && matchesBookGrid(menu, possiblyLocked));
                 clearCraftingGridTicks(menu, recipe.length);
+                if (locked) {
+                    return serializeCraftResult(cx, thisObj, false, ActionResult.BLOCKED, crafted, LOCKED_RECIPE_DETAIL);
+                }
                 return serializeCraftResult(cx, thisObj, false, failReason, crafted, failDetail);
             }
             crafted += result;
@@ -1637,11 +1680,12 @@ public final class InventoryApi {
         return new RecipePlan(sources, "", "");
     }
 
-    private static RecipePlan prepareRecipeTicks(AbstractContainerMenu menu, String[] recipe) {
+    private static RecipePlan prepareRecipeTicks(AbstractContainerMenu menu, String[] recipe, boolean cleanPartialGrid) {
         RecipePlan plan = ScriptEngine.submitToGameThread(() -> planRecipeSources(menu, recipe));
         if (plan.sources() == null) return plan;
         int[] sources = plan.sources();
         int currentSource = -1;
+        boolean prepared = false;
         try {
             for (int g = 0; g < sources.length; g++) {
                 int source = sources[g];
@@ -1673,9 +1717,11 @@ public final class InventoryApi {
             if (!ready) {
                 return new RecipePlan(null, ActionResult.NOT_VERIFIED, "Crafting grid state did not match recipe after placement");
             }
+            prepared = true;
             return new RecipePlan(sources, "", "");
         } finally {
             ensureCursorCleared(menu, currentSource);
+            if (cleanPartialGrid && !prepared) clearCraftingGridTicks(menu, recipe.length);
         }
     }
 
@@ -1704,7 +1750,493 @@ public final class InventoryApi {
         return BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
     }
 
+    public static Scriptable furnaceStatus(Context cx, Scriptable scope, Object[] args, Function fn) {
+        return ApiRead.read(cx, () -> {
+            if (MC.player == null || MC.level == null) throw new ApiRead.Unavailable("No world loaded (no_world)");
+            if (!(activeMenu() instanceof AbstractFurnaceMenu menu)) {
+                throw new ApiRead.Unavailable("Open a furnace first (blocked)");
+            }
+            Scriptable status = cx.newObject(scope);
+            putFurnaceStack(cx, scope, status, menu, "input", AbstractFurnaceMenu.INGREDIENT_SLOT);
+            putFurnaceStack(cx, scope, status, menu, "fuel", AbstractFurnaceMenu.FUEL_SLOT);
+            putFurnaceStack(cx, scope, status, menu, "output", AbstractFurnaceMenu.RESULT_SLOT);
+            status.put(cx, "cookProgress", status, menu.getBurnProgress());
+            status.put(cx, "cookProgressMax", status, 24);
+            status.put(cx, "lit", status, menu.isLit());
+            return status;
+        });
+    }
+
+    private static void putFurnaceStack(Context cx, Scriptable scope, Scriptable status,
+                                       AbstractFurnaceMenu menu, String key, int slot) {
+        status.put(cx, key, status, serializeStack(cx, scope, slot, menu.getSlot(slot).getItem()));
+    }
+
+    private record FurnaceMove(int source, int destination, int count, ItemStack stack) {}
+    private record FurnaceLoad(AbstractFurnaceMenu menu, List<FurnaceMove> moves, String reason, String detail) {
+        static FurnaceLoad rejected(String reason, String detail) {
+            return new FurnaceLoad(null, List.of(), reason, detail);
+        }
+    }
+
+    public static Scriptable furnaceLoad(Context cx, Scriptable scope, Object[] args, Function fn) {
+        if (args.length == 0 || !(args[0] instanceof CharSequence input) || input.toString().isBlank()) {
+            return furnaceLoadResult(cx, scope, ActionResult.INVALID_ARGUMENT, 0, 0, "Expected an input item id");
+        }
+        String inputId = registryItemId(input);
+        if (inputId == null) return furnaceLoadResult(cx, scope, ActionResult.UNKNOWN_ID, 0, 0, "Unknown input item: " + input);
+        int count = 1;
+        if (args.length > 1 && args[1] != null && !Undefined.isUndefined(args[1])) {
+            if (!ActionResult.integer(args[1]) || ((Number) args[1]).intValue() <= 0) {
+                return furnaceLoadResult(cx, scope, ActionResult.INVALID_ARGUMENT, 0, 0, "Count must be a positive integer");
+            }
+            count = ((Number) args[1]).intValue();
+        }
+        String fuel = null;
+        if (args.length > 2 && args[2] != null && !Undefined.isUndefined(args[2])) {
+            if (!(args[2] instanceof CharSequence id) || id.toString().isBlank()) {
+                return furnaceLoadResult(cx, scope, ActionResult.INVALID_ARGUMENT, 0, 0, "Expected a fuel item id");
+            }
+            fuel = registryItemId(id);
+            if (fuel == null) return furnaceLoadResult(cx, scope, ActionResult.UNKNOWN_ID, 0, 0, "Unknown fuel item: " + id);
+        }
+
+        int requested = count;
+        String fuelId = fuel;
+        FurnaceLoad load = ScriptEngine.submitToGameThread(() -> planFurnaceLoad(inputId, requested, fuelId));
+        if (!load.reason().isEmpty()) return furnaceLoadResult(cx, scope, load.reason(), 0, 0, load.detail());
+        int loaded = 0;
+        int fueled = 0;
+        for (FurnaceMove move : load.moves()) {
+            int moved = executeFurnaceMove(load.menu(), move);
+            if (move.destination() == AbstractFurnaceMenu.INGREDIENT_SLOT) loaded += moved;
+            else fueled += moved;
+            if (moved != move.count() || !ScriptEngine.submitToGameThread(() -> activeMenu() == load.menu() && load.menu().getCarried().isEmpty())) {
+                return furnaceLoadResult(cx, scope, ActionResult.NOT_VERIFIED, loaded, fueled, "Furnace or inventory changed during loading");
+            }
+        }
+        return furnaceLoadResult(cx, scope, ActionResult.OK, loaded, fueled, null);
+    }
+
+    private static String registryItemId(CharSequence raw) {
+        ResourceLocation id = ResourceLocation.tryParse(BlockIds.normalize(raw.toString()));
+        return id != null && BuiltInRegistries.ITEM.getOptional(id).isPresent() ? id.toString() : null;
+    }
+
+    private static FurnaceLoad planFurnaceLoad(String input, int count, String fuel) {
+        if (MC.player == null || MC.level == null || MC.gameMode == null) {
+            return FurnaceLoad.rejected(ActionResult.NO_WORLD, "No world loaded");
+        }
+        if (!(activeMenu() instanceof AbstractFurnaceMenu menu)) return FurnaceLoad.rejected(ActionResult.BLOCKED, "Open a furnace first");
+        if (!menu.getCarried().isEmpty()) return FurnaceLoad.rejected(ActionResult.BLOCKED, "Cursor is not empty");
+
+        var recipeType = switch (menu.getRecipeBookType()) {
+            case BLAST_FURNACE -> RecipeType.BLASTING;
+            case SMOKER -> RecipeType.SMOKING;
+            default -> RecipeType.SMELTING;
+        };
+        List<FurnaceMove> moves = new ArrayList<>();
+        int[] reserved = new int[menu.slots.size()];
+        if (!planFurnaceSlot(menu, AbstractFurnaceMenu.INGREDIENT_SLOT, count, input, reserved, moves,
+                stack -> MC.level.getRecipeManager().getRecipeFor(recipeType, new SimpleContainer(stack), MC.level).isPresent())) {
+            return FurnaceLoad.rejected(ActionResult.BLOCKED, "Need enough smeltable input and space in the input slot");
+        }
+        if (fuel != null && !planFurnaceSlot(menu, AbstractFurnaceMenu.FUEL_SLOT, 1, fuel, reserved, moves,
+                stack -> net.minecraftforge.common.ForgeHooks.getBurnTime(stack, recipeType) > 0)) {
+            return FurnaceLoad.rejected(ActionResult.BLOCKED, "Need the requested fuel and space in the fuel slot");
+        }
+        return new FurnaceLoad(menu, List.copyOf(moves), ActionResult.OK, null);
+    }
+
+    private static boolean planFurnaceSlot(AbstractFurnaceMenu menu, int destination, int count, String id, int[] reserved,
+                                          List<FurnaceMove> moves, Predicate<ItemStack> allowed) {
+        Slot target = menu.getSlot(destination);
+        ItemStack expected = target.getItem();
+        int remaining = count;
+        for (Slot slot : menu.slots) {
+            ItemStack stack = slot.getItem();
+            if (!isPlayerStorage(slot) || stack.isEmpty() || !itemId(stack).equals(id) || !slot.mayPickup(MC.player)
+                    || !allowed.test(stack) || roomFor(target, stack) < count) continue;
+            if (!expected.isEmpty() && !ItemStack.isSameItemSameTags(expected, stack)) continue;
+            int amount = Math.min(remaining, stack.getCount() - reserved[slot.index]);
+            if (amount <= 0) continue;
+            expected = stack;
+            reserved[slot.index] += amount;
+            moves.add(new FurnaceMove(slot.index, destination, amount, stack.copy()));
+            remaining -= amount;
+            if (remaining == 0) return true;
+        }
+        return false;
+    }
+
+    private static int executeFurnaceMove(AbstractFurnaceMenu menu, FurnaceMove move) {
+        boolean picked = ScriptEngine.submitToGameThread(() -> {
+            if (activeMenu() != menu || MC.gameMode == null || !menu.getCarried().isEmpty()) return false;
+            ItemStack source = menu.getSlot(move.source()).getItem();
+            if (!ItemStack.isSameItemSameTags(source, move.stack()) || source.getCount() < move.count()) return false;
+            MC.gameMode.handleInventoryMouseClick(menu.containerId, move.source(), 0, ClickType.PICKUP, MC.player);
+            return true;
+        });
+        if (!picked) return 0;
+        try {
+            ScriptEngine.waitTicks(1);
+            int moved = 0;
+            while (moved < move.count()) {
+                int remaining = move.count() - moved;
+                int cleared = ScriptEngine.submitToGameThread(() -> {
+                    if (activeMenu() != menu || MC.gameMode == null) return 0;
+                    ItemStack carried = menu.getCarried();
+                    if (!ItemStack.isSameItemSameTags(carried, move.stack()) || roomFor(menu.getSlot(move.destination()), carried) < remaining) return 0;
+                    int before = carried.getCount();
+                    MC.gameMode.handleInventoryMouseClick(menu.containerId, move.destination(), before <= remaining ? 0 : 1,
+                            ClickType.PICKUP, MC.player);
+                    return before - menu.getCarried().getCount();
+                });
+                if (cleared <= 0) break;
+                moved += cleared;
+                ScriptEngine.waitTicks(1);
+            }
+            return moved;
+        } finally {
+            if (!returnCarriedToSlot(menu, move.source())) ensureCursorCleared(menu, move.source());
+        }
+    }
+
+    private static Scriptable furnaceLoadResult(Context cx, Scriptable scope, String reason, int loaded, int fueled, String detail) {
+        return ActionResult.result(cx, scope, reason, "loaded", loaded, "fueled", fueled, "detail", detail == null ? "" : detail);
+    }
+
+    private record FurnaceOutput(AbstractFurnaceMenu menu, ItemStack stack, int before, String reason) {}
+
+    public static Scriptable furnaceTake(Context cx, Scriptable scope, Object[] args, Function fn) {
+        FurnaceOutput output = ScriptEngine.submitToGameThread(() -> {
+            if (MC.player == null || MC.level == null || MC.gameMode == null) return new FurnaceOutput(null, ItemStack.EMPTY, 0, ActionResult.NO_WORLD);
+            if (!(activeMenu() instanceof AbstractFurnaceMenu menu) || !menu.getCarried().isEmpty()) {
+                return new FurnaceOutput(null, ItemStack.EMPTY, 0, ActionResult.BLOCKED);
+            }
+            ItemStack stack = menu.getSlot(AbstractFurnaceMenu.RESULT_SLOT).getItem().copy();
+            if (stack.isEmpty()) return new FurnaceOutput(menu, stack, 0, ActionResult.OK);
+            int before = countPlayerItems(stack);
+            if (playerRoomFor(menu, stack, false) == 0) return new FurnaceOutput(menu, stack, before, ActionResult.BLOCKED);
+            MC.gameMode.handleInventoryMouseClick(menu.containerId, AbstractFurnaceMenu.RESULT_SLOT, 0, ClickType.QUICK_MOVE, MC.player);
+            return new FurnaceOutput(menu, stack, before, ActionResult.OK);
+        });
+        if (!output.reason().isEmpty() || output.stack().isEmpty()) return ActionResult.result(cx, scope, output.reason(), "taken", 0);
+        ScriptEngine.waitTicks(1);
+        int taken = ScriptEngine.submitToGameThread(() -> activeMenu() != output.menu() ? 0 : countPlayerItems(output.stack()) - output.before());
+        return ActionResult.result(cx, scope, ActionResult.verified(taken > 0), "taken", Math.max(0, taken), "id", itemId(output.stack()));
+    }
+
     public static Scriptable craft(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         return craftGrid(cx, thisObj, args, funObj);
+    }
+
+    private static final String RECIPE_BOOK = "recipe_book";
+    private static final String CRAFTING_GRID = "grid";
+    private static final String LOCKED_RECIPE_DETAIL = "recipe not unlocked";
+
+    private record RecipeMatch(CraftingRecipe recipe, RecipeIngredients.Match grid, List<RecipeIngredients.Missing> missing) {}
+
+    private record RecipeChoice(AbstractContainerMenu menu, RecipeMatch match, String reason, String detail,
+                                List<RecipeIngredients.Step> steps) {
+        RecipeChoice(AbstractContainerMenu menu, RecipeMatch match, String reason, String detail) {
+            this(menu, match, reason, detail, List.of());
+        }
+    }
+
+    public static Scriptable craftRecipe(Context cx, Scriptable scope, Object[] args, Function fn) {
+        if (args.length == 0 || !(args[0] instanceof CharSequence itemId) || itemId.toString().isBlank()) {
+            return recipeResult(cx, scope, ActionResult.INVALID_ARGUMENT, 0, List.of(), "Expected an item id");
+        }
+        ResourceLocation id = ResourceLocation.tryParse(BlockIds.normalize(itemId.toString()));
+        if (id == null || BuiltInRegistries.ITEM.getOptional(id).isEmpty()) {
+            return recipeResult(cx, scope, ActionResult.UNKNOWN_ID, 0, List.of(), "Unknown item id: " + itemId);
+        }
+        int count = 1;
+        if (args.length > 1 && args[1] != null && !Undefined.isUndefined(args[1])) {
+            if (!ActionResult.integer(args[1]) || ((Number) args[1]).intValue() <= 0) {
+                return recipeResult(cx, scope, ActionResult.INVALID_ARGUMENT, 0, List.of(), "Count must be a positive integer");
+            }
+            count = ((Number) args[1]).intValue();
+        }
+        boolean autoIntermediate = args.length > 2 && Boolean.TRUE.equals(args[2]);
+        if (args.length > 2 && args[2] != null && !Undefined.isUndefined(args[2]) && !(args[2] instanceof Boolean)) {
+            return recipeResult(cx, scope, ActionResult.INVALID_ARGUMENT, 0, List.of(), "autoIntermediate must be a boolean");
+        }
+        Boolean limitedCrafting = limitedCrafting();
+        long crafted = 0;
+        String via = null;
+        while (crafted < count) {
+            RecipeChoice choice = ScriptEngine.submitToGameThread(() -> chooseRecipe(id.toString(), autoIntermediate, Boolean.TRUE.equals(limitedCrafting)));
+            var missing = choice.match() == null ? List.<RecipeIngredients.Missing>of() : choice.match().missing();
+            if (!choice.reason().isEmpty()) return recipeResult(cx, scope, choice.reason(), crafted, missing, choice.detail(), via);
+            var steps = choice.steps().isEmpty()
+                    ? List.of(new RecipeIngredients.Step(choice.match().recipe().getId().toString(), id.toString(), choice.match().grid().grid())) : choice.steps();
+            for (int i = 0; i < steps.size(); i++) {
+                var step = steps.get(i);
+                RecipeAccess access = ScriptEngine.submitToGameThread(() -> recipeAccess(choice.menu(), step.recipeId()));
+                if (access == null) {
+                    return recipeResult(cx, scope, ActionResult.NOT_VERIFIED, crafted, List.of(), "Crafting menu or recipe changed", via);
+                }
+                if (Boolean.TRUE.equals(limitedCrafting) && !access.unlocked()) {
+                    return recipeResult(cx, scope, ActionResult.BLOCKED, crafted, List.of(), LOCKED_RECIPE_DETAIL, via);
+                }
+                Scriptable batch = access.unlocked() ? craftFromBook(cx, scope, choice.menu(), access.recipe(), step) : null;
+                via = batch == null ? CRAFTING_GRID : RECIPE_BOOK;
+                if (batch == null) {
+                    boolean inferLocked = limitedCrafting == null && !access.unlocked() && access.outputEnabled();
+                    batch = executeCraftGrid(cx, scope, choice.menu(), step.grid(), 1, step.output(), inferLocked ? access.recipe() : null);
+                }
+                if (i == steps.size() - 1) crafted += ((Number) batch.get(cx, "crafted", batch)).longValue();
+                if (!Boolean.TRUE.equals(batch.get(cx, "ok", batch))) {
+                    Object detail = batch.get(cx, "detail", batch);
+                    return recipeResult(cx, scope, cx.toString(batch.get(cx, "reason", batch)), crafted, List.of(),
+                            detail == Scriptable.NOT_FOUND ? null : cx.toString(detail), via);
+                }
+            }
+        }
+        return recipeResult(cx, scope, ActionResult.OK, crafted, List.of(), null, via);
+    }
+
+    private static Boolean limitedCrafting() {
+        var server = ScriptEngine.submitToGameThread(MC::getSingleplayerServer);
+        if (server == null) {
+            return ScriptEngine.submitToGameThread(() -> MC.level != null
+                    && MC.level.getGameRules().getBoolean(GameRules.RULE_LIMITED_CRAFTING) ? Boolean.TRUE : null);
+        }
+        var query = server.submit(() -> server.getGameRules().getBoolean(GameRules.RULE_LIMITED_CRAFTING));
+        for (int i = 0; i < 10 && !query.isDone(); i++) ScriptEngine.waitTicks(1);
+        return query.getNow(null);
+    }
+
+    private record RecipeAccess(CraftingRecipe recipe, boolean unlocked, boolean outputEnabled) {}
+
+    private static RecipeAccess recipeAccess(AbstractContainerMenu menu, String id) {
+        if (MC.level == null || MC.player == null || activeMenu() != menu) return null;
+        ResourceLocation key = ResourceLocation.tryParse(id);
+        if (key == null || !(MC.level.getRecipeManager().byKey(key).orElse(null) instanceof CraftingRecipe recipe)) return null;
+        return new RecipeAccess(recipe, MC.player.getRecipeBook().contains(recipe),
+                recipe.getResultItem(MC.level.registryAccess()).isItemEnabled(MC.level.enabledFeatures()));
+    }
+
+    private record BookOutput(ItemStack stack, int before, String reason, String detail) {}
+
+    private static Scriptable craftFromBook(Context cx, Scriptable scope, AbstractContainerMenu menu,
+                                             CraftingRecipe recipe, RecipeIngredients.Step step) {
+        if (!(menu instanceof RecipeBookMenu<?> book) || book.getResultSlotIndex() != 0) return null;
+        boolean sent = ScriptEngine.submitToGameThread(() -> {
+            if (activeMenu() != menu || MC.getConnection() == null || !MC.player.getRecipeBook().contains(recipe)
+                    || craftingGridProblem(menu, step.grid().length) != null) return false;
+            // One packet per batch keeps count semantics and avoids leaving a shift-filled grid behind.
+            MC.getConnection().send(new ServerboundPlaceRecipePacket(menu.containerId, recipe, false));
+            return true;
+        });
+        if (!sent) return null;
+        ScriptEngine.waitTicks(2);
+        for (int tick = 0; tick <= 8; tick++) {
+            BookOutput output = ScriptEngine.submitToGameThread(() -> takeBookOutput(menu, recipe, step.output()));
+            if (output != null) {
+                if (!output.reason().isEmpty()) {
+                    if (ActionResult.BLOCKED.equals(output.reason()) && output.stack() != null) {
+                        clearCraftingGridTicks(menu, step.grid().length);
+                    }
+                    return serializeCraftResult(cx, scope, false, output.reason(), 0, output.detail());
+                }
+                ScriptEngine.waitTicks(1);
+                int moved = ScriptEngine.submitToGameThread(() -> activeMenu() == menu
+                        ? countPlayerItems(output.stack()) - output.before() : 0);
+                if (moved <= 0) return serializeCraftResult(cx, scope, false, ActionResult.NOT_VERIFIED, 0, "Recipe book output was not added to inventory");
+                clearCraftingGridTicks(menu, step.grid().length);
+                return serializeCraftResult(cx, scope, true, ActionResult.OK, moved, null);
+            }
+            if (tick < 8) ScriptEngine.waitTicks(1);
+        }
+        // The fallback checks that the grid is still empty before moving anything.
+        return null;
+    }
+
+    private static BookOutput takeBookOutput(AbstractContainerMenu menu, CraftingRecipe recipe, String expected) {
+        if (MC.player == null || MC.gameMode == null) return new BookOutput(null, 0, ActionResult.NO_WORLD, "No world loaded");
+        if (activeMenu() != menu) return new BookOutput(null, 0, ActionResult.BLOCKED, "Crafting menu closed");
+        if (!menu.getCarried().isEmpty()) return new BookOutput(null, 0, ActionResult.NOT_VERIFIED, "Cursor changed during recipe placement");
+        ItemStack output = menu.getSlot(0).getItem().copy();
+        if (output.isEmpty()) return null;
+        if (!expected.equals(itemId(output)) || !matchesBookGrid(menu, recipe)) {
+            return new BookOutput(null, 0, ActionResult.NOT_VERIFIED, "The recipe book grid produced a different recipe");
+        }
+        if (playerRoomFor(menu, output, false) < output.getCount()) {
+            return new BookOutput(output, 0, ActionResult.BLOCKED, "No player inventory space for output");
+        }
+        int before = countPlayerItems(output);
+        MC.gameMode.handleInventoryMouseClick(menu.containerId, 0, 0, ClickType.QUICK_MOVE, MC.player);
+        return new BookOutput(output, before, ActionResult.OK, null);
+    }
+
+    private static boolean matchesBookGrid(AbstractContainerMenu menu, CraftingRecipe recipe) {
+        if (menu instanceof InventoryMenu inventory) return inventory.recipeMatches(recipe);
+        return menu instanceof CraftingMenu table && table.recipeMatches(recipe);
+    }
+
+    private static RecipeChoice chooseRecipe(String item, boolean autoIntermediate, boolean limitedCrafting) {
+        if (MC.player == null || MC.level == null || MC.gameMode == null) {
+            return new RecipeChoice(null, null, ActionResult.NO_WORLD, "No world loaded");
+        }
+        AbstractContainerMenu menu = activeMenu();
+        int size = menu instanceof CraftingMenu ? 3 : 2;
+        Map<String, Integer> available = recipeSupplies(menu);
+        StackedContents contents = new StackedContents();
+        MC.player.getInventory().fillStackedContents(contents);
+        if (menu instanceof RecipeBookMenu<?> book) book.fillCraftSlotsStackedContents(contents);
+        var all = craftingRecipes();
+        var recipes = all.stream().filter(recipe -> item.equals(recipeOutput(recipe))).toList();
+        if (limitedCrafting) {
+            if (!recipes.isEmpty() && recipes.stream().noneMatch(MC.player.getRecipeBook()::contains)) {
+                return new RecipeChoice(menu, null, ActionResult.BLOCKED, LOCKED_RECIPE_DETAIL);
+            }
+            all = all.stream().filter(MC.player.getRecipeBook()::contains).toList();
+            recipes = recipes.stream().filter(MC.player.getRecipeBook()::contains).toList();
+        }
+        RecipeMatch best = bestRecipe(recipes, size, available, contents);
+        boolean craftingMenu = (menu instanceof InventoryMenu || menu instanceof CraftingMenu) && !isCreativePicker(menu);
+        if (autoIntermediate && craftingMenu && best != null && !best.grid().missing().isEmpty()) {
+            String unsafe = craftingGridProblem(menu, size * size);
+            if (unsafe != null) return new RecipeChoice(menu, best, ActionResult.BLOCKED, unsafe);
+            Map<String, List<RecipeIngredients.Recipe>> sources = new HashMap<>();
+            for (CraftingRecipe recipe : all) {
+                ItemStack output = recipe.getResultItem(MC.level.registryAccess());
+                if (recipe.canCraftInDimensions(size, size) && (output.is(ItemTags.PLANKS) || output.is(Items.STICK))) {
+                    var model = describeRecipe(recipe, size);
+                    sources.computeIfAbsent(model.output(), key -> new java.util.ArrayList<>()).add(model);
+                }
+            }
+            var targets = recipes.stream().filter(recipe -> recipe.canCraftInDimensions(size, size))
+                    .map(recipe -> describeRecipe(recipe, size)).toList();
+            var steps = RecipeIngredients.plan(targets, available, sources);
+            if (!steps.isEmpty()) return new RecipeChoice(menu, null, ActionResult.OK, null, steps);
+        }
+        if (size == 2 && (best == null || !best.grid().missing().isEmpty())) {
+            var tableOnly = recipes.stream().filter(recipe -> !recipe.canCraftInDimensions(2, 2)).toList();
+            var tableRecipe = bestRecipe(tableOnly, 3, available, contents);
+            if (tableRecipe != null && (best == null || tableRecipe.grid().missing().isEmpty())) {
+                return new RecipeChoice(menu, tableRecipe, ActionResult.BLOCKED, "need 3x3 crafting table");
+            }
+        }
+        if (best == null) return new RecipeChoice(menu, null, ActionResult.BLOCKED, "No supported crafting recipe for " + item);
+        if (!craftingMenu) {
+            return new RecipeChoice(menu, best, ActionResult.BLOCKED, "Open the player inventory or crafting table");
+        }
+        String unsafe = craftingGridProblem(menu, size * size);
+        if (unsafe != null) return new RecipeChoice(menu, best, ActionResult.BLOCKED, unsafe);
+        if (!best.grid().missing().isEmpty()) return new RecipeChoice(menu, best, ActionResult.BLOCKED, "Missing ingredients");
+        return new RecipeChoice(menu, best, ActionResult.OK, null);
+    }
+
+    private static String craftingGridProblem(AbstractContainerMenu menu, int cells) {
+        if (!menu.getCarried().isEmpty()) return "Cursor is not empty";
+        for (int i = 0; i <= cells; i++) {
+            if (menu.getSlot(i).hasItem()) return "Crafting grid is not empty";
+        }
+        return null;
+    }
+
+    private static Map<String, Integer> recipeSupplies(AbstractContainerMenu menu) {
+        Map<String, Integer> supplies = new HashMap<>();
+        for (Slot slot : menu.slots) {
+            ItemStack stack = slot.getItem();
+            if (slot.container instanceof Inventory && slot.isActive() && slot.mayPickup(MC.player)
+                    && slot.mayPlace(stack) && !stack.isEmpty()) supplies.merge(itemId(stack), stack.getCount(), Integer::sum);
+        }
+        return supplies;
+    }
+
+    private static List<CraftingRecipe> craftingRecipes() {
+        return MC.level.getRecipeManager().getAllRecipesFor(RecipeType.CRAFTING).stream()
+                .filter(recipe -> (recipe instanceof ShapedRecipe || recipe instanceof ShapelessRecipe)
+                        && recipe.getIngredients().stream().allMatch(Ingredient::isVanilla))
+                .sorted(Comparator.comparing(recipe -> recipe.getId().toString())).toList();
+    }
+
+    private static String recipeOutput(CraftingRecipe recipe) {
+        return itemId(recipe.getResultItem(MC.level.registryAccess()));
+    }
+
+    private static RecipeIngredients.Recipe describeRecipe(CraftingRecipe recipe, int size) {
+        int width = recipe instanceof ShapedRecipe shaped ? shaped.getWidth() : size;
+        var ingredients = recipe.getIngredients();
+        var grid = new RecipeIngredients.Ingredient[size * size];
+        for (int i = 0; i < ingredients.size(); i++) {
+            Ingredient ingredient = ingredients.get(i);
+            if (!ingredient.isEmpty()) grid[RecipeIngredients.gridIndex(i, width, size)] = describeIngredient(ingredient);
+        }
+        var output = recipe.getResultItem(MC.level.registryAccess());
+        return new RecipeIngredients.Recipe(recipe.getId().toString(), itemId(output), output.getCount(), grid);
+    }
+
+    private static RecipeMatch bestRecipe(List<CraftingRecipe> recipes, int size, Map<String, Integer> supplies, StackedContents contents) {
+        RecipeMatch best = null;
+        int fewestMissing = Integer.MAX_VALUE;
+        var ordered = recipes.stream().sorted(Comparator.comparing(recipe -> !MC.player.getRecipeBook().contains(recipe))).toList();
+        for (CraftingRecipe recipe : ordered) {
+            if (!recipe.canCraftInDimensions(size, size)) continue;
+            var model = describeRecipe(recipe, size);
+            var grid = RecipeIngredients.match(model.grid(), supplies);
+            var missingEntries = bookMissing(recipe, contents, model.grid(), size);
+            var match = new RecipeMatch(recipe, grid, missingEntries);
+            if (grid.missing().isEmpty()) return match;
+            int missing = missingEntries.stream().mapToInt(entry -> entry.need() - entry.have()).sum();
+            if (missing < fewestMissing) {
+                best = match;
+                fewestMissing = missing;
+            }
+        }
+        return best;
+    }
+
+    private static List<RecipeIngredients.Missing> bookMissing(CraftingRecipe recipe, StackedContents contents,
+                                                                RecipeIngredients.Ingredient[] grid, int size) {
+        if (contents.canCraft(recipe, null)) return List.of();
+        // Find a maximal set of jointly craftable cells with the vanilla matcher. Individual counts
+        // would spend the same item twice when a tag and an exact ingredient overlap.
+        NonNullList<Ingredient> subset = NonNullList.create();
+        boolean[] supplied = new boolean[grid.length];
+        int width = recipe instanceof ShapedRecipe shaped ? shaped.getWidth() : size;
+        for (int i = 0; i < recipe.getIngredients().size(); i++) {
+            Ingredient ingredient = recipe.getIngredients().get(i);
+            if (ingredient.isEmpty()) continue;
+            subset.add(ingredient);
+            var partial = new ShapelessRecipe(recipe.getId(), "", CraftingBookCategory.MISC, ItemStack.EMPTY, subset);
+            if (contents.canCraft(partial, null)) supplied[RecipeIngredients.gridIndex(i, width, size)] = true;
+            else subset.remove(subset.size() - 1);
+        }
+        return RecipeIngredients.missing(grid, supplied);
+    }
+
+    private static RecipeIngredients.Ingredient describeIngredient(Ingredient ingredient) {
+        List<String> items = Arrays.stream(ingredient.getItems()).map(InventoryApi::itemId).distinct().sorted().toList();
+        var json = ingredient.toJson();
+        if (json.isJsonObject() && json.getAsJsonObject().has("tag")) {
+            return new RecipeIngredients.Ingredient(json.getAsJsonObject().get("tag").getAsString(), true, items);
+        }
+        return new RecipeIngredients.Ingredient(items.isEmpty() ? "minecraft:air" : items.get(0), false, items);
+    }
+
+    private static Scriptable recipeResult(Context cx, Scriptable scope, String reason, long crafted,
+                                           List<RecipeIngredients.Missing> missing, String detail) {
+        return recipeResult(cx, scope, reason, crafted, missing, detail, null);
+    }
+
+    private static Scriptable recipeResult(Context cx, Scriptable scope, String reason, long crafted,
+                                           List<RecipeIngredients.Missing> missing, String detail, String via) {
+        NativeArray entries = (NativeArray) cx.newArray(scope, 0);
+        for (int i = 0; i < missing.size(); i++) {
+            var entry = missing.get(i);
+            Scriptable value = cx.newObject(scope);
+            value.put(cx, entry.tag() ? "tag" : "id", value, entry.reference());
+            value.put(cx, "need", value, entry.need());
+            value.put(cx, "have", value, entry.have());
+            entries.put(cx, i, entries, value);
+        }
+        return detail == null ? ActionResult.result(cx, scope, reason, "crafted", crafted, "missing", entries, "via", via)
+                : ActionResult.result(cx, scope, reason, "crafted", crafted, "missing", entries, "via", via, "detail", detail);
     }
 }
