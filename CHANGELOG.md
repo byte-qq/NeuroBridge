@@ -1,6 +1,16 @@
 # Changelog
 
-## Unreleased
+## 2.3.0
+
+A release built from a live survival session rather than a test plan: the agent mined, smelted, crafted
+armour, built a farm and slept through a night, and wrote down everything that got in its way. Most of
+this was the mod answering confidently and being wrong - a day that was not day, a pause menu that was
+not closed, a path that kept running after a timeout. Two of the fixes give the guard hands: it now
+picks the strongest weapon in the hotbar and can pull food from the main inventory, so it stops
+defending with a pickaxe and stops standing hungry next to a full bag.
+
+Note for script authors: reads no longer throw. Expected failures come back as
+`{ok: false, reason, detail}`, so a value has to be checked before it is used as a number or a position.
 
 ### Fixed
 
