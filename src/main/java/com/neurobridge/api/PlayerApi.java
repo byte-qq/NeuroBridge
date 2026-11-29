@@ -954,19 +954,21 @@ public final class PlayerApi {
         if (radius <= 0 || radius > 64 || maxItems <= 0) return result(cx, self, INVALID_ARGUMENT);
         PlayerSession session = ScriptEngine.submitToGameThread(PlayerSession::capture);
         if (session == null) return result(cx, self, NO_WORLD);
-        if (!BaritoneBridge.isAnyAvailable()) return result(cx, self, BLOCKED);
         int collected = 0;
         for (int i = 0; i < maxItems; i++) {
             Loot loot = ScriptEngine.submitToGameThread(() -> {
                 if (!session.current()) return null;
                 return MC.level.getEntitiesOfClass(ItemEntity.class, MC.player.getBoundingBox().inflate(radius),
-                                e -> e.isAlive() && !e.hasPickUpDelay())
+                                e -> e.isAlive() && !e.hasPickUpDelay() && MC.player.distanceToSqr(e) <= radius * radius)
                         .stream().min(java.util.Comparator.comparingDouble(MC.player::distanceToSqr))
                         .map(e -> new Loot(e, e.getItem().copy(), e.position(), countInventory(e.getItem()))).orElse(null);
             });
             if (loot == null) {
                 boolean sameWorld = ScriptEngine.submitToGameThread(session::current);
-                return result(cx, self, !sameWorld ? NO_WORLD : collected > 0 ? OK : BLOCKED, "collected", collected);
+                return result(cx, self, sameWorld ? OK : NO_WORLD, "collected", collected);
+            }
+            if (!BaritoneBridge.isAnyAvailable()) {
+                return result(cx, self, BLOCKED, "collected", collected, "detail", "Baritone is unavailable");
             }
             String approach = walkNear(session, BlockPos.containing(loot.position), 0, 6,
                     () -> !loot.entity.isAlive() || MC.player.position().distanceTo(loot.position) <= 1.2);
