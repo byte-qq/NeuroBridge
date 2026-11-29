@@ -68,7 +68,7 @@ public final class NeuroBridgeMod {
             ScriptEngine.get().onClientTick();
             PlayerController.get().onClientTick();
             TelemetryTracker.get().onClientTick();
-            CombatGuard.get().onClientTick();
+            CombatGuard.get().onClientTick(ScriptEngine.get().isRunning());
         } else {
             ScriptEngine.get().onClientTickEnd();
         }

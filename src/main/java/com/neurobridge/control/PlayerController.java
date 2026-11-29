@@ -112,6 +112,15 @@ public final class PlayerController {
         this.useJustStopped = true;
     }
 
+    public void releaseUseItemNow() {
+        this.usingItem = false;
+        this.useJustStarted = false;
+        this.useJustStopped = false;
+        Minecraft mc = Minecraft.getInstance();
+        mc.options.keyUse.setDown(false);
+        if (mc.player != null && mc.gameMode != null) mc.gameMode.releaseUsingItem(mc.player);
+    }
+
     public boolean hasActiveMovement() {
         return forward || backward || left || right || jumpOnce || jumpHold || sneakHold || sprinting;
     }

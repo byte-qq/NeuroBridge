@@ -90,6 +90,7 @@ public final class CombatGuard {
     private volatile List<CombatPolicy.Threat> lastThreats = List.of();
     private long manualCombatUntilMs = 0L;
     private long eatingSinceMs = 0L;
+    private int slotBeforeEating = -1;
     private long lastEatMs = 0L;
     private long dodgeUntilMs = 0L;
     private boolean strafeRight = false;
@@ -121,15 +122,15 @@ public final class CombatGuard {
         return !"off".equalsIgnoreCase(NeuroConfig.get().combatMode);
     }
 
-    public void onClientTick() {
+    public void onClientTick(boolean scriptRunning) {
         try {
-            tick();
+            tick(scriptRunning);
         } catch (Throwable failure) {
             fail(failure);
         }
     }
 
-    private void tick() {
+    private void tick(boolean scriptRunning) {
         Minecraft mc = Minecraft.getInstance();
         NeuroConfig config = NeuroConfig.get();
         long now = System.currentTimeMillis();
@@ -170,10 +171,15 @@ public final class CombatGuard {
 
         if (decision.action() == CombatPolicy.Action.IDLE) {
             if (state != State.IDLE && now - lastThreatMs >= DISENGAGE_QUIET_MS) standDown("clear");
-            if (state == State.IDLE) tickRecovery(mc, now);
+            if (state == State.IDLE && !scriptRunning) tickRecovery(mc, now);
+            else if (scriptRunning) stopEating();
             return;
         }
 
+        if (state == State.IDLE && scriptRunning) {
+            stopEating();
+            return;
+        }
         lastThreatMs = now;
         stopEating();
         if (mc.player.isSleeping()) {
@@ -531,6 +537,7 @@ public final class CombatGuard {
         if (now - lastEatMs < 4000L) return;
         int slot = foodSlot(mc);
         if (slot < 0) return;
+        slotBeforeEating = mc.player.getInventory().selected;
         mc.player.getInventory().selected = slot;
         PlayerController.get().startUseItem();
         eatingSinceMs = now;
@@ -548,7 +555,10 @@ public final class CombatGuard {
     private void stopEating() {
         if (eatingSinceMs == 0L) return;
         eatingSinceMs = 0L;
-        PlayerController.get().stopUseItem();
+        PlayerController.get().releaseUseItemNow();
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player != null && slotBeforeEating >= 0) mc.player.getInventory().selected = slotBeforeEating;
+        slotBeforeEating = -1;
     }
 
     private void begin(State next, CombatPolicy.Threat threat, long now, String message) {
