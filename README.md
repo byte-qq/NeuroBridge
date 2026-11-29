@@ -181,8 +181,7 @@ Between fights it eats while health is below `combatEatHealth` and nothing is wi
 at or below `combatFleeHealth` it turns and runs instead of trading hits that would kill it. Being
 attacked in bed wakes the player up. A swing the guard did not make - the attack key held, or a hit
 it did not land - means the agent is fighting on its own, so the guard pauses for three seconds
-instead of adding a second attacker to the same mob. `combat/status` and `health.combat` list the
-current threats with their distances.
+instead of adding a second attacker to the same mob. `combat/status` lists the current threats with their distances.
 
 Baritone is paused during a fight, so its pathfinder cannot keep the player off a cliff while the
 guard runs the show. The guard therefore checks the cell it is about to walk into: a sprint away from
@@ -200,9 +199,11 @@ what covers the rest. `combat/status` shows `projectiles` for that reason. If it
 nothing was fired at the player, so no dodge was due.
 While it is fighting, `PlayerController` refuses to start breaking or item use, so a script call
 that lands mid-fight reports `blocked`/`timeout` instead of fighting the guard for the same
-controls. Everything the guard did is visible afterwards in `health.combat` (state, target,
-kills, last five events) and in `combat/status`; `combat/on` and `combat/off` switch the mode and
-save the config.
+controls. `health.combat` reports `mode`, `state`, optional `targetType`, `kills`, `threatCount`,
+and the latest `lastEvent` when present. `combat/status` gives threat details and the latest three
+events in chronological order. Omitted `baritonePaused`, `shieldRaised`, `usingItem`, `targeting`,
+`ranged` and `lineOfSight` mean false. Omitted `dodges` and `projectiles` mean zero.
+`combat/on` and `combat/off` switch the mode and save the config.
 ### Player and GUI action results
 
 `mc.player` and `mc.gui` actions return `{ok, reason}` with optional fields listed below. The reason is empty on success. Failure codes are listed in [Result objects](#result-objects). Check `result.ok` in scripts. `not_verified` means the requested effect could not be confirmed and may still have happened.

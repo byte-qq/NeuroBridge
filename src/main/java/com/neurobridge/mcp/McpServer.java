@@ -606,8 +606,19 @@ public final class McpServer {
                     report.addProperty("paused", BaritoneBridge.isPausedNow());
                     content.add(text(GSON.toJson(report)));
                 }
-                case "world/snapshot" -> content.add(text(
-                        GSON.toJson(WorldApi.snapshotForMcp())));
+                case "world/snapshot" -> {
+                    try {
+                        content.add(text(GSON.toJson(WorldApi.snapshotForMcp())));
+                    } catch (Exception e) {
+                        var failure = com.neurobridge.api.ApiFailure.find(e);
+                        if (failure == null) throw e;
+                        JsonObject out = new JsonObject();
+                        out.addProperty("ok", false);
+                        out.addProperty("reason", failure.reason());
+                        out.addProperty("detail", failure.getMessage());
+                        content.add(text(GSON.toJson(out)));
+                    }
+                }
                 case "inv/craftRecipe" -> {
                     String itemJson = GSON.toJson(required(args, "item"));
                     String countJs = args.has("count") ? String.valueOf(args.get("count").getAsInt()) : "null";

@@ -178,7 +178,8 @@ public final class GuiApi {
     public static JsonArray enumerateWidgetsJson(boolean compact) {
         return ScriptEngine.submitToGameThread(() -> {
             requireScreen();
-            return describeElements();
+            JsonArray widgets = describeElements();
+            return compact ? WidgetPayload.compact(widgets) : widgets;
         });
     }
 
