@@ -554,6 +554,19 @@ public final class BaritoneBridge {
         return execCommand("resume");
     }
 
+    /** True when the process in control is the pause/resume process rather than real work. */
+    private static boolean isPauseProcess(Object process) {
+        if (process == null) return false;
+        String simple = process.getClass().getSimpleName().toLowerCase(Locale.ROOT);
+        if (simple.contains("pause")) return true;
+        try {
+            Object name = process.getClass().getMethod("displayName").invoke(process);
+            return name != null && String.valueOf(name).toLowerCase(Locale.ROOT).contains("pause");
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     private static StateCheck queryBaritoneState() {
         if (!isAnyAvailable()) {
             return StateCheck.unavailable("Baritone is not installed.");
@@ -598,7 +611,9 @@ public final class BaritoneBridge {
                     }
                     Object ctrl = pcm.getClass().getMethod("mostRecentInControl").invoke(pcm);
                     if (ctrl instanceof java.util.Optional<?> opt && opt.isPresent()) {
-                        return StateCheck.active();
+                        // A paused task still holds control; reporting it as active work made
+                        // baritone/status claim "active, paused:false" during a guard pause.
+                        return isPauseProcess(opt.get()) ? StateCheck.idle() : StateCheck.active();
                     }
                     return StateCheck.idle();
                 } catch (Exception | LinkageError e) {
@@ -646,7 +661,7 @@ public final class BaritoneBridge {
             if (pcm == null) return false;
             Object ctrl = pcm.getClass().getMethod("mostRecentInControl").invoke(pcm);
             if (ctrl instanceof java.util.Optional<?> opt && opt.isPresent()) {
-                if (opt.get().getClass().getSimpleName().toLowerCase().contains("pause")) {
+                if (isPauseProcess(opt.get())) {
                     return false;
                 }
             }
@@ -835,7 +850,7 @@ public final class BaritoneBridge {
                 Object cur = proc.getClass().getMethod("mostRecentInControl").invoke(proc);
                 if (cur instanceof java.util.Optional<?> opt && opt.isPresent()) {
                     Object p = opt.get();
-                    return p.getClass().getSimpleName().toLowerCase().contains("pause");
+                    return isPauseProcess(p);
                 }
             } catch (Exception ignored) {
             }

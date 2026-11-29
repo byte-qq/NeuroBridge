@@ -17,12 +17,29 @@
   guard raises a shield between swings (`combatUseShield`) and side-steps arrows, tridents and
   fireballs (`combatDodgeProjectiles`).
 
+### Fixed
+
+- The guard closed a container screen with `setScreen(null)`, which left the menu open server-side,
+  so a `craftGrid` call could keep clicking slots during a fight. It now uses `closeContainer()`.
+- A creeper was "retreated" from at walking speed, which is slower than a creeper: it exploded
+  anyway. Creepers now trigger the sprint-away path, and a creeper that blows itself up is no
+  longer counted as the guard's kill.
+- The first tick after joining a world, and item use such as eating or blocking, produced a false
+  `manual combat` event. The attack-scale baseline is now sampled and held while an item is in use.
+- `baritone/status` reported `active` with `paused:false` while the guard had Baritone paused; the
+  pause process is now recognised by its display name and reported as idle.
+- Dying mid-fight left Baritone paused forever. A reset now cancels the task instead of resuming it
+  at the respawn point.
+- `player/attack*` tells the guard about the swing before it happens, so the agent does not trade
+  blows with its own guard.
+
 ## 2.1.2
 
 A plumbing release, mostly about being interrupted politely. The MCP status and control tools no
 longer queue behind the script engine, so they answer while a `baritone/watch` is running; a tool
 call with a missing argument answers `invalid_argument` instead of a stack trace; and screenshots
 come back as MCP image blocks that clients render directly.
+
 ### Changed
 
 - `baritone/status`, `baritone/stop`, `baritone/pause` and `baritone/resume` answer straight from

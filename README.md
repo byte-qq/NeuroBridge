@@ -158,7 +158,7 @@ player while a script or an agent is busy elsewhere:
 
 The guard never chases: a mob further than `combatEngageRadius` is recorded, never pursued, so
 it cannot walk into a wall after something it cannot hit. It pauses Baritone instead of
-cancelling, so `mine`, `build` and `farm` resume where they stopped; backs away from creepers
+cancelling, so `mine`, `build` and `farm` resume where they stopped; runs from creepers
 inside `combatCreeperRadius`; retreats at `combatFleeHealth`, or when a crowd outnumbers the
 player below `combatOutnumberedHealth`; closes an open screen, because rotation and attacks are
 impossible otherwise; and gives up after `combatMaxSeconds` so one fight cannot loop forever.

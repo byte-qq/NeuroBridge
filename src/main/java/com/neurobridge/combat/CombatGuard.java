@@ -91,6 +91,10 @@ public final class CombatGuard {
     private long dodgeUntilMs = 0L;
     private boolean strafeRight = false;
     private boolean shieldRaised = false;
+    private boolean attackScaleSampled = false;
+    private boolean wasUsingItem = false;
+    private int lastHitTargetId = -1;
+    private long lastHitMs = 0L;
 
     private CombatGuard() {}
 
@@ -133,13 +137,15 @@ public final class CombatGuard {
             standDown("disabled");
             return;
         }
-        detectManualCombat(mc, now);
-        if (now < manualCombatUntilMs) {
+        boolean manualNow = detectManualCombat(mc, now);
+        if (manualNow) {
             // The agent is fighting on its own; two attackers on one mob only look like
             // cheating to the server, so the guard watches instead.
             if (state != State.IDLE) standDown("manual combat");
+            recordEvent("manual combat");
             return;
         }
+        if (now < manualCombatUntilMs) return;
         if (now < cooldownUntilMs) return;
 
         List<CombatPolicy.Threat> threats = scan(mc);
@@ -169,12 +175,7 @@ public final class CombatGuard {
             mc.player.stopSleeping();
             recordEvent("woke up");
         }
-        if (mc.screen != null) {
-            // An open container or pause menu makes rotation and attacks impossible; the agent
-            // asked for the screen to be closed whenever a threat is close enough to matter.
-            mc.setScreen(null);
-            recordEvent("closed " + (mc.screen == null ? "screen" : "gui"));
-        }
+        closeScreen(mc);
         if (decision.action() == CombatPolicy.Action.ENGAGE) {
             engage(mc, config, decision.target(), now);
         } else {
@@ -301,8 +302,9 @@ public final class CombatGuard {
             targetLost("target gone");
             return;
         }
-        if (mc.player.getHealth() <= config.combatFleeHealth) {
-            // Critically hurt: running away beats trading hits that will kill us.
+        if (threat.creeper() || mc.player.getHealth() <= config.combatFleeHealth) {
+            // A creeper explodes before backpedalling clears the blast, and at low health
+            // running away beats trading hits that will kill us.
             flee(mc, target);
             return;
         }
@@ -333,19 +335,39 @@ public final class CombatGuard {
     private void attack(Minecraft mc, LivingEntity target) {
         mc.gameMode.attack(mc.player, target);
         lastGuardAttackMs = System.currentTimeMillis();
+        lastHitTargetId = target.getId();
+        lastHitMs = lastGuardAttackMs;
     }
 
     /**
      * The attack cooldown scale drops to zero on every swing. A drop the guard did not cause
-     * means the agent or its script is fighting, so the guard steps aside for a moment.
+     * means the agent is fighting, so the guard steps aside for a few seconds.
+     *
+     * <p>Two false positives had to be ruled out: the first sample after joining a world (the
+     * ticker starts at zero, so the very first value is a "drop"), and using an item such as
+     * food or a shield, which pauses the ticker and produces the same shape.
      */
-    private void detectManualCombat(Minecraft mc, long now) {
+    private boolean detectManualCombat(Minecraft mc, long now) {
         float scale = mc.player.getAttackStrengthScale(0.5F);
-        if (scale + 0.35F < lastAttackScale && now - lastGuardAttackMs > 600L) {
-            manualCombatUntilMs = now + 3000L;
-            if (state == State.IDLE) recordEvent("manual combat");
+        boolean usingItem = mc.player.isUsingItem();
+        if (!attackScaleSampled || usingItem || wasUsingItem) {
+            attackScaleSampled = true;
+            wasUsingItem = usingItem;
+            lastAttackScale = scale;
+            return false;
         }
+        boolean dropped = scale + 0.35F < lastAttackScale && now - lastGuardAttackMs > 600L;
         lastAttackScale = scale;
+        if (dropped) {
+            manualCombatUntilMs = now + 3000L;
+            return true;
+        }
+        return false;
+    }
+
+    /** Called by the script API before it attacks, so the guard does not swing at the same mob. */
+    public void noteManualCombat() {
+        manualCombatUntilMs = System.currentTimeMillis() + 3000L;
     }
 
     /** Eat between fights: only when nothing is close, never while the agent is using an item. */
@@ -435,7 +457,12 @@ public final class CombatGuard {
         targetId = -1;
         targetType = "";
         PlayerController.get().stopAll();
-        baritonePaused = false;
+        if (baritonePaused) {
+            // The world changed under the task; resuming it after a death would keep mining
+            // at the respawn point, but leaving it paused wedges Baritone forever.
+            baritonePaused = false;
+            BaritoneBridge.runQuietCommand("cancel");
+        }
         engagedSinceMs = 0L;
         lastThreatMs = 0L;
     }
@@ -463,11 +490,32 @@ public final class CombatGuard {
         if (targetId < 0 || state == State.IDLE) return;
         Entity entity = mc.level.getEntity(targetId);
         if (entity == null || !entity.isAlive()) {
-            kills++;
-            recordEvent("killed " + (targetType.isEmpty() ? "target" : targetType));
+            long now = System.currentTimeMillis();
+            boolean ours = targetId == lastHitTargetId && now - lastHitMs < 5000L;
+            String label = targetType.isEmpty() ? "target" : targetType;
+            if (ours) {
+                kills++;
+                recordEvent("killed " + label);
+            } else {
+                // A creeper that blew itself up is not our kill.
+                recordEvent(label + " died");
+            }
             targetId = -1;
             targetType = "";
         }
+    }
+
+    /** Closes whatever screen is open, including container screens the server still tracks. */
+    private void closeScreen(Minecraft mc) {
+        if (mc.screen == null) return;
+        String name = mc.screen.getClass().getSimpleName();
+        if (mc.player != null && mc.player.containerMenu != mc.player.inventoryMenu) {
+            // setScreen(null) alone leaves the container open server-side, which let a
+            // craftGrid call keep clicking slots while the guard was fighting.
+            mc.player.closeContainer();
+        }
+        if (mc.screen != null) mc.setScreen(null);
+        recordEvent("closed " + name);
     }
 
     private List<CombatPolicy.Threat> scan(Minecraft mc) {
