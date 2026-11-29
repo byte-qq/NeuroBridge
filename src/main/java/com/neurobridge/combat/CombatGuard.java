@@ -10,9 +10,18 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.monster.Enemy;
+import net.minecraft.world.entity.monster.AbstractSkeleton;
+import net.minecraft.world.entity.monster.Blaze;
 import net.minecraft.world.entity.monster.Creeper;
+import net.minecraft.world.entity.monster.Pillager;
+import net.minecraft.world.entity.monster.Witch;
+import net.minecraft.world.entity.projectile.AbstractArrow;
+import net.minecraft.world.entity.projectile.AbstractHurtingProjectile;
+import net.minecraft.world.entity.projectile.ThrownTrident;
+import net.minecraft.world.item.ShieldItem;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import org.slf4j.Logger;
@@ -49,6 +58,9 @@ public final class CombatGuard {
     private static final long ENGAGE_COOLDOWN_MS = 3000L;
     private static final double ATTACK_RANGE = 3.2;
     private static final double SCAN_PADDING = 3.0;
+    private static final double SHIELD_RANGE = 5.0;
+    private static final double PROJECTILE_SCAN = 4.0;
+    private static final long DODGE_MS = 400L;
 
     public enum State { IDLE, ENGAGE, RETREAT, ERROR }
 
@@ -76,6 +88,9 @@ public final class CombatGuard {
     private long lastGuardAttackMs = 0L;
     private long eatingSinceMs = 0L;
     private long lastEatMs = 0L;
+    private long dodgeUntilMs = 0L;
+    private boolean strafeRight = false;
+    private boolean shieldRaised = false;
 
     private CombatGuard() {}
 
@@ -130,7 +145,7 @@ public final class CombatGuard {
         List<CombatPolicy.Threat> threats = scan(mc);
         CombatPolicy.Limits limits = new CombatPolicy.Limits(
                 config.combatEngageRadius, config.combatCreeperRadius,
-                config.combatFleeHealth, config.combatOutnumberedHealth, 3);
+                config.combatFleeHealth, config.combatOutnumberedHealth, 3, config.combatApproachRadius);
         CombatPolicy.Decision decision = CombatPolicy.decide(threats, mc.player.getHealth(), limits);
         lastDecision = decision.action().name().toLowerCase(Locale.ROOT) + (decision.target() == null
                 ? "" : " " + decision.target().type());
@@ -181,9 +196,96 @@ public final class CombatGuard {
             return;
         }
         face(mc, target);
-        if (mc.player.distanceTo(target) <= ATTACK_RANGE && mc.player.getAttackStrengthScale(0.5F) >= 0.95F) {
+        double distance = mc.player.distanceTo(target);
+        if (distance > ATTACK_RANGE && threat.ranged()) {
+            // Close the gap on a shooter instead of standing in the open and eating arrows.
+            approach(mc, target);
+            tickShield(mc, config, true);
+            return;
+        }
+        approach(mc, null);
+        if (now > dodgeUntilMs) clearStrafe();
+        boolean dodged = config.combatDodgeProjectiles && dodge(mc, now);
+        boolean ready = distance <= ATTACK_RANGE && mc.player.getAttackStrengthScale(0.5F) >= 0.95F && !dodged;
+        tickShield(mc, config, !ready && distance <= SHIELD_RANGE);
+        if (ready) {
+            releaseShield(mc);
             attack(mc, target);
         }
+    }
+
+    /** Walks towards {@code target}, or stops when it is null. */
+    private void approach(Minecraft mc, LivingEntity target) {
+        PlayerController controller = PlayerController.get();
+        controller.setForward(target != null);
+        controller.setSprinting(target != null);
+        controller.setBackward(false);
+    }
+
+    /**
+     * Side-steps an incoming arrow, trident or fireball for a few ticks. Returns true while the
+     * dodge is in progress, so the guard does not try to swing mid-step.
+     */
+    private boolean dodge(Minecraft mc, long now) {
+        if (dodgeUntilMs > now) return true;
+        for (Entity entity : mc.level.getEntities(mc.player, mc.player.getBoundingBox().inflate(PROJECTILE_SCAN))) {
+            boolean projectile = entity instanceof AbstractArrow
+                    || entity instanceof ThrownTrident
+                    || entity instanceof AbstractHurtingProjectile;
+            if (!projectile) continue;
+            Vec3 velocity = entity.getDeltaMovement();
+            if (velocity.lengthSqr() < 1.0E-4D) continue;
+            Vec3 toPlayer = mc.player.position().subtract(entity.position());
+            if (!ProjectileAim.incoming(velocity.x, velocity.y, velocity.z,
+                    toPlayer.x, toPlayer.y, toPlayer.z)) {
+                continue;
+            }
+            dodgeUntilMs = now + DODGE_MS;
+            strafeRight = !strafeRight;
+            PlayerController controller = PlayerController.get();
+            controller.setLeft(!strafeRight);
+            controller.setRight(strafeRight);
+            if (mc.player.onGround()) controller.setJumpOnce();
+            recordEvent("dodging");
+            return true;
+        }
+        return false;
+    }
+
+    private void clearStrafe() {
+        PlayerController controller = PlayerController.get();
+        controller.setLeft(false);
+        controller.setRight(false);
+    }
+
+    /** Holds a shield up while a threat is close but a swing is not ready yet. */
+    private void tickShield(Minecraft mc, NeuroConfig config, boolean want) {
+        if (!config.combatUseShield || !want) {
+            releaseShield(mc);
+            return;
+        }
+        if (mc.player.isBlocking()) return;
+        InteractionHand hand = shieldHand(mc);
+        if (hand == null) return;
+        mc.gameMode.useItem(mc.player, hand);
+        shieldRaised = true;
+    }
+
+    private static InteractionHand shieldHand(Minecraft mc) {
+        if (mc.player.getOffhandItem().getItem() instanceof ShieldItem) return InteractionHand.OFF_HAND;
+        if (mc.player.getMainHandItem().getItem() instanceof ShieldItem) return InteractionHand.MAIN_HAND;
+        return null;
+    }
+
+    private void releaseShield(Minecraft mc) {
+        if (!shieldRaised) return;
+        shieldRaised = false;
+        if (mc.player != null && mc.player.isBlocking()) mc.gameMode.releaseUsingItem(mc.player);
+    }
+
+    private static boolean isRanged(Mob mob) {
+        return mob instanceof AbstractSkeleton || mob instanceof Pillager
+                || mob instanceof Witch || mob instanceof Blaze;
     }
 
     private void retreat(Minecraft mc, NeuroConfig config, CombatPolicy.Threat threat, long now) {
@@ -384,7 +486,8 @@ public final class CombatGuard {
                     Math.max(0.0D, distance),
                     mob.getTarget() == mc.player,
                     mob instanceof Creeper,
-                    mc.player.hasLineOfSight(mob)));
+                    mc.player.hasLineOfSight(mob),
+                    isRanged(mob)));
         }
         lastThreats = List.copyOf(threats);
         return threats;

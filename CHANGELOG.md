@@ -13,6 +13,9 @@
 - The guard eats between fights below `combatEatHealth`, runs instead of trading hits at or below
   `combatFleeHealth`, wakes the player when a mob reaches the bed, and stands down for three
   seconds when it detects a swing the agent made itself.
+- Shooters inside `combatApproachRadius` are walked towards instead of traded with at range; the
+  guard raises a shield between swings (`combatUseShield`) and side-steps arrows, tridents and
+  fireballs (`combatDodgeProjectiles`).
 
 ## 2.1.2
 

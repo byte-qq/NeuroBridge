@@ -18,13 +18,13 @@ public final class CombatPolicy {
 
     /** A mob visible this tick. Distances are player-to-hitbox, not eye-to-eye. */
     public record Threat(int id, String type, double distance, boolean targetingPlayer,
-                         boolean creeper, boolean lineOfSight) {}
+                         boolean creeper, boolean lineOfSight, boolean ranged) {}
 
     /** Tunables mirrored from the mod config. */
     public record Limits(double engageRadius, double creeperRadius, double fleeHealth,
-                         double outnumberedHealth, int outnumberedCount) {
+                         double outnumberedHealth, int outnumberedCount, double approachRadius) {
         public static Limits defaults() {
-            return new Limits(3.2, 4.5, 8.0, 16.0, 3);
+            return new Limits(3.2, 4.5, 8.0, 16.0, 3, 12.0);
         }
     }
 
@@ -73,7 +73,18 @@ public final class CombatPolicy {
                 reachable.add(threat);
             }
         }
-        if (reachable.isEmpty()) return Decision.idle("no reachable threat");
+        if (reachable.isEmpty()) {
+            // A skeleton or pillager shooting from across the room is worth walking to,
+            // but only within approachRadius; the guard still never chases melee mobs.
+            for (Threat threat : hostile) {
+                if (threat.ranged() && threat.targetingPlayer() && threat.lineOfSight()
+                        && threat.distance() <= limits.approachRadius()) {
+                    return Decision.engage(threat,
+                            "approaching " + threat.type() + " at " + decimal(threat.distance()));
+                }
+            }
+            return Decision.idle("no reachable threat");
+        }
         Threat target = nearest(reachable);
         return Decision.engage(target, "engaging " + target.type() + " at " + decimal(target.distance()));
     }

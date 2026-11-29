@@ -34,6 +34,12 @@ public final class NeuroConfig {
     public double combatFleeHealth = 8.0;
     /** Below this health the guard eats while no threat is close. */
     public double combatEatHealth = 14.0;
+    /** Raise a shield while a threat is close but a swing is not ready. */
+    public boolean combatUseShield = true;
+    /** Side-step arrows, tridents and fireballs. */
+    public boolean combatDodgeProjectiles = true;
+    /** Shooters inside this radius are walked towards instead of traded with at range. */
+    public double combatApproachRadius = 12.0;
     /** At or below this health a crowd means retreat. */
     public double combatOutnumberedHealth = 16.0;
     /** Hard cap on one engagement; after this the guard stands down. */

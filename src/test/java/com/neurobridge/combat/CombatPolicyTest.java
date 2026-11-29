@@ -16,15 +16,15 @@ class CombatPolicyTest {
     private static final CombatPolicy.Limits LIMITS = CombatPolicy.Limits.defaults();
 
     private static CombatPolicy.Threat mob(String type, double distance, boolean targeting) {
-        return new CombatPolicy.Threat(1, type, distance, targeting, false, true);
+        return new CombatPolicy.Threat(1, type, distance, targeting, false, true, false);
     }
 
     private static CombatPolicy.Threat mob(int id, String type, double distance, boolean targeting) {
-        return new CombatPolicy.Threat(id, type, distance, targeting, false, true);
+        return new CombatPolicy.Threat(id, type, distance, targeting, false, true, false);
     }
 
     private static CombatPolicy.Threat creeper(double distance, boolean targeting) {
-        return new CombatPolicy.Threat(9, "creeper", distance, targeting, true, true);
+        return new CombatPolicy.Threat(9, "creeper", distance, targeting, true, true, false);
     }
 
     @Test
@@ -56,7 +56,7 @@ class CombatPolicyTest {
 
     @Test
     void doesNotChaseAndDoesNotFightThroughWalls() {
-        CombatPolicy.Threat behindWall = new CombatPolicy.Threat(1, "zombie", 3.0, true, false, false);
+        CombatPolicy.Threat behindWall = new CombatPolicy.Threat(1, "zombie", 3.0, true, false, false, false);
         assertEquals(CombatPolicy.Action.IDLE,
                 CombatPolicy.decide(List.of(behindWall), 20.0, LIMITS).action());
         assertEquals(CombatPolicy.Action.IDLE,
@@ -110,5 +110,27 @@ class CombatPolicyTest {
     void reasonsAreShortEnoughForAnEventLog() {
         String reason = CombatPolicy.decide(List.of(mob("zombie", 3.0, true)), 20.0, LIMITS).reason();
         assertTrue(reason.length() < 60, reason);
+    }
+
+    @Test
+    void walksTowardsAShooterThatIsTargetingFromAcrossTheRoom() {
+        CombatPolicy.Threat skeleton = new CombatPolicy.Threat(4, "skeleton", 9.0, true, false, true, true);
+        CombatPolicy.Decision decision = CombatPolicy.decide(List.of(skeleton), 20.0, LIMITS);
+        assertEquals(CombatPolicy.Action.ENGAGE, decision.action());
+        assertTrue(decision.reason().startsWith("approaching"));
+    }
+
+    @Test
+    void doesNotWalkTowardsAMeleeMobOutOfReach() {
+        CombatPolicy.Threat zombie = new CombatPolicy.Threat(5, "zombie", 9.0, true, false, true, false);
+        assertEquals(CombatPolicy.Action.IDLE,
+                CombatPolicy.decide(List.of(zombie), 20.0, LIMITS).action());
+    }
+
+    @Test
+    void doesNotWalkTowardsAShooterPastTheApproachRadius() {
+        CombatPolicy.Threat skeleton = new CombatPolicy.Threat(6, "skeleton", 14.0, true, false, true, true);
+        assertEquals(CombatPolicy.Action.IDLE,
+                CombatPolicy.decide(List.of(skeleton), 20.0, LIMITS).action());
     }
 }
