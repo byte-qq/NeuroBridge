@@ -34,11 +34,26 @@ public final class NeuroBridgeMod {
         ScriptEngine.get().initialize();
         BaritoneBridge.isNativeAvailable();
         BaritoneBridge.applyConfiguredTimeouts();
+        reportBaritone();
         NeuroConfig cfg = NeuroConfig.get();
         if (cfg.mcpEnabled) {
             McpServer.get().start(cfg.mcpHost, cfg.mcpPort);
         }
         LOGGER.info("NeuroBridge initialized.");
+    }
+
+    /**
+     * Baritone is a requirement, not an optional extra: mine, build, farm, explore and follow are
+     * all its processes, and the combat guard defers to its routeing when it is not fighting. Saying
+     * so at startup turns a pile of {@code baritone_unavailable} answers later into one clear line.
+     */
+    private static void reportBaritone() {
+        if (BaritoneBridge.isAnyAvailable()) {
+            LOGGER.info("NeuroBridge: Baritone is available.");
+        } else {
+            LOGGER.error("NeuroBridge: Baritone was not found. Navigation tools will answer "
+                    + "baritone_unavailable until baritone-1.10.x for Forge 1.20.1 is installed.");
+        }
     }
 
     @SubscribeEvent

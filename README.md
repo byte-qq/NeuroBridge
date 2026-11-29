@@ -1,12 +1,12 @@
 # NeuroBridge
 
-Client-side Minecraft automation for Forge 1.20.1, designed for AI agents to inspect and control the game through MCP. It also supports Rhino JavaScript and optional Baritone navigation.
+Client-side Minecraft automation for Forge 1.20.1, designed for AI agents to inspect and control the game through MCP. It also supports Rhino JavaScript, and its navigation runs on Baritone.
 
 Created by **byte-qq**, **Gemini** & **OpenAI Codex** · MIT License
 
 ## Install
 
-Put the NeuroBridge JAR and Rhino in your instance’s `mods/` folder. Rhino must be the 1.20.1 build; the exact version this mod is compiled against is pinned as `deps.rhino` in `gradle.properties`. Baritone is optional. The MCP server starts on `127.0.0.1:25566` and uses newline-delimited JSON-RPC over TCP.
+Put the NeuroBridge JAR, Rhino and Baritone in your instance’s `mods/` folder. Rhino must be the 1.20.1 build; the exact version this mod is compiled against is pinned as `deps.rhino` in `gradle.properties`. Baritone 1.10.x is required, not optional: it is the navigation engine behind `mine`, `build`, `farm`, `explore` and `follow`, and the safe routeing the rest of the mod leans on. A missing install is logged at startup, and `health` already reports `baritoneAvailable: false` instead of failing every navigation call one by one. The MCP server starts on `127.0.0.1:25566` and uses newline-delimited JSON-RPC over TCP.
 
 > The listener carries MCP JSON-RPC messages over a raw TCP socket, which is not one of the two standard MCP transports (stdio and Streamable HTTP). A desktop MCP client cannot connect to it directly; it needs a small stdio↔TCP bridge. The supported interface for now is the MCP methods themselves: `initialize`, `ping`, `tools/list`, `tools/call`.
 
@@ -86,7 +86,9 @@ Reads do not return a result object. They throw `Error` and end the message with
 
 ### Baritone
 
-Baritone is optional, and `br.mode()` reports how NeuroBridge reached it: `"native"` (API present), `"chat_fallback"` (chat commands only), or `"none"`. Most calls report whether the request was accepted, not whether it succeeded, so navigation is verified with `br.waitUntil()`.
+Baritone is a requirement of this mod, not an optional extra. It is the navigation engine: `mine`, `build`, `farm`, `explore`, `follow` and every `goto` are its processes, it keeps routes off lava and cliffs, and the combat guard hands routeing back to it as soon as a fight ends. Without it the mod still loads, because a Baritone distribution can be a plain library jar that Forge does not see as a mod, but navigation answers `baritone_unavailable`, startup logs the reason, and `health` reports `baritoneAvailable: false`.
+
+`br.mode()` reports how NeuroBridge reached it: `"native"` (API present), `"chat_fallback"` (chat commands only), or `"none"`. Most calls report whether the request was accepted, not whether it succeeded, so navigation is verified with `br.waitUntil()`.
 
 | Group | Methods |
 | --- | --- |

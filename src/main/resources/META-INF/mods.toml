@@ -29,3 +29,22 @@ mandatory = true
 versionRange = "[0,)"
 ordering = "NONE"
 side = "CLIENT"
+
+# Baritone is required to navigate: mine, build, farm, explore and follow are its processes, and the
+# combat guard hands routeing back to it between fights. It still cannot be a mandatory dependency,
+# because some distributions ship it as a plain library jar without mods.toml - Forge then does not
+# know it as a mod at all, and a mandatory entry would stop the game from loading. Ordering is
+# declared so a normal mod install loads first; absence is reported at startup and in health.
+[[dependencies.${mod_id}]]
+modId = "baritone"
+mandatory = false
+versionRange = "[1.9,)"
+ordering = "AFTER"
+side = "CLIENT"
+
+[[dependencies.${mod_id}]]
+modId = "baritones"
+mandatory = false
+versionRange = "[1.9,)"
+ordering = "AFTER"
+side = "CLIENT"

@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Baritone is now stated as a requirement instead of an optional extra. It is the navigation engine
+  (`mine`, `build`, `farm`, `explore`, `follow`), it keeps routes off lava and cliffs, and the guard
+  hands routeing back to it between fights, so advertising the mod as working without it was wrong.
+  `mods.toml` declares load ordering after `baritone`/`baritones`, and startup logs one clear line
+  when it is missing. It is not a mandatory dependency because some Baritone distributions ship as a
+  plain library jar that Forge does not see as a mod, and a mandatory entry would stop the game from
+  loading for those users.
+
 ## 2.2.1
 
 A patch about the guard's own feet. Baritone keeps its routes off lava and cliffs, but the guard
