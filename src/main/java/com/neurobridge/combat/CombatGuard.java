@@ -11,6 +11,9 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.entity.ai.attributes.AttributeModifier;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Mob;
@@ -84,6 +87,8 @@ public final class CombatGuard {
     private long cooldownUntilMs = 0L;
     private boolean baritonePaused = false;
     private PlayerController.MovementSnapshot savedMovement;
+    private int slotBeforeCombat = -1;
+    private String chosenWeapon = "";
     private volatile int kills = 0;
     private volatile int dodges = 0;
     private volatile int projectiles = 0;
@@ -563,7 +568,10 @@ public final class CombatGuard {
     }
 
     private void begin(State next, CombatPolicy.Threat threat, long now, String message) {
-        if (state == State.IDLE) savedMovement = PlayerController.get().snapshotMovement();
+        if (state == State.IDLE) {
+            savedMovement = PlayerController.get().snapshotMovement();
+            chooseWeapon(Minecraft.getInstance());
+        }
         state = next;
         targetId = threat.id();
         targetType = threat.type();
@@ -578,6 +586,31 @@ public final class CombatGuard {
         recordEvent(message);
     }
 
+    private void chooseWeapon(Minecraft mc) {
+        var player = mc.player;
+        slotBeforeCombat = player.getInventory().selected;
+        chosenWeapon = BuiltInRegistries.ITEM.getKey(player.getMainHandItem().getItem()).toString();
+        if (player.isUsingItem() || player.swinging) return;
+        double[] damage = new double[9];
+        for (int i = 0; i < damage.length; i++) {
+            var modifiers = player.getInventory().getItem(i).getAttributeModifiers(EquipmentSlot.MAINHAND).get(Attributes.ATTACK_DAMAGE);
+            double base = player.getAttributeBaseValue(Attributes.ATTACK_DAMAGE);
+            for (AttributeModifier modifier : modifiers) if (modifier.getOperation() == AttributeModifier.Operation.ADDITION) base += modifier.getAmount();
+            double total = base;
+            for (AttributeModifier modifier : modifiers) if (modifier.getOperation() == AttributeModifier.Operation.MULTIPLY_BASE) total += base * modifier.getAmount();
+            for (AttributeModifier modifier : modifiers) if (modifier.getOperation() == AttributeModifier.Operation.MULTIPLY_TOTAL) total *= 1 + modifier.getAmount();
+            damage[i] = total;
+        }
+        player.getInventory().selected = WeaponChoice.best(damage, slotBeforeCombat);
+        chosenWeapon = BuiltInRegistries.ITEM.getKey(player.getMainHandItem().getItem()).toString();
+    }
+
+    private void restoreWeapon() {
+        Minecraft mc = Minecraft.getInstance();
+        if (slotBeforeCombat >= 0 && mc.player != null) mc.player.getInventory().selected = slotBeforeCombat;
+        slotBeforeCombat = -1;
+        chosenWeapon = "";
+    }
     private void targetLost(String reason) {
         targetId = -1;
         targetType = "";
@@ -593,6 +626,7 @@ public final class CombatGuard {
     private void standDown(String reason) {
         stopEating();
         releaseShield();
+        restoreWeapon();
         projectiles = 0;
         if (state == State.IDLE && !baritonePaused) return;
         boolean wasActive = state != State.IDLE;
@@ -610,6 +644,8 @@ public final class CombatGuard {
     }
 
     private void reset() {
+        slotBeforeCombat = -1;
+        chosenWeapon = "";
         savedMovement = null;
         stopEating();
         releaseShield();
@@ -632,6 +668,7 @@ public final class CombatGuard {
     private void fail(Throwable failure) {
         lastError = failure.getClass().getSimpleName()
                 + (failure.getMessage() == null ? "" : ": " + failure.getMessage());
+        restoreWeapon();
         savedMovement = null;
         LOGGER.error("Combat guard failed and released control", failure);
         state = State.ERROR;
@@ -753,6 +790,7 @@ public final class CombatGuard {
         JsonObject out = new JsonObject();
         out.addProperty("mode", NeuroConfig.get().combatMode);
         out.addProperty("state", state.name().toLowerCase(Locale.ROOT));
+        if (!chosenWeapon.isEmpty()) out.addProperty("weapon", chosenWeapon);
         if (targetId >= 0) {
             out.addProperty("targetId", targetId);
             out.addProperty("targetType", targetType);
