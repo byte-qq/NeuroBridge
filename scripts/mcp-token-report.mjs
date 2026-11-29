@@ -107,7 +107,7 @@ function report({ toolList, calls, label }) {
     console.log(`\ntools/list: ${toolList.tools.length} tools, ${toolChars} chars, ` +
         `~${Math.ceil(toolChars * TEXT_TOKENS_PER_CHAR)} tokens on every request\n`);
 
-    const aliases = toolList.tools.filter(tool => tool.description?.startsWith('Legacy.'));
+    const aliases = toolList.tools.filter(tool => tool.description?.startsWith('Use '));
     if (aliases.length > 0) {
         const sizes = aliases.map(tool => JSON.stringify(tool).length);
         console.log(`${toolList.tools.length - aliases.length} primary tools, ${aliases.length} aliases: ` +

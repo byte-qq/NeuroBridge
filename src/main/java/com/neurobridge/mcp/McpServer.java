@@ -306,7 +306,7 @@ public final class McpServer {
                 if (this == COMBAT && choice.equals("advisory")) continue;
                 JsonObject input = schema();
                 input.add("properties", new JsonObject()); // Extra properties are allowed by default.
-                tools.add(tool(verb(choice), "Legacy. Use " + name + ".", input));
+                tools.add(tool(verb(choice), "Use " + name + ".", input));
             }
         }
     }
@@ -326,32 +326,32 @@ public final class McpServer {
     static JsonArray buildToolsList() {
         JsonArray t = new JsonArray();
         t.add(tool("script/eval", "Run JS (mc.*, br.*).", schema(prop("code", "string", true))));
-        t.add(tool("script/evalAsync", "Start JS in background.", schema(prop("code", "string", true))));
-        t.add(tool("script/status", "Script result, logs and telemetry.", schema()));
-        t.add(tool("script/watch", "Wait for script or warning, stall or damage.", schema(
+        t.add(tool("script/evalAsync", "Start async JS.", schema(prop("code", "string", true))));
+        t.add(tool("script/status", "Result, logs, telemetry.", schema()));
+        t.add(tool("script/watch", "Wait for script or trigger.", schema(
                 prop("timeoutSeconds", "number", false, "", 30),
                 prop("stallSeconds", "number", false, "0 disables", 5),
                 prop("watchWarnings", "boolean", false, "", true),
-                prop("watchDamage", "boolean", false, "Unexpected >=2 HP", false))));
+                prop("watchDamage", "boolean", false, ">=2 HP", false))));
         t.add(tool("script/abort", "Abort script.", schema()));
-        t.add(tool("status", "Quick player, threats, inventory and guard status.", schema()));
-        t.add(tool("health", "Client and guard summary.", schema()));
+        t.add(tool("status", "Player, threats, items, guard.", schema()));
+        t.add(tool("health", "Client and guard.", schema()));
         t.add(tool("gui/screenshot", "PNG and dimensions; base64 is legacy.", schema(
                 prop("grid", "boolean", false, "Framebuffer grid", true),
                 prop("maxWidth", "integer", false, "1-1920 px", 960),
                 prop("format", "string", false, "image|base64", "image"))));
         t.add(tool("wait", "Sleep.", schema(prop("seconds", "number", false))));
-        t.add(tool("player/eat", "Eat and restore slot.", schema(
-                prop("item", "string", false, "ID, name or slot 0-35"),
-                prop("allowPullFromInv", "boolean", false, "Pull from inventory", true))));
-        t.add(tool("player/sleep", "Find a bed and sleep.", schema(
+        t.add(tool("player/eat", "Eat; restore slot.", schema(
+                prop("item", "string", false, "ID/name/slot 0-35"),
+                prop("allowPullFromInv", "boolean", false, "Pull food", true))));
+        t.add(tool("player/sleep", "Sleep in bed.", schema(
                 prop("radius", "integer", false, "Blocks", 32),
-                prop("walk", "boolean", false, "Walk if needed", true))));
-        t.add(tool("player/attackHostile", "Melee nearest hostile.", schema(
+                prop("walk", "boolean", false, "Auto-walk", true))));
+        t.add(tool("player/attackHostile", "Melee hostile.", schema(
                 prop("range", "number", false, "Blocks", 4.2))));
-        t.add(tool("inv/refill", "Swap inventory item into hotbar.", schema(
-                prop("slot", "integer", true, "Hotbar 0-8"),
-                prop("item", "string", false, "ID; omit for current"))));
+        t.add(tool("inv/refill", "Refill hotbar.", schema(
+                prop("slot", "integer", true, "0-8"),
+                prop("item", "string", false, "ID or current"))));
         t.add(tool("baritone/goto", "Walk to block; wait for arrival, timeout or stall.", schema(
                 prop("x", "integer", true),
                 prop("y", "integer", true),
@@ -359,14 +359,14 @@ public final class McpServer {
                 prop("radius", "integer", false, "Blocks", 2),
                 prop("timeoutSeconds", "number", false, "Below eval timeout", 60),
                 prop("stallSeconds", "number", false, "0 disables", 5),
-                prop("keepRunning", "boolean", false, "Return immediately", false))));
-        t.add(tool("baritone/status", "Baritone process, state, ETA and warnings.", schema()));
-        t.add(tool("baritone/command", "Start a Baritone command; report acceptance.", schema(
+                prop("keepRunning", "boolean", false, "Detach", false))));
+        t.add(tool("baritone/status", "Process, state, ETA, warnings.", schema()));
+        t.add(tool("baritone/command", "Dispatch; report acceptance.", schema(
                 prop("command", "string", true, "Omit #"))));
-        t.add(tool("baritone/watch", "Wait for Baritone to stop, fail, pause or time out.", schema(
+        t.add(tool("baritone/watch", "Wait for exit, failure, pause or timeout.", schema(
                 prop("timeoutSeconds", "number", false, "Below eval timeout", 60))));
-        t.add(tool("world/snapshot", "Player, nearby mobs, stations and inventory.", schema()));
-        t.add(tool("inv/craftRecipe", "Craft by item ID using book or grid.", schema(
+        t.add(tool("world/snapshot", "Player, mobs, stations, items.", schema()));
+        t.add(tool("inv/craftRecipe", "Craft via book or grid.", schema(
                 prop("item", "string", true, "Item ID"),
                 prop("count", "integer", false, "", 1),
                 prop("autoIntermediate", "boolean", false, "Craft planks/sticks", false))));
@@ -374,20 +374,20 @@ public final class McpServer {
                 prop("input", "string", true),
                 prop("count", "integer", false, "", 1),
                 prop("fuel", "string", false, "Fuel item ID"))));
-        t.add(tool("inv/furnaceTake", "Collect furnace output.", schema()));
-        t.add(tool("inv/furnaceStatus", "Furnace slots and progress.", schema()));
+        t.add(tool("inv/furnaceTake", "Collect output.", schema()));
+        t.add(tool("inv/furnaceStatus", "Slots and progress.", schema()));
         t.add(tool("player/placeNear", "Place item nearby.", schema(
-                prop("item", "string", false, "ID; omit for held item"),
+                prop("item", "string", false, "ID or held item"),
                 prop("radius", "integer", false, "1-5 blocks", 3))));
-        t.add(tool("player/canInteract", "Check block reach and obstruction.", schema(
+        t.add(tool("player/canInteract", "Block reach and obstruction.", schema(
                 prop("x", "integer", true),
                 prop("y", "integer", true),
                 prop("z", "integer", true))));
         t.add(tool("player/lookForward", "Level the camera.", schema()));
-        t.add(tool("combat/status", "Guard threats and recent events.", schema()));
+        t.add(tool("combat/status", "Threats and events.", schema()));
         t.add(ToolGroup.COMBAT.definition("Set guard mode."));
-        t.add(ToolGroup.BARITONE.definition("Stop, pause or resume Baritone."));
-        t.add(ToolGroup.SIMULATE.definition("Send mouse or keyboard input.",
+        t.add(ToolGroup.BARITONE.definition("Control pathing."));
+        t.add(ToolGroup.SIMULATE.definition("Mouse and keyboard.",
                 prop("x", "integer", false, "Click/scroll X, px"),
                 prop("y", "integer", false, "Click/scroll Y, px"),
                 prop("xStart", "integer", false, "Drag start X, px"),
@@ -397,11 +397,11 @@ public final class McpServer {
                 prop("button", "string", false, "left|right|middle", "left"),
                 prop("clicks", "number", false, "Scroll delta"),
                 prop("key", "string", false, "Key name"),
-                prop("holdSeconds", "number", false, "Key hold seconds"),
-                prop("keys", "string", false, "Comma-separated combo"),
-                prop("text", "string", false, "Type/paste text"),
+                prop("holdSeconds", "number", false, "Hold seconds"),
+                prop("keys", "string", false, "Key combo"),
+                prop("text", "string", false, "Input text"),
                 prop("pressEnter", "boolean", false, "Submit text", false)));
-        t.add(ToolGroup.GUI.definition("Read or operate the current screen.",
+        t.add(ToolGroup.GUI.definition("Read or operate screen.",
                 prop("compact", "boolean", false, "Text, type, index", false),
                 prop("target", "string", false, "Button text/class"),
                 prop("text", "string", false, "List entry substring")));
