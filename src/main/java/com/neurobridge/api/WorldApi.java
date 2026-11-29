@@ -736,6 +736,11 @@ public final class WorldApi {
         return ScriptEngine.submitToGameThread(() -> SnapshotPayload.world(captureSnapshot(Integer.MAX_VALUE, true)));
     }
 
+    public static JsonObject agentStatusForMcp(java.util.function.Supplier<JsonObject> combat) {
+        return ScriptEngine.submitToGameThread(() -> SnapshotPayload.agent(
+                captureSnapshot(Integer.MAX_VALUE, false), combat.get()));
+    }
+
     private static JsonObject captureSnapshot(int mobLimit, boolean includeStations) {
         if (MC.level == null || MC.player == null) {
             throw new ApiFailure("no_world", "No world or player loaded");

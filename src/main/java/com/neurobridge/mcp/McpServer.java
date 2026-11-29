@@ -277,6 +277,7 @@ public final class McpServer {
                 prop("watchWarnings", "boolean", false, "", true),
                 prop("watchDamage", "boolean", false, "Unexpected >=2 HP", false))));
         t.add(tool("script/abort", "Abort script.", schema()));
+        t.add(tool("status", "Quick player, threats, inventory and guard status.", schema()));
         t.add(tool("health", "Client and guard summary.", schema()));
         t.add(tool("gui/screenshot", "PNG and dimensions; base64 is legacy.", schema(
                 prop("grid", "boolean", false, "Framebuffer grid", true),
@@ -407,6 +408,8 @@ public final class McpServer {
                     o.addProperty("aborted", stopped);
                     content.add(text(GSON.toJson(o)));
                 }
+                case "status" -> content.add(text(GSON.toJson(WorldApi.agentStatusForMcp(
+                        () -> CombatGuard.get().lineJson()))));
                 case "health" -> content.add(text(buildHealthJson()));
                 case "gui/screenshot" -> {
                     if (args.has("path")) {

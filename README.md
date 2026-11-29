@@ -72,7 +72,10 @@ Reads return their usual value on success. Expected failures return `{ok:false, 
 
 | MCP tool | Returns |
 | --- | --- |
+| `status` | Rounded player position and health, hunger, light, time, three nearest hostiles, inventory totals and guard mode/state/target. |
 | `world/snapshot` | Rounded player position and health, hunger, armor, light and time, nearby mobs, stations and combined inventory counts. |
+
+Use `status` for routine polling. `inventory.types` counts distinct item IDs and `inventory.count` counts individual items. `more` counts hostiles beyond the three shown.
 
 In MCP snapshots, `hostile` lists up to five nearest mobs within 16 blocks. `more` counts the other hostiles when present. `passive` groups mobs by ID with `count` and `nearest` distance in blocks. Empty arrays are omitted. Mob and inventory IDs omit the `minecraft:` namespace. Modded IDs retain their namespaces. Station positions are exact block coordinates. The JS method `mc.world.getSnapshot()` keeps its original shape and precision.
 

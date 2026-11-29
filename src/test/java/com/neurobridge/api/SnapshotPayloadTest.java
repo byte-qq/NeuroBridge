@@ -7,6 +7,24 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class SnapshotPayloadTest {
+    @Test void agentStatusOnlyIncludesPollingFields() {
+        JsonObject snapshot = JsonParser.parseString("""
+                {"pos":{"x":1.025,"y":64,"z":0},"hp":20,"hunger":20,"lightLevel":15,"phase":"day",
+                 "timeOfDay":0,"blocks":[],"passive":[],"hostile":[],
+                 "inventory":[{"id":"minecraft:bread","count":16},{"id":"minecraft:stick","count":4}]}
+                """).getAsJsonObject();
+        JsonObject guard = new JsonObject();
+        guard.addProperty("state", "idle");
+
+        JsonObject out = SnapshotPayload.agent(snapshot, guard);
+        assertEquals(2, out.getAsJsonObject("inventory").get("types").getAsInt());
+        assertEquals(20, out.getAsJsonObject("inventory").get("count").getAsInt());
+        assertEquals("idle", out.getAsJsonObject("combat").get("state").getAsString());
+        assertFalse(out.has("hostile"));
+        assertFalse(out.has("blocks"));
+        assertFalse(out.has("passive"));
+    }
+
     @Test void groupsPassiveMobsAndCapsNearestHostiles() {
         JsonObject snapshot = JsonParser.parseString("""
                 {"pos":{"x":-12.278,"y":63,"z":4.004},"hp":19.375,

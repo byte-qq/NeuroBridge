@@ -813,11 +813,16 @@ public final class CombatGuard {
         if (!text.equals(lastEvent)) recordEvent(text);
     }
 
-    public JsonObject summaryJson() {
+    public JsonObject lineJson() {
         JsonObject out = new JsonObject();
         out.addProperty("mode", NeuroConfig.get().combatMode);
         out.addProperty("state", state.name().toLowerCase(Locale.ROOT));
         if (targetId >= 0) out.addProperty("targetType", targetType);
+        return out;
+    }
+
+    public JsonObject summaryJson() {
+        JsonObject out = lineJson();
         out.addProperty("kills", kills);
         out.addProperty("threatCount", lastThreats.size());
         if (!lastEvent.isEmpty()) out.addProperty("lastEvent", lastEvent);

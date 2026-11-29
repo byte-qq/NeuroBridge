@@ -19,6 +19,25 @@ final class SnapshotPayload {
         return snapshot;
     }
 
+    static JsonObject agent(JsonObject snapshot, JsonObject combat) {
+        roundPlayer(snapshot);
+        capHostiles(snapshot, 3);
+        JsonObject out = new JsonObject();
+        for (String key : new String[]{"pos", "hp", "hunger", "timeOfDay", "phase", "lightLevel", "hostile", "more"}) {
+            if (snapshot.has(key)) out.add(key, snapshot.get(key));
+        }
+        JsonArray items = snapshot.getAsJsonArray("inventory");
+        JsonObject inventory = new JsonObject();
+        inventory.addProperty("types", items.size());
+        int count = 0;
+        for (var item : items) count += item.getAsJsonObject().get("count").getAsInt();
+        inventory.addProperty("count", count);
+        out.add("inventory", inventory);
+        out.add("combat", combat);
+        omitEmptyArrays(out, "hostile");
+        return out;
+    }
+
     private static void roundPlayer(JsonObject snapshot) {
         JsonObject pos = snapshot.getAsJsonObject("pos");
         for (String axis : new String[]{"x", "y", "z"}) {
