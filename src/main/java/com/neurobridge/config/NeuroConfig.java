@@ -24,6 +24,18 @@ public final class NeuroConfig {
      * 1000 ms still gives pathing a fair chance. Use 0 to leave Baritone's value untouched.
      */
     public int baritoneFailureTimeoutMs = 1000;
+    /** "auto" fights, "advisory" only reports threats, "off" does nothing. */
+    public String combatMode = "auto";
+    /** A mob is fought only within this distance, which keeps the guard from chasing. */
+    public double combatEngageRadius = 3.2;
+    /** Creepers are not worth melee: back away inside this radius. */
+    public double combatCreeperRadius = 4.5;
+    /** At or below this health the guard backs off instead of fighting. */
+    public double combatFleeHealth = 8.0;
+    /** At or below this health a crowd means retreat. */
+    public double combatOutnumberedHealth = 16.0;
+    /** Hard cap on one engagement; after this the guard stands down. */
+    public int combatMaxSeconds = 10;
     public boolean allowBreak = true;
     public boolean allowPlace = true;
     public boolean quietChat = false;

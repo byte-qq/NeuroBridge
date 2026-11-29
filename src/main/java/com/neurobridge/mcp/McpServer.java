@@ -4,6 +4,7 @@ import com.google.gson.*;
 import com.mojang.logging.LogUtils;
 import com.neurobridge.NeuroBridgeMod;
 import com.neurobridge.api.GuiApi;
+import com.neurobridge.combat.CombatGuard;
 import com.neurobridge.config.NeuroConfig;
 import com.neurobridge.control.InputInjector;
 import com.neurobridge.script.BaritoneBridge;
@@ -352,6 +353,9 @@ public final class McpServer {
                 prop("y", "integer", "Block y", true),
                 prop("z", "integer", "Block z", true))));
         t.add(tool("player/lookForward", "Reset the view pitch to the horizon so screenshots are informative.", schema(prop("_", "string", "Unused", false))));
+        t.add(tool("combat/status", "Report the automatic self-defence state: mode, state, target, kills and the last events.", schema(prop("_", "string", "Unused", false))));
+        t.add(tool("combat/on", "Enable automatic self-defence (mode auto).", schema(prop("_", "string", "Unused", false))));
+        t.add(tool("combat/off", "Disable automatic self-defence; scripts keep full control.", schema(prop("_", "string", "Unused", false))));
         return t;
     }
 
@@ -624,6 +628,15 @@ public final class McpServer {
                 }
                 case "player/lookForward" -> content.add(text(
                         ScriptEngine.get().evalMcpSync("JSON.stringify(mc.player.lookForward())")));
+                case "combat/status" -> content.add(text(GSON.toJson(CombatGuard.get().statusJson())));
+                case "combat/on", "combat/off" -> {
+                    NeuroConfig config = NeuroConfig.get();
+                    config.combatMode = name.equals("combat/on") ? "auto" : "off";
+                    boolean saved = NeuroConfig.save();
+                    JsonObject status = CombatGuard.get().statusJson();
+                    status.addProperty("saved", saved);
+                    content.add(text(GSON.toJson(status)));
+                }
                 default -> {
                     isError = true;
                     content.add(text("Unknown tool: " + name));
@@ -692,6 +705,7 @@ public final class McpServer {
             h.addProperty("screenPaused", mc.screen != null && mc.screen.isPauseScreen());
             h.addProperty("windowFocused", mc.isWindowActive());
             h.addProperty("clientTicks", ScriptEngine.get().getClientTicks());
+            h.add("combat", CombatGuard.get().statusJson());
             h.addProperty("baritoneNative", BaritoneBridge.isNativeAvailable());
             h.addProperty("baritoneAvailable", BaritoneBridge.isAnyAvailable());
             h.addProperty("scriptRunning", ScriptEngine.get().isRunning());

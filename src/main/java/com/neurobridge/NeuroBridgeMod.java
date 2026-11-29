@@ -1,6 +1,7 @@
 package com.neurobridge;
 
 import com.mojang.logging.LogUtils;
+import com.neurobridge.combat.CombatGuard;
 import com.neurobridge.command.NeuroCommand;
 import com.neurobridge.config.NeuroConfig;
 import com.neurobridge.control.PlayerController;
@@ -52,6 +53,7 @@ public final class NeuroBridgeMod {
             ScriptEngine.get().onClientTick();
             PlayerController.get().onClientTick();
             TelemetryTracker.get().onClientTick();
+            CombatGuard.get().onClientTick();
         } else {
             ScriptEngine.get().onClientTickEnd();
         }

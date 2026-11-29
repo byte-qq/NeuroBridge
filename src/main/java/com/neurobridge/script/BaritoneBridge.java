@@ -843,6 +843,34 @@ public final class BaritoneBridge {
         });
     }
 
+    /**
+     * Sends a command without touching navigation ownership. The combat guard pauses and resumes
+     * tasks from the client tick, where claiming navigation would clear a running script's claim.
+     */
+    public static boolean runQuietCommand(String command) {
+        Object br = getPrimaryBaritone();
+        if (br == null) return false;
+        return ScriptEngine.submitToGameThread(() -> {
+            try {
+                Object manager = br.getClass().getMethod("getCommandManager").invoke(br);
+                return Boolean.TRUE.equals(manager.getClass()
+                        .getMethod("execute", String.class).invoke(manager, command));
+            } catch (Exception | LinkageError e) {
+                lastBaritoneError = describeException(e);
+                LOGGER.warn("Quiet Baritone command '{}' failed: {}", command, lastBaritoneError);
+                return false;
+            }
+        });
+    }
+
+    public static boolean pauseTaskQuiet() {
+        return runQuietCommand("pause");
+    }
+
+    public static boolean resumeTaskQuiet() {
+        return runQuietCommand("resume");
+    }
+
     public static boolean command(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         String raw = cx.toString(args[0]).trim();
         trackCommandState(raw);

@@ -1,5 +1,6 @@
 package com.neurobridge.control;
 
+import com.neurobridge.combat.CombatGuard;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.Input;
 import net.minecraft.client.player.LocalPlayer;
@@ -83,6 +84,9 @@ public final class PlayerController {
 
     public void startBreaking(BlockPos pos, Direction dir) {
         requireWorld();
+        // The combat guard owns rotation and attacks while it is fighting; a script must not
+        // keep mining behind its back. The call reports blocked/timeout instead of desyncing.
+        if (CombatGuard.get().blocksActions()) return;
         this.breakingPos = pos;
         this.breakingDir = dir;
         this.breaking = true;
@@ -98,6 +102,7 @@ public final class PlayerController {
 
     public void startUseItem() {
         requireWorld();
+        if (CombatGuard.get().blocksActions()) return;
         this.usingItem = true;
         this.useJustStarted = true;
     }
