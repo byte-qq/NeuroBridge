@@ -68,7 +68,7 @@ Every mutating call returns `{ok, reason, ...}`. `ok` is `true` on success and `
 
 Reads return their usual value on success. Expected failures return `{ok:false, reason, detail}`; check `result.ok === false` before treating an object as a successful read. Malformed calls and programming errors can still throw.
 
-- `mc.player` and `mc.world` cover player actions and world queries. Use `br.gotoNear()` and `br.waitUntil()` for navigation, `br.version()` for the installed Baritone mod version, and `br.mode()` for `"native"`, `"chat_fallback"`, or `"none"`. MCP clients can discover tools with `tools/list`.
+- `mc.player` and `mc.world` cover player actions and world queries. Use `br.gotoNear()` and `br.waitUntil()` for navigation, `br.version()` for the installed Baritone mod version, and `br.mode()` for `"native"`, `"chat_fallback"`, or `"none"`. MCP clients can discover tools with `tools/list`. The catalog is the same throughout a session. A call to an unknown tool returns `{ok:false, reason:"unknown_tool", detail, closest}` with up to three suggested names.
 
 | MCP tool | Returns |
 | --- | --- |

@@ -25,6 +25,8 @@ import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.HashSet;
+import java.util.List;
+import java.util.stream.StreamSupport;
 import java.util.Set;
 import java.util.concurrent.*;
 
@@ -35,6 +37,10 @@ public final class McpServer {
     private static final String MCP_PROTOCOL_VERSION = "2024-11-05";
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final Gson GSON = new GsonBuilder().disableHtmlEscaping().create();
+    private static final JsonArray TOOL_LIST = buildToolsList();
+    private static final List<String> TOOL_NAMES = StreamSupport.stream(TOOL_LIST.spliterator(), false)
+            .map(tool -> tool.getAsJsonObject().get("name").getAsString())
+            .toList();
     private static final McpServer INSTANCE = new McpServer();
 
     private final ScreenshotCapture screenshots = ScreenshotCapture.get();
@@ -230,7 +236,7 @@ public final class McpServer {
                 }
                 case "tools/list" -> {
                     JsonObject r = new JsonObject();
-                    r.add("tools", buildToolsList());
+                    r.add("tools", TOOL_LIST);
                     JsonObject meta = new JsonObject();
                     meta.addProperty("neurobridge/protocolVersion", MCP_PROTOCOL_VERSION);
                     r.add("_meta", meta);
@@ -664,8 +670,12 @@ public final class McpServer {
                     content.add(text(GSON.toJson(status)));
                 }
                 default -> {
-                    isError = true;
-                    content.add(text("Unknown tool: " + name));
+                    JsonObject unknown = new JsonObject();
+                    unknown.addProperty("ok", false);
+                    unknown.addProperty("reason", "unknown_tool");
+                    unknown.addProperty("detail", "Unknown tool: " + name);
+                    unknown.add("closest", GSON.toJsonTree(ToolNames.closest(name, TOOL_NAMES)));
+                    content.add(text(GSON.toJson(unknown)));
                 }
             }
         } catch (ScriptEngine.BusyException busy) {
