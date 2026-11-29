@@ -1,5 +1,7 @@
 package com.neurobridge.api;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
 import com.mojang.logging.LogUtils;
 import com.neurobridge.script.ScriptEngine;
 import dev.latvian.mods.rhino.Context;
@@ -727,82 +729,93 @@ public final class WorldApi {
     }
 
     public static Scriptable getSnapshot(Context cx, Scriptable scope, Object[] args, Function fn) {
-        return ApiRead.read(cx, () -> {
-            if (MC.level == null || MC.player == null) {
-                throw new ApiFailure("no_world", "No world or player loaded");
-            }
-            var player = MC.player;
-            var level = MC.level;
-            long dayTime = level.getDayTime();
-            Scriptable snapshot = cx.newObject(scope);
-            snapshot.put(cx, "pos", snapshot, snapshotPosition(cx, scope, player.position()));
-            snapshot.put(cx, "hp", snapshot, player.getHealth());
-            snapshot.put(cx, "hunger", snapshot, player.getFoodData().getFoodLevel());
-            snapshot.put(cx, "armor", snapshot, player.getArmorValue());
-            int skyLight = level.getBrightness(net.minecraft.world.level.LightLayer.SKY, player.blockPosition());
-            int blockLight = level.getBrightness(net.minecraft.world.level.LightLayer.BLOCK, player.blockPosition());
-            int darkening = DayCycle.skyDarkening(level.dimensionType().timeOfDay(dayTime),
-                    level.getRainLevel(1.0f), level.getThunderLevel(1.0f));
-            snapshot.put(cx, "lightLevel", snapshot, Math.max(blockLight, skyLight - darkening));
-            snapshot.put(cx, "skyLight", snapshot, skyLight);
-            snapshot.put(cx, "blockLight", snapshot, blockLight);
-            snapshot.put(cx, "skyDarkening", snapshot, darkening);
-            snapshot.put(cx, "timeOfDay", snapshot, DayCycle.timeOfDay(dayTime));
-            snapshot.put(cx, "phase", snapshot, DayCycle.phase(dayTime));
-
-            NativeArray hostile = (NativeArray) cx.newArray(scope, 0);
-            NativeArray passive = (NativeArray) cx.newArray(scope, 0);
-            var nearby = level.getEntities(player, player.getBoundingBox().inflate(16),
-                    e -> (e instanceof Enemy || e instanceof Mob) && e.isAlive() && player.distanceToSqr(e) <= 256);
-            nearby.sort(Comparator.comparingDouble(player::distanceToSqr));
-            for (int i = 0; i < Math.min(20, nearby.size()); i++) {
-                Entity entity = nearby.get(i);
-                Scriptable entry = cx.newObject(scope);
-                entry.put(cx, "id", entry, BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).toString());
-                entry.put(cx, "distance", entry, player.distanceTo(entity));
-                NativeArray group = entity instanceof Enemy ? hostile : passive;
-                group.put(cx, (int) group.getLength(), group, entry);
-            }
-            snapshot.put(cx, "hostile", snapshot, hostile);
-            snapshot.put(cx, "passive", snapshot, passive);
-
-            List<BlockPos> stations = findMatchingBlocksList(state -> {
-                Block block = state.getBlock();
-                return block instanceof CraftingTableBlock || block instanceof AbstractFurnaceBlock
-                        || block instanceof BedBlock || block instanceof ChestBlock;
-            }, 12, 20);
-            NativeArray blocks = (NativeArray) cx.newArray(scope, 0);
-            for (BlockPos pos : stations) {
-                Scriptable entry = cx.newObject(scope);
-                entry.put(cx, "id", entry, blockId(level.getBlockState(pos).getBlock()));
-                entry.put(cx, "pos", entry, snapshotPosition(cx, scope, Vec3.atLowerCornerOf(pos)));
-                blocks.put(cx, (int) blocks.getLength(), blocks, entry);
-            }
-            snapshot.put(cx, "blocks", snapshot, blocks);
-
-            Map<String, Integer> totals = new TreeMap<>();
-            var inventory = player.getInventory();
-            for (int i = 0; i < inventory.getContainerSize(); i++) {
-                ItemStack stack = inventory.getItem(i);
-                if (!stack.isEmpty()) totals.merge(BuiltInRegistries.ITEM.getKey(stack.getItem()).toString(), stack.getCount(), Integer::sum);
-            }
-            NativeArray items = (NativeArray) cx.newArray(scope, 0);
-            totals.forEach((id, count) -> {
-                Scriptable entry = cx.newObject(scope);
-                entry.put(cx, "id", entry, id);
-                entry.put(cx, "count", entry, count);
-                items.put(cx, (int) items.getLength(), items, entry);
-            });
-            snapshot.put(cx, "inventory", snapshot, items);
-            return snapshot;
-        });
+        return (Scriptable) ApiRead.toJs(cx, scope, ApiRead.read(cx, () -> captureSnapshot(20, true)));
     }
 
-    private static Scriptable snapshotPosition(Context cx, Scriptable scope, Vec3 pos) {
-        Scriptable result = cx.newObject(scope);
-        result.put(cx, "x", result, pos.x);
-        result.put(cx, "y", result, pos.y);
-        result.put(cx, "z", result, pos.z);
+    public static JsonObject snapshotForMcp() {
+        return ScriptEngine.submitToGameThread(() -> SnapshotPayload.world(captureSnapshot(Integer.MAX_VALUE, true)));
+    }
+
+    public static JsonObject agentStatusForMcp(java.util.function.Supplier<JsonObject> combat) {
+        return ScriptEngine.submitToGameThread(() -> SnapshotPayload.agent(
+                captureSnapshot(Integer.MAX_VALUE, false), combat.get()));
+    }
+
+    private static JsonObject captureSnapshot(int mobLimit, boolean includeStations) {
+        if (MC.level == null || MC.player == null) {
+            throw new ApiFailure("no_world", "No world or player loaded");
+        }
+        var player = MC.player;
+        var level = MC.level;
+        long dayTime = level.getDayTime();
+        JsonObject snapshot = new JsonObject();
+        snapshot.add("pos", snapshotPosition(player.position()));
+        snapshot.addProperty("hp", player.getHealth());
+        snapshot.addProperty("hunger", player.getFoodData().getFoodLevel());
+        snapshot.addProperty("armor", player.getArmorValue());
+        int skyLight = level.getBrightness(net.minecraft.world.level.LightLayer.SKY, player.blockPosition());
+        int blockLight = level.getBrightness(net.minecraft.world.level.LightLayer.BLOCK, player.blockPosition());
+        int darkening = DayCycle.skyDarkening(level.dimensionType().timeOfDay(dayTime),
+                level.getRainLevel(1.0f), level.getThunderLevel(1.0f));
+        snapshot.addProperty("lightLevel", Math.max(blockLight, skyLight - darkening));
+        snapshot.addProperty("skyLight", skyLight);
+        snapshot.addProperty("blockLight", blockLight);
+        snapshot.addProperty("skyDarkening", darkening);
+        snapshot.addProperty("timeOfDay", DayCycle.timeOfDay(dayTime));
+        snapshot.addProperty("phase", DayCycle.phase(dayTime));
+
+        JsonArray hostile = new JsonArray();
+        JsonArray passive = new JsonArray();
+        var nearby = level.getEntities(player, player.getBoundingBox().inflate(16),
+                e -> (e instanceof Enemy || e instanceof Mob) && e.isAlive() && player.distanceToSqr(e) <= 256);
+        nearby.sort(Comparator.comparingDouble(player::distanceToSqr));
+        for (int i = 0; i < Math.min(mobLimit, nearby.size()); i++) {
+            Entity entity = nearby.get(i);
+            JsonObject entry = new JsonObject();
+            entry.addProperty("id", BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).toString());
+            entry.addProperty("distance", player.distanceTo(entity));
+            JsonArray group = entity instanceof Enemy ? hostile : passive;
+            group.add(entry);
+        }
+        snapshot.add("hostile", hostile);
+        snapshot.add("passive", passive);
+
+        List<BlockPos> stations = includeStations ? findMatchingBlocksList(state -> {
+            Block block = state.getBlock();
+            return block instanceof CraftingTableBlock || block instanceof AbstractFurnaceBlock
+                    || block instanceof BedBlock || block instanceof ChestBlock;
+        }, 12, 20) : List.of();
+        JsonArray blocks = new JsonArray();
+        for (BlockPos pos : stations) {
+            JsonObject entry = new JsonObject();
+            entry.addProperty("id", blockId(level.getBlockState(pos).getBlock()));
+            entry.add("pos", snapshotPosition(Vec3.atLowerCornerOf(pos)));
+            blocks.add(entry);
+        }
+        snapshot.add("blocks", blocks);
+
+        Map<String, Integer> totals = new TreeMap<>();
+        var inventory = player.getInventory();
+        for (int i = 0; i < inventory.getContainerSize(); i++) {
+            ItemStack stack = inventory.getItem(i);
+            if (!stack.isEmpty()) totals.merge(BuiltInRegistries.ITEM.getKey(stack.getItem()).toString(), stack.getCount(), Integer::sum);
+        }
+        JsonArray items = new JsonArray();
+        totals.forEach((id, count) -> {
+            JsonObject entry = new JsonObject();
+            entry.addProperty("id", id);
+            entry.addProperty("count", count);
+            items.add(entry);
+        });
+        snapshot.add("inventory", items);
+        return snapshot;
+    }
+
+    private static JsonObject snapshotPosition(Vec3 pos) {
+        JsonObject result = new JsonObject();
+        result.addProperty("x", pos.x);
+        result.addProperty("y", pos.y);
+        result.addProperty("z", pos.z);
         return result;
     }
 

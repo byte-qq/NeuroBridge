@@ -1,5 +1,8 @@
 package com.neurobridge.mcp;
 
+import com.neurobridge.api.StatusNumbers;
+import com.neurobridge.api.WorldApi;
+
 import com.google.gson.*;
 import com.mojang.logging.LogUtils;
 import com.neurobridge.NeuroBridgeMod;
@@ -22,6 +25,8 @@ import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.HashSet;
+import java.util.List;
+import java.util.stream.StreamSupport;
 import java.util.Set;
 import java.util.concurrent.*;
 
@@ -32,6 +37,10 @@ public final class McpServer {
     private static final String MCP_PROTOCOL_VERSION = "2024-11-05";
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final Gson GSON = new GsonBuilder().disableHtmlEscaping().create();
+    private static final JsonArray TOOL_LIST = buildToolsList();
+    private static final List<String> TOOL_NAMES = StreamSupport.stream(TOOL_LIST.spliterator(), false)
+            .map(tool -> tool.getAsJsonObject().get("name").getAsString())
+            .toList();
     private static final McpServer INSTANCE = new McpServer();
 
     private final ScreenshotCapture screenshots = ScreenshotCapture.get();
@@ -227,7 +236,7 @@ public final class McpServer {
                 }
                 case "tools/list" -> {
                     JsonObject r = new JsonObject();
-                    r.add("tools", buildToolsList());
+                    r.add("tools", TOOL_LIST);
                     JsonObject meta = new JsonObject();
                     meta.addProperty("neurobridge/protocolVersion", MCP_PROTOCOL_VERSION);
                     r.add("_meta", meta);
@@ -263,101 +272,140 @@ public final class McpServer {
         return GSON.toJson(resp);
     }
 
-    private JsonArray buildToolsList() {
+    private enum ToolGroup {
+        COMBAT("combat", "mode", "on", "off", "advisory"),
+        BARITONE("baritone/control", "action", "stop", "pause", "resume"),
+        SIMULATE("simulate", "action", "click", "mouseDrag", "scroll", "pressKey", "hotkey", "typeText", "pasteText"),
+        GUI("gui", "action", "openInventory", "close", "enumerateWidgets", "clickButton", "selectListItem");
+
+        final String name;
+        final String selector;
+        final List<String> choices;
+
+        ToolGroup(String name, String selector, String... choices) {
+            this.name = name;
+            this.selector = selector;
+            this.choices = List.of(choices);
+        }
+
+        String verb(String choice) {
+            return (this == BARITONE ? "baritone" : name) + "/" + choice;
+        }
+
+        JsonObject definition(String description, PropSpec... fields) {
+            PropSpec[] props = new PropSpec[fields.length + 1];
+            props[0] = prop(selector, "string", true);
+            System.arraycopy(fields, 0, props, 1, fields.length);
+            JsonObject input = schema(props);
+            input.getAsJsonObject("properties").getAsJsonObject(selector).add("enum", GSON.toJsonTree(choices));
+            return tool(name, description, input);
+        }
+
+        void addAliases(JsonArray tools) {
+            for (String choice : choices) {
+                if (this == COMBAT && choice.equals("advisory")) continue;
+                JsonObject input = schema();
+                input.add("properties", new JsonObject()); // Extra properties are allowed by default.
+                tools.add(tool(verb(choice), "Use " + name + ".", input));
+            }
+        }
+    }
+
+    static String resolveToolName(String name, JsonObject args) {
+        for (ToolGroup group : ToolGroup.values()) {
+            if (!group.name.equals(name)) continue;
+            String choice = required(args, group.selector);
+            if (!group.choices.contains(choice)) {
+                throw new IllegalArgumentException(group.selector + " must be one of " + group.choices);
+            }
+            return group.verb(choice);
+        }
+        return name;
+    }
+
+    static JsonArray buildToolsList() {
         JsonArray t = new JsonArray();
-        t.add(tool("script/eval", "Execute JS synchronously (mc.*, br.*).", schema(prop("code", "string", "JS code", true))));
-        t.add(tool("script/evalAsync", "Execute JS asynchronously; poll with script/status.", schema(prop("code", "string", "JS code", true))));
-        t.add(tool("script/status", "Get current/last script execution status, live logs, and telemetry.", schema(prop("_", "string", "Unused", false))));
-        t.add(tool("script/watch", "Wait reactively for async script completion; returns early on Baritone warning, movement stall, or damage without aborting.", schema(
-                prop("timeoutSeconds", "number", "Max wait seconds (default 30)", false),
-                prop("stallSeconds", "number", "Stall threshold during Baritone pathing (default 5; 0 disables)", false),
-                prop("watchWarnings", "boolean", "Return early on Baritone warnings (default true)", false),
-                prop("watchDamage", "boolean", "Return early on >=2 HP unexpected damage (default false)", false))));
-        t.add(tool("script/abort", "Abort running JS script.", schema(prop("_", "string", "Unused", false))));
-        t.add(tool("health", "Report game, player, screen, and Baritone status.", schema(prop("_", "string", "Unused", false))));
-        t.add(tool("gui/screenshot", "Capture a PNG screenshot. Returns an image content block plus a text block with width, height and scale; format \"base64\" returns the legacy single JSON block instead.", schema(
-                prop("grid", "boolean", "Label a 100-image-pixel grid in framebuffer pixels (default true)", false),
-                prop("maxWidth", "integer", "Maximum image width, 1 to 1920 (default 960)", false),
-                prop("format", "string", "\"image\" (default) or \"base64\" for the pre-2.1.2 shape", false))));
-        t.add(tool("gui/openInventory", "Open the player's inventory screen.", schema(prop("_", "string", "Unused", false))));
-        t.add(tool("gui/close", "Close current GUI screen/container.", schema(prop("_", "string", "Unused", false))));
-        t.add(tool("gui/enumerateWidgets", "List visible GUI widgets recursively.", schema(prop("_", "string", "Unused", false))));
-        t.add(tool("gui/clickButton", "Click GUI button by text or class substring.", schema(prop("target", "string", "Match string", true))));
-        t.add(tool("gui/selectListItem", "Select item in a list widget by text substring.", schema(prop("text", "string", "Match string", true))));
-        t.add(tool("simulate/click", "Click at pixel coordinates.", schema(
-                prop("x", "integer", "Framebuffer pixel X", true),
-                prop("y", "integer", "Framebuffer pixel Y", true),
-                prop("button", "string", "left|right|middle", false))));
-        t.add(tool("simulate/mouseDrag", "Drag the mouse between points in framebuffer pixels.", schema(
-                prop("xStart", "integer", "Start X in framebuffer pixels", true),
-                prop("yStart", "integer", "Start Y in framebuffer pixels", true),
-                prop("xEnd", "integer", "End X in framebuffer pixels", true),
-                prop("yEnd", "integer", "End Y in framebuffer pixels", true),
-                prop("button", "string", "left|right|middle", false))));
-        t.add(tool("simulate/scroll", "Scroll the mouse wheel at an optional position in framebuffer pixels.", schema(
-                prop("clicks", "number", "Scroll delta", true),
-                prop("x", "integer", "Optional X in framebuffer pixels", false),
-                prop("y", "integer", "Optional Y in framebuffer pixels", false))));
-        t.add(tool("simulate/pressKey", "Press keyboard key (e.g. T, E, ESC, SPACE, F3).", schema(
-                prop("key", "string", "Key name", true),
-                prop("holdSeconds", "number", "Optional hold seconds", false))));
-        t.add(tool("simulate/hotkey", "Press comma-separated key combo (e.g. shift,f3).", schema(prop("keys", "string", "Comma-separated keys", true))));
-        t.add(tool("simulate/typeText", "Type text into current input.", schema(
-                prop("text", "string", "Text", true),
-                prop("pressEnter", "boolean", "Press Enter after typing", false))));
-        t.add(tool("simulate/pasteText", "Paste/type text into current input.", schema(
-                prop("text", "string", "Text", true),
-                prop("pressEnter", "boolean", "Press Enter after typing", false))));
-        t.add(tool("wait", "Sleep N seconds.", schema(prop("seconds", "number", "Seconds", false))));
-        t.add(tool("player/eat", "Eat food reliably (best food by default, pulls from inventory if needed, restores slot).", schema(
-                prop("item", "string", "Optional item id/name or slot index (0-35)", false),
-                prop("allowPullFromInv", "boolean", "Pull food from main inventory if not in hotbar (default true)", false))));
-        t.add(tool("player/sleep", "Find nearest bed (or walk to it) and sleep until morning.", schema(
-                prop("radius", "integer", "Search radius in blocks (default 32)", false),
-                prop("walk", "boolean", "Walk via Baritone to the bed if out of reach (default true)", false))));
-        t.add(tool("player/attackHostile", "Attack nearest hostile mob in melee range with cooldown wait.", schema(
-                prop("range", "number", "Melee reach (default 4.2)", false))));
-        t.add(tool("inv/refill", "Packet-swap matching item from main inventory (9-35) into a hotbar slot (0-8) without opening GUI.", schema(
-                prop("slot", "integer", "Hotbar slot (0-8)", true),
-                prop("item", "string", "Optional item id/name (defaults to item currently in slot)", false))));
-        t.add(tool("baritone/goto", "Walk to coordinates and block until Baritone arrives, times out, or stalls. Returns {ok, reason, detail, elapsedMs}.", schema(
-                prop("x", "integer", "Target block X", true),
-                prop("y", "integer", "Target block Y", true),
-                prop("z", "integer", "Target block Z", true),
-                prop("radius", "integer", "Arrival radius in blocks (default 2)", false),
-                prop("timeoutSeconds", "number", "Give up after this long (default 60; must stay below mcpEvalTimeoutSeconds)", false),
-                prop("stallSeconds", "number", "Fail if the player stops moving for this long (default 5; 0 disables)", false),
-                prop("keepRunning", "boolean", "Start the path and return immediately (default false)", false))));
-        t.add(tool("baritone/status", "Report Baritone mode, state, current process (and whether it paused itself), ETA, and the last warning or error.", schema(prop("_", "string", "Unused", false))));
-        t.add(tool("baritone/stop", "Cancel active Baritone pathing.", schema(prop("_", "string", "Unused", false))));
-        t.add(tool("baritone/command", "Run any Baritone verb, including ones with no verifiable end (mine, farm, explore, build, tunnel, follow, ...). Returns {ok, reason, detail, accepted, active, etaSeconds}. ok means a process took control within a few ticks, never that the task finished.", schema(
-                prop("command", "string", "Baritone command without the leading #", true))));
-        t.add(tool("baritone/watch", "Block until the running Baritone task stops, fails, pauses itself, or the timeout expires. Returns {ok, reason, detail, elapsedMs}. 'ended' means the process stopped, not that it succeeded.", schema(
-                prop("timeoutSeconds", "number", "Give up after this long (default 60; must stay below mcpEvalTimeoutSeconds)", false))));
-        t.add(tool("baritone/pause", "Pause the active Baritone path.", schema(prop("_", "string", "Unused", false))));
-        t.add(tool("baritone/resume", "Resume a paused Baritone path.", schema(prop("_", "string", "Unused", false))));
-        t.add(tool("world/snapshot", "One compact read-only snapshot: position, health, light, time phase, nearby mobs, points of interest and an inventory summary.", schema(prop("_", "string", "Unused", false))));
-        t.add(tool("inv/craftRecipe", "Craft an item by its id from registered recipes, preferring the recipe book and falling back to manual grid placement.", schema(
-                prop("item", "string", "Item id to craft, e.g. minecraft:iron_pickaxe", true),
-                prop("count", "integer", "How many to craft (default 1)", false),
-                prop("autoIntermediate", "boolean", "Also craft intermediate planks and sticks (default false)", false))));
-        t.add(tool("inv/furnaceLoad", "Move smeltable input and fuel into an open furnace.", schema(
-                prop("input", "string", "Item id to smelt", true),
-                prop("count", "integer", "How many to load (default 1)", false),
-                prop("fuel", "string", "Fuel item id; omit to leave the fuel slot alone", false))));
-        t.add(tool("inv/furnaceTake", "Take the furnace output and report what was collected.", schema(prop("_", "string", "Unused", false))));
-        t.add(tool("inv/furnaceStatus", "Report furnace input, fuel, output and cook progress.", schema(prop("_", "string", "Unused", false))));
-        t.add(tool("player/placeNear", "Place a held or inventory item in a suitable nearby position.", schema(
-                prop("item", "string", "Item id to place; omit to use the held item", false),
-                prop("radius", "integer", "Search radius from 1 to 5 (default 3)", false))));
-        t.add(tool("player/canInteract", "Report whether a block can be reached and clicked, including what obstructs it.", schema(
-                prop("x", "integer", "Block x", true),
-                prop("y", "integer", "Block y", true),
-                prop("z", "integer", "Block z", true))));
-        t.add(tool("player/lookForward", "Reset the view pitch to the horizon so screenshots are informative.", schema(prop("_", "string", "Unused", false))));
-        t.add(tool("combat/status", "Report the automatic self-defence state: mode, state, target, kills and the last events.", schema(prop("_", "string", "Unused", false))));
-        t.add(tool("combat/on", "Enable automatic self-defence (mode auto).", schema(prop("_", "string", "Unused", false))));
-        t.add(tool("combat/off", "Disable automatic self-defence; scripts keep full control.", schema(prop("_", "string", "Unused", false))));
+        t.add(tool("script/eval", "Run JS (mc.*, br.*).", schema(prop("code", "string", true))));
+        t.add(tool("script/evalAsync", "Start async JS.", schema(prop("code", "string", true))));
+        t.add(tool("script/status", "Result, logs, telemetry.", schema()));
+        t.add(tool("script/watch", "Wait for script or trigger.", schema(
+                prop("timeoutSeconds", "number", false, "", 30),
+                prop("stallSeconds", "number", false, "0 disables", 5),
+                prop("watchWarnings", "boolean", false, "", true),
+                prop("watchDamage", "boolean", false, ">=2 HP", false))));
+        t.add(tool("script/abort", "Abort script.", schema()));
+        t.add(tool("status", "Player, threats, items, guard.", schema()));
+        t.add(tool("health", "Client and guard.", schema()));
+        t.add(tool("gui/screenshot", "PNG and dimensions; base64 is legacy.", schema(
+                prop("grid", "boolean", false, "Framebuffer grid", true),
+                prop("maxWidth", "integer", false, "1-1920 px", 960),
+                prop("format", "string", false, "image|base64", "image"))));
+        t.add(tool("wait", "Sleep.", schema(prop("seconds", "number", false))));
+        t.add(tool("player/eat", "Eat; restore slot.", schema(
+                prop("item", "string", false, "ID/name/slot 0-35"),
+                prop("allowPullFromInv", "boolean", false, "Pull food", true))));
+        t.add(tool("player/sleep", "Sleep in bed.", schema(
+                prop("radius", "integer", false, "Blocks", 32),
+                prop("walk", "boolean", false, "Auto-walk", true))));
+        t.add(tool("player/attackHostile", "Melee hostile.", schema(
+                prop("range", "number", false, "Blocks", 4.2))));
+        t.add(tool("inv/refill", "Refill hotbar.", schema(
+                prop("slot", "integer", true, "0-8"),
+                prop("item", "string", false, "ID or current"))));
+        t.add(tool("baritone/goto", "Walk to block; wait for arrival, timeout or stall.", schema(
+                prop("x", "integer", true),
+                prop("y", "integer", true),
+                prop("z", "integer", true),
+                prop("radius", "integer", false, "Blocks", 2),
+                prop("timeoutSeconds", "number", false, "Below eval timeout", 60),
+                prop("stallSeconds", "number", false, "0 disables", 5),
+                prop("keepRunning", "boolean", false, "Detach", false))));
+        t.add(tool("baritone/status", "Process, state, ETA, warnings.", schema()));
+        t.add(tool("baritone/command", "Dispatch; report acceptance.", schema(
+                prop("command", "string", true, "Omit #"))));
+        t.add(tool("baritone/watch", "Wait for exit, failure, pause or timeout.", schema(
+                prop("timeoutSeconds", "number", false, "Below eval timeout", 60))));
+        t.add(tool("world/snapshot", "Player, mobs, stations, items.", schema()));
+        t.add(tool("inv/craftRecipe", "Craft via book or grid.", schema(
+                prop("item", "string", true, "Item ID"),
+                prop("count", "integer", false, "", 1),
+                prop("autoIntermediate", "boolean", false, "Craft planks/sticks", false))));
+        t.add(tool("inv/furnaceLoad", "Load open furnace.", schema(
+                prop("input", "string", true),
+                prop("count", "integer", false, "", 1),
+                prop("fuel", "string", false, "Fuel item ID"))));
+        t.add(tool("inv/furnaceTake", "Collect output.", schema()));
+        t.add(tool("inv/furnaceStatus", "Slots and progress.", schema()));
+        t.add(tool("player/placeNear", "Place item nearby.", schema(
+                prop("item", "string", false, "ID or held item"),
+                prop("radius", "integer", false, "1-5 blocks", 3))));
+        t.add(tool("player/canInteract", "Block reach and obstruction.", schema(
+                prop("x", "integer", true),
+                prop("y", "integer", true),
+                prop("z", "integer", true))));
+        t.add(tool("player/lookForward", "Level the camera.", schema()));
+        t.add(tool("combat/status", "Threats and events.", schema()));
+        t.add(ToolGroup.COMBAT.definition("Set guard mode."));
+        t.add(ToolGroup.BARITONE.definition("Control pathing."));
+        t.add(ToolGroup.SIMULATE.definition("Mouse and keyboard.",
+                prop("x", "integer", false, "Click/scroll X, px"),
+                prop("y", "integer", false, "Click/scroll Y, px"),
+                prop("xStart", "integer", false, "Drag start X, px"),
+                prop("yStart", "integer", false, "Drag start Y, px"),
+                prop("xEnd", "integer", false, "Drag end X, px"),
+                prop("yEnd", "integer", false, "Drag end Y, px"),
+                prop("button", "string", false, "left|right|middle", "left"),
+                prop("clicks", "number", false, "Scroll delta"),
+                prop("key", "string", false, "Key name"),
+                prop("holdSeconds", "number", false, "Hold seconds"),
+                prop("keys", "string", false, "Key combo"),
+                prop("text", "string", false, "Input text"),
+                prop("pressEnter", "boolean", false, "Submit text", false)));
+        t.add(ToolGroup.GUI.definition("Read or operate screen.",
+                prop("compact", "boolean", false, "Text, type, index", false),
+                prop("target", "string", false, "Button text/class"),
+                prop("text", "string", false, "List entry substring")));
+        for (ToolGroup group : ToolGroup.values()) group.addAliases(t);
         return t;
     }
 
@@ -367,6 +415,17 @@ public final class McpServer {
         boolean isError = false;
 
         try {
+            if (!TOOL_NAMES.contains(name)) {
+                JsonObject unknown = new JsonObject();
+                unknown.addProperty("ok", false);
+                unknown.addProperty("reason", "unknown_tool");
+                unknown.addProperty("detail", "Unknown tool: " + name);
+                unknown.add("closest", GSON.toJsonTree(ToolNames.closest(name, TOOL_NAMES)));
+                res.add("content", content);
+                content.add(text(GSON.toJson(unknown)));
+                return res;
+            }
+            name = resolveToolName(name, args);
             switch (name) {
                 case "script/eval" -> {
                     String code = required(args, "code");
@@ -404,6 +463,8 @@ public final class McpServer {
                     o.addProperty("aborted", stopped);
                     content.add(text(GSON.toJson(o)));
                 }
+                case "status" -> content.add(text(GSON.toJson(WorldApi.agentStatusForMcp(
+                        () -> CombatGuard.get().lineJson()))));
                 case "health" -> content.add(text(buildHealthJson()));
                 case "gui/screenshot" -> {
                     if (args.has("path")) {
@@ -454,7 +515,8 @@ public final class McpServer {
                     isError = !outcome.get("ok").getAsBoolean();
                     content.add(text(GSON.toJson(outcome)));
                 }
-                case "gui/enumerateWidgets" -> content.add(text(GSON.toJson(GuiApi.enumerateWidgetsJson())));
+                case "gui/enumerateWidgets" -> content.add(text(GSON.toJson(GuiApi.enumerateWidgetsJson(
+                        args.has("compact") && args.get("compact").getAsBoolean()))));
                 case "simulate/click" -> {
                     int x = args.get("x").getAsInt();
                     int y = args.get("y").getAsInt();
@@ -561,7 +623,11 @@ public final class McpServer {
                                     + "})())");
                     content.add(text(out));
                 }
-                case "baritone/status" -> content.add(text(GSON.toJson(BaritoneBridge.buildStatusReport())));
+                case "baritone/status" -> {
+                    JsonObject status = BaritoneBridge.buildStatusReport();
+                    status.addProperty("etaSeconds", StatusNumbers.oneDecimal(status.get("etaSeconds").getAsDouble()));
+                    content.add(text(GSON.toJson(status)));
+                }
                 case "baritone/stop" -> {
                     JsonObject report = BaritoneBridge.runCommandReport("stop");
                     report.addProperty("stopped", report.has("ok") && report.get("ok").getAsBoolean());
@@ -594,8 +660,19 @@ public final class McpServer {
                     report.addProperty("paused", BaritoneBridge.isPausedNow());
                     content.add(text(GSON.toJson(report)));
                 }
-                case "world/snapshot" -> content.add(text(
-                        ScriptEngine.get().evalMcpSync("JSON.stringify(mc.world.getSnapshot())")));
+                case "world/snapshot" -> {
+                    try {
+                        content.add(text(GSON.toJson(WorldApi.snapshotForMcp())));
+                    } catch (Exception e) {
+                        var failure = com.neurobridge.api.ApiFailure.find(e);
+                        if (failure == null) throw e;
+                        JsonObject out = new JsonObject();
+                        out.addProperty("ok", false);
+                        out.addProperty("reason", failure.reason());
+                        out.addProperty("detail", failure.getMessage());
+                        content.add(text(GSON.toJson(out)));
+                    }
+                }
                 case "inv/craftRecipe" -> {
                     String itemJson = GSON.toJson(required(args, "item"));
                     String countJs = args.has("count") ? String.valueOf(args.get("count").getAsInt()) : "null";
@@ -631,19 +708,16 @@ public final class McpServer {
                 }
                 case "player/lookForward" -> content.add(text(
                         ScriptEngine.get().evalMcpSync("JSON.stringify(mc.player.lookForward())")));
-                case "combat/status" -> content.add(text(GSON.toJson(CombatGuard.get().statusJson())));
-                case "combat/on", "combat/off" -> {
+                case "combat/status" -> content.add(text(GSON.toJson(CombatGuard.get().statusJson(true))));
+                case "combat/on", "combat/off", "combat/advisory" -> {
                     NeuroConfig config = NeuroConfig.get();
-                    config.combatMode = name.equals("combat/on") ? "auto" : "off";
+                    config.combatMode = name.equals("combat/on") ? "auto" : name.substring("combat/".length());
                     boolean saved = NeuroConfig.save();
-                    JsonObject status = CombatGuard.get().statusJson();
+                    JsonObject status = CombatGuard.get().statusJson(false);
                     status.addProperty("saved", saved);
                     content.add(text(GSON.toJson(status)));
                 }
-                default -> {
-                    isError = true;
-                    content.add(text("Unknown tool: " + name));
-                }
+                default -> throw new IllegalStateException("Unmapped tool: " + name);
             }
         } catch (ScriptEngine.BusyException busy) {
             // A busy engine is a normal condition, not a broken call: answer in the same shape as
@@ -716,12 +790,12 @@ public final class McpServer {
             h.addProperty("screenPaused", mc.screen != null && mc.screen.isPauseScreen());
             h.addProperty("windowFocused", mc.isWindowActive());
             h.addProperty("clientTicks", ScriptEngine.get().getClientTicks());
-            h.add("combat", CombatGuard.get().statusJson());
+            h.add("combat", CombatGuard.get().summaryJson());
             h.addProperty("baritoneNative", BaritoneBridge.isNativeAvailable());
             h.addProperty("baritoneAvailable", BaritoneBridge.isAnyAvailable());
             h.addProperty("scriptRunning", ScriptEngine.get().isRunning());
             if (mc.player != null && mc.level != null) {
-                h.addProperty("hp", mc.player.getHealth());
+                h.addProperty("hp", StatusNumbers.oneDecimal(mc.player.getHealth()));
                 h.addProperty("isDay", DayCycle.isDay(mc.level.getDayTime()));
                 h.addProperty("dayTime", mc.level.getDayTime() % 24000L);
             }
@@ -767,10 +841,18 @@ public final class McpServer {
         return o;
     }
 
-    private record PropSpec(String name, String type, String desc, boolean req) {}
+    private record PropSpec(String name, String type, boolean req, String desc, Object defaultValue) {}
 
-    private static PropSpec prop(String name, String type, String desc, boolean req) {
-        return new PropSpec(name, type, desc, req);
+    private static PropSpec prop(String name, String type, boolean req) {
+        return prop(name, type, req, "");
+    }
+
+    private static PropSpec prop(String name, String type, boolean req, String desc) {
+        return prop(name, type, req, desc, null);
+    }
+
+    private static PropSpec prop(String name, String type, boolean req, String desc, Object defaultValue) {
+        return new PropSpec(name, type, req, desc, defaultValue);
     }
 
     private static JsonObject schema(PropSpec... specs) {
@@ -781,11 +863,12 @@ public final class McpServer {
         for (PropSpec sp : specs) {
             JsonObject p = new JsonObject();
             p.addProperty("type", sp.type);
-            p.addProperty("description", sp.desc);
+            if (!sp.desc.isEmpty()) p.addProperty("description", sp.desc);
+            if (sp.defaultValue != null) p.add("default", GSON.toJsonTree(sp.defaultValue));
             props.add(sp.name, p);
             if (sp.req) req.add(sp.name);
         }
-        s.add("properties", props);
+        if (!props.entrySet().isEmpty()) s.add("properties", props);
         if (req.size() > 0) s.add("required", req);
         return s;
     }

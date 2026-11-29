@@ -68,7 +68,48 @@ Every mutating call returns `{ok, reason, ...}`. `ok` is `true` on success and `
 
 Reads return their usual value on success. Expected failures return `{ok:false, reason, detail}`; check `result.ok === false` before treating an object as a successful read. Malformed calls and programming errors can still throw.
 
-- `mc.player` and `mc.world` cover player actions and world queries. Use `br.gotoNear()` and `br.waitUntil()` for navigation, `br.version()` for the installed Baritone mod version, and `br.mode()` for `"native"`, `"chat_fallback"`, or `"none"`. MCP clients can discover tools with `tools/list`.
+- `mc.player` and `mc.world` cover player actions and world queries. Use `br.gotoNear()` and `br.waitUntil()` for navigation, `br.version()` for the installed Baritone mod version, and `br.mode()` for `"native"`, `"chat_fallback"`, or `"none"`. MCP clients can discover tools with `tools/list`. The catalog is the same throughout a session. A call to an unknown tool returns `{ok:false, reason:"unknown_tool", detail, closest}` with up to three suggested names.
+
+| MCP tool | Returns |
+| --- | --- |
+| `status` | Rounded player position and health, hunger, light, time, three nearest hostiles, inventory totals and guard mode/state/target. |
+| `world/snapshot` | Rounded player position and health, hunger, armor, light and time, nearby mobs, stations and combined inventory counts. |
+
+Use `status` for routine polling. `inventory.types` counts distinct item IDs and `inventory.count` counts individual items. `more` counts hostiles beyond the three shown.
+
+| MCP tool | Arguments | Example arguments |
+| --- | --- | --- |
+| `combat` | `mode`: `on` (auto), `off`, `advisory`. | `{"mode":"advisory"}` |
+| `baritone/control` | `action`: `stop`, `pause`, `resume`. | `{"action":"pause"}` |
+| `simulate` | `action`: `click`, `mouseDrag`, `scroll`, `pressKey`, `hotkey`, `typeText`, `pasteText`. See below for action arguments. | `{"action":"click","x":320,"y":240}` |
+| `gui` | `action`: `openInventory`, `close`, `enumerateWidgets`, `clickButton`, `selectListItem`. `enumerateWidgets` accepts `compact` (default false), `clickButton` takes `target` (text/class substring), and `selectListItem` takes `text` (entry substring). | `{"action":"enumerateWidgets","compact":true}` |
+
+For `simulate`, `click` takes `x`, `y`, and optional `button`. `mouseDrag` takes `xStart`, `yStart`, `xEnd`, `yEnd`, and optional `button` (`left`, `right`, `middle`, default `left`). Mouse coordinates are framebuffer pixels. `scroll` takes `clicks` and optional `x`, `y` (default 500 each). `pressKey` takes `key` and optional `holdSeconds`. `hotkey` takes comma-separated `keys`. `typeText` and `pasteText` take `text` and optional `pressEnter`.
+
+| Deprecated alias | Equivalent call |
+| --- | --- |
+| `combat/on` | `combat` with `mode: "on"`. |
+| `combat/off` | `combat` with `mode: "off"`. |
+| `baritone/stop` | `baritone/control` with `action: "stop"`. |
+| `baritone/pause` | `baritone/control` with `action: "pause"`. |
+| `baritone/resume` | `baritone/control` with `action: "resume"`. |
+| `simulate/click` | `simulate` with `action: "click"`. |
+| `simulate/mouseDrag` | `simulate` with `action: "mouseDrag"`. |
+| `simulate/scroll` | `simulate` with `action: "scroll"`. |
+| `simulate/pressKey` | `simulate` with `action: "pressKey"`. |
+| `simulate/hotkey` | `simulate` with `action: "hotkey"`. |
+| `simulate/typeText` | `simulate` with `action: "typeText"`. |
+| `simulate/pasteText` | `simulate` with `action: "pasteText"`. |
+| `gui/openInventory` | `gui` with `action: "openInventory"`. |
+| `gui/close` | `gui` with `action: "close"`. |
+| `gui/enumerateWidgets` | `gui` with `action: "enumerateWidgets"`. |
+| `gui/clickButton` | `gui` with `action: "clickButton"`. |
+| `gui/selectListItem` | `gui` with `action: "selectListItem"`. |
+
+Aliases accept their original arguments and return the same results. Prefer the merged tool for new clients.
+
+In MCP snapshots, `hostile` lists up to five nearest mobs within 16 blocks. `more` counts the other hostiles when present. `passive` groups mobs by ID with `count` and `nearest` distance in blocks. Empty arrays are omitted. Mob and inventory IDs omit the `minecraft:` namespace. Modded IDs retain their namespaces. Station positions are exact block coordinates. The JS method `mc.world.getSnapshot()` keeps its original shape and precision.
+
   - **Read-fail policy (`mc.world` / `mc.inv`):** missing worlds or chunks and unknown block/tag IDs return `{ok:false, reason, detail}` rather than an invented value; see [Result objects](#result-objects).
   - `mc.world.findBlocks()`, `findBlocksByTag()`, `findBeds()`, and `findContainers()` return `{blocks, truncated, effectiveRadius, radiusTruncated, scanLimitHit, unloadedChunks}`.
 - `mc.inv` separates **player Inventory indices (`0..40`: `0..8` hotbar, `9..35` main, `36..39` armor, `40` offhand)** from **open AbstractContainerMenu indices (`0..N`)**:
@@ -157,7 +198,7 @@ player while a script or an agent is busy elsewhere:
 | Value | Behaviour |
 | --- | --- |
 | `auto` (default) | fight mobs that target the player and are within reach |
-| `advisory` | report threats in `combat/status` and `health.combat`, never take the controls |
+| `advisory` | report threat details in `combat/status` and a count in `health.combat`, never take the controls |
 | `off` | do nothing |
 
 The guard never chases: a mob further than `combatEngageRadius` is recorded, never pursued, so
@@ -171,8 +212,7 @@ Between fights it eats while health is below `combatEatHealth` and nothing is wi
 at or below `combatFleeHealth` it turns and runs instead of trading hits that would kill it. Being
 attacked in bed wakes the player up. A swing the guard did not make - the attack key held, or a hit
 it did not land - means the agent is fighting on its own, so the guard pauses for three seconds
-instead of adding a second attacker to the same mob. `combat/status` and `health.combat` list the
-current threats with their distances.
+instead of adding a second attacker to the same mob. `combat/status` lists the current threats with their distances.
 
 Baritone is paused during a fight, so its pathfinder cannot keep the player off a cliff while the
 guard runs the show. The guard therefore checks the cell it is about to walk into: a sprint away from
@@ -186,13 +226,15 @@ the open, keeps a shield up for the whole melee exchange when one is equipped (`
 and side-steps arrows, tridents and fireballs (`combatDodgeProjectiles`). It still never chases a
 melee mob it cannot reach. An arrow fired from point-blank range crosses the gap in one tick and
 cannot be side-stepped; the dodging path needs a few blocks of flight time, and a raised shield is
-what covers the rest. `health.combat` shows `projectiles` for that reason: if it stays at zero,
+what covers the rest. `combat/status` shows `projectiles` for that reason. If it is absent,
 nothing was fired at the player, so no dodge was due.
 While it is fighting, `PlayerController` refuses to start breaking or item use, so a script call
 that lands mid-fight reports `blocked`/`timeout` instead of fighting the guard for the same
-controls. Everything the guard did is visible afterwards in `health.combat` (state, target,
-kills, last five events) and in `combat/status`; `combat/on` and `combat/off` switch the mode and
-save the config.
+controls. `health.combat` reports `mode`, `state`, optional `targetType`, `kills`, `threatCount`,
+and the latest `lastEvent` when present. `combat/status` gives threat details and the latest three
+events in chronological order. Omitted `baritonePaused`, `shieldRaised`, `usingItem`, `targeting`,
+`ranged` and `lineOfSight` mean false. Omitted `dodges` and `projectiles` mean zero.
+`combat` switches the mode and saves the config.
 ### Player and GUI action results
 
 `mc.player` and `mc.gui` actions return `{ok, reason}` with optional fields listed below. The reason is empty on success. Failure codes are listed in [Result objects](#result-objects). Check `result.ok` in scripts. `not_verified` means the requested effect could not be confirmed and may still have happened.
@@ -217,7 +259,7 @@ save the config.
 
 Player and world reads return their usual values when available, and an error result when the world or target chunk is unavailable. `mc.gui.getTitle()`, `getScreenClass()`, and `getElements()` return a `blocked` result without a screen; `mc.gui.isOpen()` can be used to check first.
 
-The MCP tools `gui/openInventory`, `gui/close`, `gui/clickButton`, and `gui/selectListItem` return the same action objects. `gui/enumerateWidgets` requires an open screen.
+The MCP tools `gui/openInventory`, `gui/close`, `gui/clickButton`, and `gui/selectListItem` return the same action objects. `gui` with `action: "enumerateWidgets"` requires an open screen. Pass `compact: true` for reading text, type and index. The index is the zero-based position in a depth-first traversal of the full widget tree. Use the default `compact: false` for bounds, framebuffer click coordinates and widget state.
 
 If a requested MCP endpoint is already in use, the commands report the actual listener state. A failed `/nb port` preserves the previous listener and saved port.
 

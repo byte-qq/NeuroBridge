@@ -87,7 +87,7 @@ public final class GuiApi {
     }
 
     public static Scriptable openInventory(Context cx, Scriptable self, Object[] args, Function fn) {
-        return (Scriptable) toJs(cx, self, openPlayerInventory());
+        return (Scriptable) ApiRead.toJs(cx, self, openPlayerInventory());
     }
 
     public static JsonObject openPlayerInventory() {
@@ -139,7 +139,7 @@ public final class GuiApi {
     }
 
     public static Scriptable close(Context cx, Scriptable self, Object[] args, Function fn) {
-        return (Scriptable) toJs(cx, self, closeScreen());
+        return (Scriptable) ApiRead.toJs(cx, self, closeScreen());
     }
 
     public static JsonObject closeScreen() {
@@ -175,10 +175,11 @@ public final class GuiApi {
         return ScreenshotCapture.get().captureBase64(maxWidth, grid);
     }
 
-    public static JsonArray enumerateWidgetsJson() {
+    public static JsonArray enumerateWidgetsJson(boolean compact) {
         return ScriptEngine.submitToGameThread(() -> {
             requireScreen();
-            return describeElements();
+            JsonArray widgets = describeElements();
+            return compact ? WidgetPayload.compact(widgets) : widgets;
         });
     }
 
@@ -249,29 +250,7 @@ public final class GuiApi {
             requireScreen();
             return describeElements();
         });
-        return (Scriptable) toJs(cx, thisObj, elements);
-    }
-
-    private static Object toJs(Context cx, Scriptable scope, JsonElement entry) {
-        if (entry.isJsonNull()) return null;
-        if (entry.isJsonArray()) {
-            NativeArray array = (NativeArray) cx.newArray(scope, 0);
-            int index = 0;
-            for (JsonElement element : entry.getAsJsonArray()) {
-                array.put(cx, index++, array, toJs(cx, scope, element));
-            }
-            return array;
-        }
-        if (entry.isJsonObject()) {
-            Scriptable obj = cx.newObject(scope);
-            entry.getAsJsonObject().entrySet().forEach(property ->
-                    obj.put(cx, property.getKey(), obj, toJs(cx, scope, property.getValue())));
-            return obj;
-        }
-        var value = entry.getAsJsonPrimitive();
-        if (value.isBoolean()) return value.getAsBoolean();
-        if (value.isNumber()) return value.getAsDouble();
-        return value.getAsString();
+        return (Scriptable) ApiRead.toJs(cx, thisObj, elements);
     }
 
     public static Scriptable clickElement(Context cx, Scriptable self, Object[] args, Function fn) {
@@ -361,7 +340,7 @@ public final class GuiApi {
 
     public static Scriptable clickButton(Context cx, Scriptable self, Object[] args, Function fn) {
         if (args.length == 0 || !(args[0] instanceof CharSequence)) return result(cx, self, INVALID_ARGUMENT);
-        return (Scriptable) toJs(cx, self, clickButtonByMatch(cx.toString(args[0])));
+        return (Scriptable) ApiRead.toJs(cx, self, clickButtonByMatch(cx.toString(args[0])));
     }
 
     public static JsonObject clickButtonByMatch(String target) {
@@ -402,7 +381,7 @@ public final class GuiApi {
 
     public static Scriptable selectListItem(Context cx, Scriptable self, Object[] args, Function fn) {
         if (args.length == 0 || !(args[0] instanceof CharSequence)) return result(cx, self, INVALID_ARGUMENT);
-        return (Scriptable) toJs(cx, self, selectListItemByMatch(cx.toString(args[0])));
+        return (Scriptable) ApiRead.toJs(cx, self, selectListItemByMatch(cx.toString(args[0])));
     }
 
     private record ListMatch(AbstractSelectionList<?> list, GuiEventListener entry, int index, String text) {}

@@ -22,6 +22,7 @@ dependencies {
     modImplementation("maven.modrinth:rhino:${property("deps.rhino")}")
 
     testImplementation("org.junit.jupiter:junit-jupiter:5.10.3")
+    testImplementation("com.google.code.gson:gson:2.10.1")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 

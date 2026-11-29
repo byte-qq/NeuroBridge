@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- MCP tool definitions are smaller, so clients spend less context discovering tools.
+- Health reports a short guard summary. Detailed combat status keeps the latest three events.
+- World snapshots group passive mobs and inventory counts, show the closest hostiles, and round display positions and distances.
+
+### Added
+
+- Use `status` for a quick read on the player, nearby threats, inventory totals, and guard state.
+- GUI widget lists have an optional compact form for reading labels without coordinates.
+- Combat, Baritone, mouse and keyboard, and GUI controls have grouped tools. The previous tool names still work as aliases.
+- Unknown tool calls suggest up to three available names.
+
 ## 2.3.0
 
 A release built from a live survival session rather than a test plan: the agent mined, smelted, crafted
