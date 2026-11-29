@@ -5,6 +5,7 @@ import com.google.gson.JsonObject;
 import com.mojang.logging.LogUtils;
 import com.neurobridge.config.NeuroConfig;
 import com.neurobridge.control.PlayerController;
+import com.neurobridge.control.MovementState;
 import com.neurobridge.script.BaritoneBridge;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
@@ -86,7 +87,9 @@ public final class CombatGuard {
     private long lastThreatMs = 0L;
     private long cooldownUntilMs = 0L;
     private boolean baritonePaused = false;
-    private PlayerController.MovementSnapshot savedMovement;
+    private Object observedWorld;
+    private Object observedPlayer;
+    private MovementState.Snapshot savedMovement;
     private int slotBeforeCombat = -1;
     private String chosenWeapon = "";
     private volatile int kills = 0;
@@ -145,6 +148,9 @@ public final class CombatGuard {
             reset();
             return;
         }
+        if (observedWorld != null && (observedWorld != mc.level || observedPlayer != mc.player)) reset();
+        observedWorld = mc.level;
+        observedPlayer = mc.player;
         if (!isEnabled()) {
             standDown("disabled");
             return;
@@ -591,12 +597,12 @@ public final class CombatGuard {
     private void begin(State next, CombatPolicy.Threat threat, long now, String message) {
         if (state == State.IDLE) {
             savedMovement = PlayerController.get().snapshotMovement();
+            engagedSinceMs = now;
             chooseWeapon(Minecraft.getInstance());
         }
         state = next;
         targetId = threat.id();
         targetType = threat.type();
-        engagedSinceMs = now;
         lastThreatMs = now;
         PlayerController.get().stopAll();
         if (!baritonePaused && BaritoneBridge.isActiveInternal()) {
@@ -665,6 +671,9 @@ public final class CombatGuard {
     }
 
     private void reset() {
+        observedWorld = null;
+        observedPlayer = null;
+        slotBeforeEating = -1;
         slotBeforeCombat = -1;
         chosenWeapon = "";
         savedMovement = null;
