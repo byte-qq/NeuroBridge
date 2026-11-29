@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 2.2.0
+
+This release lets the client act while the agent is busy. A guard now defends the player on its
+own - it fights what attacks, runs from creepers, holds a shield, side-steps arrows and walks down
+shooters instead of standing in the open - and it hands control back the moment the agent swings.
+The toolset around it grew as well: the world can be read in one call, and crafting, furnaces and
+block placement are one tool call each instead of a script.
 
 ### Added
 
@@ -16,6 +22,16 @@
 - Shooters inside `combatApproachRadius` are walked towards instead of traded with at range; the
   guard keeps a shield up for the whole melee exchange (`combatUseShield`) and side-steps arrows,
   tridents and fireballs (`combatDodgeProjectiles`).
+- `world/snapshot` reads the surroundings in one call: position, health, light, time of day, the
+  nearby mobs, points of interest and an inventory summary.
+- `inv/craftRecipe` crafts by item id from the registered recipes, preferring the recipe book and
+  falling back to grid placement, and fills in missing planks and sticks by itself. It works in the
+  inventory grid and at a crafting table.
+- `inv/furnaceLoad`, `inv/furnaceTake` and `inv/furnaceStatus` move input and fuel into a furnace,
+  collect the output, and report input, fuel, output and cook progress.
+- `player/placeNear` places a held or inventory item in a suitable nearby spot,
+  `player/canInteract` reports whether a block can be reached and what obstructs it, and
+  `player/lookForward` resets the pitch to the horizon.
 
 ### Fixed
 
@@ -55,6 +71,12 @@
   at the respawn point.
 - `player/attack*` tells the guard about the swing before it happens, so the agent does not trade
   blows with its own guard.
+- `player/canInteract` reports the obstruction that stops a click instead of failing silently, and
+  closing a screen is verified rather than assumed, so a container cannot stay open after a
+  reported success.
+- `collectNearbyDrops` succeeds when there is nothing to collect instead of reporting an error.
+- `sleep` verifies that morning arrived instead of returning as soon as the bed was entered, and
+  the pitch is reset to the horizon before a screenshot.
 
 ## 2.1.2
 
