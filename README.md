@@ -94,16 +94,56 @@ Baritone is optional, and `br.mode()` reports how NeuroBridge reached it: `"nati
 | Navigation | `goto`, `gotoNear`, `goal`, `path`, `come`, `axis`, `thisWay`, `surface` |
 | Tasks | `mine`, `follow`, `farm`, `explore`, `build`, `tunnel` |
 | Control | `stop`, `cancel`, `forceCancel`, `pause`, `resume` |
-| Waiting | `waitUntil(timeoutSeconds?, stallSeconds?, failOnWarning?)` |
+| Waiting | `waitUntil(timeoutSeconds?, stallSeconds?, failOnWarning?)`, `watchReport(timeoutSeconds?)` |
+| Reports | `commandReport(cmd)`, `statusReport()`, `mineReport`, `buildReport`, `farmReport`, `exploreReport`, `followReport`, `tunnelReport` |
 | Escape hatch | `command("goto 100 64 -20")` |
 
 `goto(x, y, z)` and `gotoNear(x, y, z, radius)` return `true` when pathing started. `stop()` and `cancel()` are the same call. `eta()` returns seconds, or `-1` when no path is active. `setting(name)` reads a Baritone setting and `setting(name, value)` writes it.
 
+The plain task methods (`mine`, `build`, `farm`, `explore`, `follow`, `tunnel`) still answer the old question, "was the command accepted". Their `*Report` twins take the same arguments and return the JSON report described below, so a script never has to check `true` and guess why nothing happened:
+
+```js
+var r = JSON.parse(br.mineReport("diamond_ore"));
+if (!r.ok) log(r.reason + ": " + r.detail);
+```
+
 `waitUntil()` returns `{ok, reason, detail, elapsedMs}` and reports success only when the path really ended. `reason` is `completed`, `timeout`, `stalled`, `aborted`, `baritone_warning`, `baritone_unavailable`, `baritone_reflection_error`, `baritone_not_started`, or `goal_not_reached`. Baritone warnings such as "Unable to path" fail as `baritone_warning` instead of a false `completed`.
 
-Over MCP the same navigation is six tools. `baritone/goto` blocks until the path ends and returns that same object, `baritone/status` reports mode, activity, and ETA, `baritone/stop`, `baritone/pause` and `baritone/resume` change the path, and `baritone/command` sends any other verb (`mine`, `farm`, `explore`, `build`, `tunnel`, `follow`, ...).
+Over MCP the same navigation is seven tools. `baritone/goto` blocks until the path ends and returns that same object, `baritone/status` reports mode, state, current process, ETA, whether the process paused itself, and the last warning or error, `baritone/stop`, `baritone/pause` and `baritone/resume` change the path, `baritone/command` runs any other verb (`mine`, `farm`, `explore`, `build`, `tunnel`, `follow`, ...), and `baritone/watch` waits for whatever is running to stop.
 
-`baritone/goto` is the only one that promises an outcome. `baritone/command` is fire and forget on purpose: it reports whether Baritone accepted the command, not whether the task succeeded, because "mine until done", "farm", and "explore" have no terminal condition the mod could verify. Use `baritone/status` to watch them, or `script/eval` with `br.waitUntil()` when a script needs to wait for a specific end state. `baritone/goto` also needs its `timeoutSeconds` to stay below `mcpEvalTimeoutSeconds`, otherwise the MCP eval aborts the path first.
+`baritone/command` returns `{ok, reason, detail, accepted, active, etaSeconds, elapsedMs}`. It waits five ticks after the call, then asks Baritone whether a process actually took control. `ok` means "the task is running", never "the task finished", because "mine until done", "farm" and "explore" have no terminal condition the mod could verify. `reason` is empty on success, otherwise one of:
+
+| `reason` | Meaning |
+| --- | --- |
+| `unknown_command` | Baritone did not accept the verb |
+| `not_started` | accepted, but no process took control within five ticks |
+| `baritone_error` | a Baritone warning arrived instead of a task (for example "No blocks found") |
+| `baritone_paused` | the task started and then paused itself, e.g. the builder ran out of materials |
+| `baritone_unavailable` | Baritone is not installed, or its API is gone |
+| `baritone_reflection_error` | the API is present but a reflective call failed |
+| `not_verified` | chat fallback: the line was sent, nothing can be observed |
+
+`baritone_error` covers what each task says when it gives up, not just pathing: `No locations for <filter> known, cancelling` and `Unable to find any path ... canceling mine` for `mine`, `Farm failed` for `farm`, `Failed` for `explore`, `Cannot find <file>`, `No schematic currently open`, `Missing materials for at least:` and `Unable to do it. Pausing...` for `build`. `follow` has no message of its own: it simply never becomes active when there is nothing to follow, which shows up as `not_started`. The builder is also the only process that pauses itself, which is what `baritone_paused` reports; resume it with `baritone/command("resume")`.
+
+A cancellation (`stop`, `cancel`, `forcecancel`) succeeds when Baritone ends up idle, since that is the point of the command.
+
+`baritone/watch` is the answer to "the task started, now what". It blocks until the running process stops, fails, pauses itself, or the timeout expires, and returns `{ok, reason, detail, elapsedMs}`:
+
+| `reason` | Meaning |
+| --- | --- |
+| `ended` | the process is no longer running - not a claim that it succeeded |
+| `baritone_error` | Baritone reported a failure while watching |
+| `baritone_paused` | the process paused itself; resume or cancel it |
+| `timeout` | still running when the deadline passed |
+| `aborted` | the script running the watch was aborted |
+| `not_started` | nothing was running to watch |
+| `baritone_unavailable`, `baritone_reflection_error` | Baritone is missing or its API failed |
+
+Its `timeoutSeconds` must stay below `mcpEvalTimeoutSeconds`, same as `baritone/goto`. Scripts get the same call as `JSON.parse(br.watchReport(60))`.
+
+`baritone/goto` additionally needs its `timeoutSeconds` to stay below `mcpEvalTimeoutSeconds`, otherwise the MCP eval aborts the path first.
+
+NeuroBridge also lowers Baritone's `failureTimeoutMS` from its two-second default to **1000 ms**, so an impossible request is refused instead of pathing on. Set `baritoneFailureTimeoutMs` in `config/neurobridge.json` to change it (`0` leaves Baritone alone); the value is applied on startup and on `/nb reload`. Scripts get the same reports as JSON strings: `JSON.parse(br.commandReport("mine diamond_ore"))` and `JSON.parse(br.statusReport())`.
 
 ### Player and GUI action results
 

@@ -6,8 +6,37 @@
 
 - MCP `baritone/command` for every Baritone verb that has no verifiable end state (`mine`,
   `farm`, `explore`, `build`, `tunnel`, `follow`, ...), plus `baritone/pause` and
-  `baritone/resume`. `baritone/command` reports acceptance, not success, because the mod
-  cannot know when "mine" is finished.
+  `baritone/resume`.
+- MCP `baritone/watch`, which blocks until the running task stops, fails, pauses itself or the
+  timeout expires. `ended` is the honest answer to "it stopped": none of the open-ended verbs
+  can report success.
+- `br.commandReport(cmd)` and `br.statusReport()` expose the same reports to scripts as JSON
+  strings, and `br.watchReport(seconds)` is the blocking counterpart.
+- `br.mineReport`, `br.buildReport`, `br.farmReport`, `br.exploreReport`, `br.followReport` and
+  `br.tunnelReport` take the same arguments as the boolean task methods and return the report,
+  so a script no longer has to treat `true` as "maybe it worked".
+
+### Changed
+
+- `baritone/command` no longer stops at "accepted". It waits five ticks and reports whether a
+  process actually took control: `{ok, reason, detail, accepted, active, etaSeconds,
+  elapsedMs}`, with `unknown_command`, `not_started`, `baritone_error`,
+  `baritone_unavailable`, `baritone_reflection_error` or `not_verified` as failure codes.
+  `ok` still means "running", never "finished". Cancellation verbs succeed when Baritone ends
+  up idle.
+- `baritone/status` reports `state`, `process`, `processPaused`, `lastWarning` and `lastError`
+  next to mode, activity and ETA, so an open-ended task can be watched instead of guessed at.
+- A task that pauses itself (the builder, when it runs out of materials) answers
+  `baritone_paused` instead of a false success; `baritone/command("resume")` restarts it.
+- Baritone warning detection now covers the give-up line of every open-ended verb, not only
+  pathing: `mine` ("No locations for ... known, cancelling", "Unable to find any path ..."),
+  `farm` ("Farm failed"), `explore` ("Failed"), and `build` ("Cannot find <file>",
+  "No schematic currently open", "Missing materials for at least:", "Unable to do it.
+  Pausing...", "Skipping layer that I cannot construct"). Success lines such as
+  "Done building" and "Explored all chunks" stay non-warnings.
+- `baritoneFailureTimeoutMs` (default 1000, `0` disables) writes NeuroBridge's value into
+  Baritone's `failureTimeoutMS` on startup and `/nb reload`. Baritone's two-second default
+  made a refusal take longer than a caller wants to wait; it remains configurable.
 
 ## 2.1.0
 
