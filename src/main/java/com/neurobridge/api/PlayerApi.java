@@ -484,14 +484,43 @@ public final class PlayerApi {
     }
 
     private static BlockHitResult hitOnBlock(BlockPos pos) {
+        return traceBlock(pos).hit();
+    }
+
+    private record Obstruction(String id, BlockPos pos) {}
+
+    private record BlockTrace(BlockHitResult hit, Obstruction obstruction) {}
+
+    private static BlockTrace traceBlock(BlockPos pos) {
         Vec3 eye = MC.player.getEyePosition();
-        Vec3 center = Vec3.atCenterOf(pos);
-        for (Vec3 sample : List.of(center, center.add(0, 0.46, 0), center.add(0, -0.42, 0),
-                center.add(-0.3, 0.35, -0.3), center.add(0.3, 0.35, 0.3))) {
-            BlockHitResult hit = trace(eye, sample);
-            if (hit.getType() == HitResult.Type.BLOCK && hit.getBlockPos().equals(pos)) return hit;
+        BlockHitResult distant = null;
+        BlockHitResult obstruction = null;
+        for (AABB box : MC.level.getBlockState(pos).getShape(MC.level, pos).toAabbs()) {
+            for (BlockFaceSamples.Point point : BlockFaceSamples.POINTS) {
+                Vec3 sample = new Vec3(pos.getX() + box.minX + box.getXsize() * point.x(),
+                        pos.getY() + box.minY + box.getYsize() * point.y(),
+                        pos.getZ() + box.minZ + box.getZsize() * point.z());
+                BlockHitResult hit = trace(eye, sample);
+                if (hit.getType() != HitResult.Type.BLOCK) continue;
+                if (hit.getBlockPos().equals(pos)) {
+                    if (withinReach(hit.getLocation())) return new BlockTrace(hit, null);
+                    distant = hit;
+                } else if (obstruction == null) {
+                    obstruction = hit;
+                }
+            }
         }
-        return null;
+        if (distant != null || obstruction == null) return new BlockTrace(distant, null);
+        BlockPos blocker = obstruction.getBlockPos();
+        String id = BuiltInRegistries.BLOCK.getKey(MC.level.getBlockState(blocker).getBlock()).toString();
+        return new BlockTrace(null, new Obstruction(id, blocker));
+    }
+
+    private static Scriptable serializeObstruction(Context cx, Scriptable scope, Obstruction obstruction) {
+        Scriptable block = cx.newObject(scope);
+        block.put(cx, "id", block, obstruction.id());
+        block.put(cx, "pos", block, vector(cx, scope, Vec3.atLowerCornerOf(obstruction.pos())));
+        return block;
     }
 
 
@@ -597,7 +626,12 @@ public final class PlayerApi {
         }
     }
 
-    private record InteractionAttempt(InteractionState before, BlockHitResult hit, BlockPos next, String reason) {
+    private record InteractionAttempt(InteractionState before, BlockHitResult hit, BlockPos next, String reason,
+                                      Obstruction obstruction) {
+        InteractionAttempt(InteractionState before, BlockHitResult hit, BlockPos next, String reason) {
+            this(before, hit, next, reason, null);
+        }
+
         static InteractionAttempt rejected(String reason) {
             return new InteractionAttempt(null, null, null, reason);
         }
@@ -624,8 +658,12 @@ public final class PlayerApi {
         return finishInteraction(cx, self, ScriptEngine.submitToGameThread(() -> {
             String ready = blockStatus(pos);
             if (!ready.isEmpty()) return InteractionAttempt.rejected(ready);
-            BlockHitResult hit = hitOnBlock(pos);
-            if (hit == null) return InteractionAttempt.rejected(withinReach(Vec3.atCenterOf(pos)) ? BLOCKED : OUT_OF_REACH);
+            BlockTrace traced = traceBlock(pos);
+            BlockHitResult hit = traced.hit();
+            if (hit == null) {
+                if (!withinReach(Vec3.atCenterOf(pos))) return InteractionAttempt.rejected(OUT_OF_REACH);
+                return new InteractionAttempt(null, null, null, BLOCKED, traced.obstruction());
+            }
             if (!withinReach(hit.getLocation())) return InteractionAttempt.rejected(OUT_OF_REACH);
             BlockPos next = pos.relative(hit.getDirection());
             if (!chunkLoaded(next)) return InteractionAttempt.rejected(CHUNK_NOT_LOADED);
@@ -638,6 +676,11 @@ public final class PlayerApi {
     }
 
     private static Scriptable finishInteraction(Context cx, Scriptable scope, InteractionAttempt attempt) {
+        if (attempt.obstruction() != null) {
+            Scriptable detail = cx.newObject(scope);
+            detail.put(cx, "obstructedBy", detail, serializeObstruction(cx, scope, attempt.obstruction()));
+            return result(cx, scope, attempt.reason(), "detail", detail);
+        }
         if (!attempt.reason.isEmpty()) return result(cx, scope, attempt.reason);
         ScriptEngine.waitTicks(2);
         BlockPos pos = attempt.hit == null ? null : attempt.hit.getBlockPos();
