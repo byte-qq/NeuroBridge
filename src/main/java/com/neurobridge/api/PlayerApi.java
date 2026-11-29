@@ -45,6 +45,7 @@ import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.TimeUnit;
@@ -87,7 +88,7 @@ public final class PlayerApi {
             "sleepAt", "sleepNearestBed", "skipNight", "wakeUp",
             "collectNearbyDrops",
             "breakBlock", "breakBlockAt",
-            "placeBlock", "placeBlockAt", "jumpAndPlaceBelow",
+            "placeBlock", "placeBlockAt", "placeNear", "jumpAndPlaceBelow",
             "swapHands", "drop", "dropSelectedStack", "pickBlock"
     );
 
@@ -1159,13 +1160,13 @@ public final class PlayerApi {
     }
 
     private record PlacementAttempt(PlayerSession session, BlockPos target, BlockState before, Block expected,
-                                    String reason, String detail) {
+                                    BlockPos bedHead, String reason, String detail) {
         static PlacementAttempt rejected(String reason) {
             return rejected(reason, null);
         }
 
         static PlacementAttempt rejected(String reason, String detail) {
-            return new PlacementAttempt(null, null, null, null, reason, detail);
+            return new PlacementAttempt(null, null, null, null, null, reason, detail);
         }
     }
 
@@ -1186,6 +1187,11 @@ public final class PlayerApi {
                 if (!attempt.session.current()) return NO_WORLD;
                 if (!chunkLoaded(attempt.target)) return CHUNK_NOT_LOADED;
                 if (pendingBlockUpdate(attempt.target)) return null;
+                if (attempt.bedHead() != null) {
+                    if (!chunkLoaded(attempt.bedHead())) return CHUNK_NOT_LOADED;
+                    if (pendingBlockUpdate(attempt.bedHead())) return null;
+                    if (!MC.level.getBlockState(attempt.bedHead()).is(attempt.expected())) return NOT_VERIFIED;
+                }
                 BlockState actual = MC.level.getBlockState(attempt.target);
                 return verified(actual.is(attempt.expected) && !actual.equals(attempt.before));
             });
@@ -1204,6 +1210,10 @@ public final class PlayerApi {
     }
 
     private static PlacementAttempt startPlacement(BlockPos target, int slot, Item requested) {
+        return startPlacement(target, slot, requested, null);
+    }
+
+    private static PlacementAttempt startPlacement(BlockPos target, int slot, Item requested, BlockHitResult support) {
         if (!inWorld()) return PlacementAttempt.rejected(NO_WORLD);
         if (target != null && !chunkLoaded(target)) return PlacementAttempt.rejected(CHUNK_NOT_LOADED);
         if (MC.player.isSpectator()) return PlacementAttempt.rejected(BLOCKED);
@@ -1225,7 +1235,7 @@ public final class PlayerApi {
         } else {
             if (!MC.level.getBlockState(target).canBeReplaced()) return PlacementAttempt.rejected(BLOCKED);
             if (!MC.player.canReach(target, 0)) return PlacementAttempt.rejected(OUT_OF_REACH);
-            hit = supportFace(target);
+            hit = support == null ? supportFace(target) : support;
             if (hit == null) return PlacementAttempt.rejected(BLOCKED);
         }
         if (!chunkLoaded(hit.getBlockPos())) return PlacementAttempt.rejected(CHUNK_NOT_LOADED);
@@ -1239,6 +1249,8 @@ public final class PlayerApi {
                 || !MC.level.getWorldBorder().isWithinBounds(actualTarget)) {
             return PlacementAttempt.rejected(BLOCKED);
         }
+        BlockPos bedHead = item.getBlock() instanceof BedBlock ? actualTarget.relative(context.getHorizontalDirection()) : null;
+        if (bedHead != null && !chunkLoaded(bedHead)) return PlacementAttempt.rejected(CHUNK_NOT_LOADED);
         BlockState before = MC.level.getBlockState(actualTarget);
         if (slot >= 9) {
             var menu = MC.player.inventoryMenu;
@@ -1255,7 +1267,74 @@ public final class PlayerApi {
         var use = MC.gameMode.useItemOn(MC.player, InteractionHand.MAIN_HAND, hit);
         if (use == InteractionResult.FAIL) return PlacementAttempt.rejected(BLOCKED);
         if (use.shouldSwing()) MC.player.swing(InteractionHand.MAIN_HAND);
-        return new PlacementAttempt(PlayerSession.capture(), actualTarget, before, item.getBlock(), OK, null);
+        return new PlacementAttempt(PlayerSession.capture(), actualTarget, before, item.getBlock(), bedHead, OK, null);
+    }
+
+    public static Scriptable placeNear(Context cx, Scriptable self, Object[] args, Function fn) {
+        if (!NeuroConfig.get().allowPlace) return result(cx, self, CONFIG_DISABLED);
+        Item item = null;
+        if (args.length > 0 && args[0] != null && !Undefined.isUndefined(args[0])) {
+            if (!(args[0] instanceof CharSequence id) || id.toString().isBlank()) {
+                return result(cx, self, INVALID_ARGUMENT, "detail", "Expected an item id");
+            }
+            item = registeredItem(id);
+            if (item == null) return result(cx, self, UNKNOWN_ID, "detail", "Unknown item id: " + id);
+        }
+        int radius = 3;
+        if (args.length > 1 && args[1] != null && !Undefined.isUndefined(args[1])) {
+            if (!(args[1] instanceof Scriptable options)) return result(cx, self, INVALID_ARGUMENT, "detail", "Expected an options object");
+            Object value = options.get(cx, "radius", options);
+            if (value != Scriptable.NOT_FOUND && !Undefined.isUndefined(value)) {
+                if (!integer(value) || ((Number) value).intValue() < 1 || ((Number) value).intValue() > 5) {
+                    return result(cx, self, INVALID_ARGUMENT, "detail", "radius must be an integer from 1 to 5");
+                }
+                radius = ((Number) value).intValue();
+            }
+        }
+        Item requested = item;
+        int range = radius;
+        PlacementAttempt attempt = ScriptEngine.submitToGameThread(() -> startNearPlacement(requested, range));
+        Scriptable placed = finishPlacement(cx, self, attempt);
+        if (attempt.target() != null) placed.put(cx, "pos", placed, vector(cx, self, Vec3.atLowerCornerOf(attempt.target())));
+        return placed;
+    }
+
+    private static PlacementAttempt startNearPlacement(Item requested, int range) {
+        if (!inWorld()) return PlacementAttempt.rejected(NO_WORLD);
+        if (MC.screen != null || MC.player.isSpectator()) return PlacementAttempt.rejected(BLOCKED, "Close the screen before placing");
+        Inventory inventory = MC.player.getInventory();
+        int slot = requested == null ? inventory.selected : placementItemSlot(inventory, requested);
+        if (slot < 0) return PlacementAttempt.rejected(BLOCKED, "Item is absent from the inventory");
+        ItemStack selected = inventory.getItem(slot);
+        if (!(selected.getItem() instanceof BlockItem block)) return PlacementAttempt.rejected(BLOCKED, "Item is not a placeable block");
+
+        BlockPos center = MC.player.blockPosition();
+        Direction facing = MC.player.getDirection();
+        var candidates = BlockPos.betweenClosedStream(center.offset(-range, -1, -range), center.offset(range, 1, range))
+                .filter(pos -> pos.distSqr(center) <= range * range)
+                .map(BlockPos::immutable)
+                .sorted(Comparator.comparingDouble(pos -> MC.player.distanceToSqr(Vec3.atBottomCenterOf(pos))))
+                .toList();
+        Vec3 eye = MC.player.getEyePosition();
+        for (BlockPos candidate : candidates) {
+            if (!MC.player.canReach(candidate, 0) || !placementCellFree(candidate)) continue;
+            if (block.getBlock() instanceof BedBlock && !placementCellFree(candidate.relative(facing))) continue;
+            BlockPos below = candidate.below();
+            BlockHitResult hit = trace(eye, Vec3.atCenterOf(below).add(0, 0.49, 0));
+            if (hit.getType() != HitResult.Type.BLOCK || !hit.getBlockPos().equals(below) || hit.getDirection() != Direction.UP
+                    || !withinReach(hit.getLocation())) continue;
+            return startPlacement(candidate, slot, requested, hit);
+        }
+        return PlacementAttempt.rejected(BLOCKED, "No reachable, supported placement position nearby");
+    }
+
+    private static boolean placementCellFree(BlockPos pos) {
+        if (!chunkLoaded(pos) || MC.level.isOutsideBuildHeight(pos) || !MC.level.getWorldBorder().isWithinBounds(pos)) return false;
+        AABB cell = new AABB(pos);
+        if (MC.player.getBoundingBox().intersects(cell) || !MC.level.getBlockState(pos).canBeReplaced()
+                || !MC.level.getEntities(MC.player, cell, entity -> entity.blocksBuilding).isEmpty()) return false;
+        BlockPos below = pos.below();
+        return MC.level.getBlockState(below).isFaceSturdy(MC.level, below, Direction.UP);
     }
 
     private static BlockHitResult supportFace(BlockPos target) {
