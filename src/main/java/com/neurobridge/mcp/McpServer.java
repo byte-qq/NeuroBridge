@@ -638,12 +638,12 @@ public final class McpServer {
                 }
                 case "player/lookForward" -> content.add(text(
                         ScriptEngine.get().evalMcpSync("JSON.stringify(mc.player.lookForward())")));
-                case "combat/status" -> content.add(text(GSON.toJson(CombatGuard.get().statusJson())));
+                case "combat/status" -> content.add(text(GSON.toJson(CombatGuard.get().statusJson(true))));
                 case "combat/on", "combat/off" -> {
                     NeuroConfig config = NeuroConfig.get();
                     config.combatMode = name.equals("combat/on") ? "auto" : "off";
                     boolean saved = NeuroConfig.save();
-                    JsonObject status = CombatGuard.get().statusJson();
+                    JsonObject status = CombatGuard.get().statusJson(false);
                     status.addProperty("saved", saved);
                     content.add(text(GSON.toJson(status)));
                 }
@@ -723,7 +723,7 @@ public final class McpServer {
             h.addProperty("screenPaused", mc.screen != null && mc.screen.isPauseScreen());
             h.addProperty("windowFocused", mc.isWindowActive());
             h.addProperty("clientTicks", ScriptEngine.get().getClientTicks());
-            h.add("combat", CombatGuard.get().statusJson());
+            h.add("combat", CombatGuard.get().summaryJson());
             h.addProperty("baritoneNative", BaritoneBridge.isNativeAvailable());
             h.addProperty("baritoneAvailable", BaritoneBridge.isAnyAvailable());
             h.addProperty("scriptRunning", ScriptEngine.get().isRunning());

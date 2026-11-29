@@ -164,7 +164,7 @@ player while a script or an agent is busy elsewhere:
 | Value | Behaviour |
 | --- | --- |
 | `auto` (default) | fight mobs that target the player and are within reach |
-| `advisory` | report threats in `combat/status` and `health.combat`, never take the controls |
+| `advisory` | report threat details in `combat/status` and a count in `health.combat`, never take the controls |
 | `off` | do nothing |
 
 The guard never chases: a mob further than `combatEngageRadius` is recorded, never pursued, so
@@ -193,7 +193,7 @@ the open, keeps a shield up for the whole melee exchange when one is equipped (`
 and side-steps arrows, tridents and fireballs (`combatDodgeProjectiles`). It still never chases a
 melee mob it cannot reach. An arrow fired from point-blank range crosses the gap in one tick and
 cannot be side-stepped; the dodging path needs a few blocks of flight time, and a raised shield is
-what covers the rest. `health.combat` shows `projectiles` for that reason: if it stays at zero,
+what covers the rest. `combat/status` shows `projectiles` for that reason. If it is absent,
 nothing was fired at the player, so no dodge was due.
 While it is fighting, `PlayerController` refuses to start breaking or item use, so a script call
 that lands mid-fight reports `blocked`/`timeout` instead of fighting the guard for the same

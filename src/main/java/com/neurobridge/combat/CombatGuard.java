@@ -1,5 +1,7 @@
 package com.neurobridge.combat;
 
+import com.neurobridge.api.StatusNumbers;
+
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.mojang.logging.LogUtils;
@@ -811,8 +813,19 @@ public final class CombatGuard {
         if (!text.equals(lastEvent)) recordEvent(text);
     }
 
-    /** Status for {@code health} and {@code combat/status}. */
-    public JsonObject statusJson() {
+    public JsonObject summaryJson() {
+        JsonObject out = new JsonObject();
+        out.addProperty("mode", NeuroConfig.get().combatMode);
+        out.addProperty("state", state.name().toLowerCase(Locale.ROOT));
+        if (targetId >= 0) out.addProperty("targetType", targetType);
+        out.addProperty("kills", kills);
+        out.addProperty("threatCount", lastThreats.size());
+        if (!lastEvent.isEmpty()) out.addProperty("lastEvent", lastEvent);
+        return out;
+    }
+
+    /** Detailed status. The noncompact form preserves the control tools' response. */
+    public JsonObject statusJson(boolean compact) {
         JsonObject out = new JsonObject();
         out.addProperty("mode", NeuroConfig.get().combatMode);
         out.addProperty("state", state.name().toLowerCase(Locale.ROOT));
@@ -821,23 +834,24 @@ public final class CombatGuard {
             out.addProperty("targetId", targetId);
             out.addProperty("targetType", targetType);
         }
-        out.addProperty("baritonePaused", baritonePaused);
+        if (!compact || baritonePaused) out.addProperty("baritonePaused", baritonePaused);
         out.addProperty("kills", kills);
-        out.addProperty("dodges", dodges);
-        out.addProperty("shieldRaised", shieldRaised);
+        if (!compact || dodges != 0) out.addProperty("dodges", dodges);
+        if (!compact || shieldRaised) out.addProperty("shieldRaised", shieldRaised);
         Minecraft mc = Minecraft.getInstance();
-        out.addProperty("usingItem", mc.player != null && mc.player.isUsingItem());
-        out.addProperty("projectiles", projectiles);
+        boolean usingItem = mc.player != null && mc.player.isUsingItem();
+        if (!compact || usingItem) out.addProperty("usingItem", usingItem);
+        if (!compact || projectiles != 0) out.addProperty("projectiles", projectiles);
         out.addProperty("lastDecision", lastDecision);
         JsonArray threats = new JsonArray();
         for (CombatPolicy.Threat threat : lastThreats) {
             JsonObject entry = new JsonObject();
             entry.addProperty("id", threat.id());
             entry.addProperty("type", threat.type());
-            entry.addProperty("distance", Math.round(threat.distance() * 10.0D) / 10.0D);
-            entry.addProperty("targeting", threat.targetingPlayer());
-            entry.addProperty("ranged", threat.ranged());
-            entry.addProperty("lineOfSight", threat.lineOfSight());
+            entry.addProperty("distance", compact ? StatusNumbers.oneDecimal(threat.distance()) : Math.round(threat.distance() * 10.0D) / 10.0D);
+            if (!compact || threat.targetingPlayer()) entry.addProperty("targeting", threat.targetingPlayer());
+            if (!compact || threat.ranged()) entry.addProperty("ranged", threat.ranged());
+            if (!compact || threat.lineOfSight()) entry.addProperty("lineOfSight", threat.lineOfSight());
             threats.add(entry);
         }
         out.add("threats", threats);
@@ -849,7 +863,12 @@ public final class CombatGuard {
         JsonArray log = new JsonArray();
         synchronized (events) {
             long now = System.currentTimeMillis();
+            int skip = compact ? Math.max(0, events.size() - 3) : 0;
             for (Event event : events) {
+                if (skip > 0) {
+                    skip--;
+                    continue;
+                }
                 JsonObject entry = new JsonObject();
                 entry.addProperty("ageMs", Math.max(0L, now - event.tsMs()));
                 entry.addProperty("text", event.text());
