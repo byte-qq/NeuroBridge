@@ -70,6 +70,13 @@ public final class CombatGuard {
     private boolean baritonePaused = false;
     private volatile int kills = 0;
 
+    private volatile List<CombatPolicy.Threat> lastThreats = List.of();
+    private long manualCombatUntilMs = 0L;
+    private float lastAttackScale = 1.0F;
+    private long lastGuardAttackMs = 0L;
+    private long eatingSinceMs = 0L;
+    private long lastEatMs = 0L;
+
     private CombatGuard() {}
 
     public static CombatGuard get() {
@@ -111,6 +118,13 @@ public final class CombatGuard {
             standDown("disabled");
             return;
         }
+        detectManualCombat(mc, now);
+        if (now < manualCombatUntilMs) {
+            // The agent is fighting on its own; two attackers on one mob only look like
+            // cheating to the server, so the guard watches instead.
+            if (state != State.IDLE) standDown("manual combat");
+            return;
+        }
         if (now < cooldownUntilMs) return;
 
         List<CombatPolicy.Threat> threats = scan(mc);
@@ -130,10 +144,16 @@ public final class CombatGuard {
 
         if (decision.action() == CombatPolicy.Action.IDLE) {
             if (state != State.IDLE && now - lastThreatMs >= DISENGAGE_QUIET_MS) standDown("clear");
+            if (state == State.IDLE) tickRecovery(mc, now);
             return;
         }
 
         lastThreatMs = now;
+        stopEating();
+        if (mc.player.isSleeping()) {
+            mc.player.stopSleeping();
+            recordEvent("woke up");
+        }
         if (mc.screen != null) {
             // An open container or pause menu makes rotation and attacks impossible; the agent
             // asked for the screen to be closed whenever a threat is close enough to matter.
@@ -162,7 +182,7 @@ public final class CombatGuard {
         }
         face(mc, target);
         if (mc.player.distanceTo(target) <= ATTACK_RANGE && mc.player.getAttackStrengthScale(0.5F) >= 0.95F) {
-            mc.gameMode.attack(mc.player, target);
+            attack(mc, target);
         }
     }
 
@@ -179,14 +199,89 @@ public final class CombatGuard {
             targetLost("target gone");
             return;
         }
+        if (mc.player.getHealth() <= config.combatFleeHealth) {
+            // Critically hurt: running away beats trading hits that will kill us.
+            flee(mc, target);
+            return;
+        }
         // Back away while still watching the mob, so it can be hit if it closes the distance.
         PlayerController controller = PlayerController.get();
         controller.setBackward(true);
         controller.setForward(false);
+        controller.setSprinting(false);
         face(mc, target);
         if (mc.player.distanceTo(target) <= ATTACK_RANGE && mc.player.getAttackStrengthScale(0.5F) >= 0.95F) {
-            mc.gameMode.attack(mc.player, target);
+            attack(mc, target);
         }
+    }
+
+    /** Turn away from the mob and run; no attack, because health is gone. */
+    private void flee(Minecraft mc, LivingEntity target) {
+        PlayerController controller = PlayerController.get();
+        controller.setBackward(false);
+        controller.setForward(true);
+        controller.setSprinting(true);
+        Vec3 eye = mc.player.getEyePosition();
+        double dx = eye.x - target.getX();
+        double dz = eye.z - target.getZ();
+        float yaw = (float) (Math.toDegrees(Math.atan2(dz, dx))) - 90.0F;
+        controller.setLook(yaw, 0.0F);
+    }
+
+    private void attack(Minecraft mc, LivingEntity target) {
+        mc.gameMode.attack(mc.player, target);
+        lastGuardAttackMs = System.currentTimeMillis();
+    }
+
+    /**
+     * The attack cooldown scale drops to zero on every swing. A drop the guard did not cause
+     * means the agent or its script is fighting, so the guard steps aside for a moment.
+     */
+    private void detectManualCombat(Minecraft mc, long now) {
+        float scale = mc.player.getAttackStrengthScale(0.5F);
+        if (scale + 0.35F < lastAttackScale && now - lastGuardAttackMs > 250L) {
+            manualCombatUntilMs = now + 3000L;
+            if (state == State.IDLE) recordEvent("manual combat");
+        }
+        lastAttackScale = scale;
+    }
+
+    /** Eat between fights: only when nothing is close, never while the agent is using an item. */
+    private void tickRecovery(Minecraft mc, long now) {
+        if (eatingSinceMs > 0L) {
+            boolean finished = !mc.player.isUsingItem() && now - eatingSinceMs > 400L;
+            if (finished || now - eatingSinceMs > 4000L) {
+                stopEating();
+                lastEatMs = now;
+            }
+            return;
+        }
+        if (mc.player.getHealth() > NeuroConfig.get().combatEatHealth
+                && mc.player.getFoodData().getFoodLevel() >= 18) {
+            return;
+        }
+        if (mc.player.isUsingItem()) return;
+        if (now - lastEatMs < 4000L) return;
+        int slot = foodSlot(mc);
+        if (slot < 0) return;
+        mc.player.getInventory().selected = slot;
+        PlayerController.get().startUseItem();
+        eatingSinceMs = now;
+        recordEvent("eating");
+    }
+
+    private static int foodSlot(Minecraft mc) {
+        for (int slot = 0; slot < 9; slot++) {
+            var stack = mc.player.getInventory().items.get(slot);
+            if (!stack.isEmpty() && stack.isEdible() && mc.player.canEat(false)) return slot;
+        }
+        return -1;
+    }
+
+    private void stopEating() {
+        if (eatingSinceMs == 0L) return;
+        eatingSinceMs = 0L;
+        PlayerController.get().stopUseItem();
     }
 
     private void begin(State next, CombatPolicy.Threat threat, long now, String message) {
@@ -217,6 +312,7 @@ public final class CombatGuard {
     }
 
     private void standDown(String reason) {
+        stopEating();
         if (state == State.IDLE && !baritonePaused) return;
         boolean wasActive = state != State.IDLE;
         state = State.IDLE;
@@ -231,6 +327,7 @@ public final class CombatGuard {
     }
 
     private void reset() {
+        stopEating();
         if (state == State.IDLE && !baritonePaused) return;
         state = State.IDLE;
         targetId = -1;
@@ -289,6 +386,7 @@ public final class CombatGuard {
                     mob instanceof Creeper,
                     mc.player.hasLineOfSight(mob)));
         }
+        lastThreats = List.copyOf(threats);
         return threats;
     }
 
@@ -339,6 +437,16 @@ public final class CombatGuard {
         out.addProperty("baritonePaused", baritonePaused);
         out.addProperty("kills", kills);
         out.addProperty("lastDecision", lastDecision);
+        JsonArray threats = new JsonArray();
+        for (CombatPolicy.Threat threat : lastThreats) {
+            JsonObject entry = new JsonObject();
+            entry.addProperty("id", threat.id());
+            entry.addProperty("type", threat.type());
+            entry.addProperty("distance", Math.round(threat.distance() * 10.0D) / 10.0D);
+            entry.addProperty("targeting", threat.targetingPlayer());
+            threats.add(entry);
+        }
+        out.add("threats", threats);
         if (!lastEvent.isEmpty()) {
             out.addProperty("lastEvent", lastEvent);
             out.addProperty("lastEventAgeMs", Math.max(0L, System.currentTimeMillis() - lastEventMs));

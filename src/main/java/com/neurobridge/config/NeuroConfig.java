@@ -32,6 +32,8 @@ public final class NeuroConfig {
     public double combatCreeperRadius = 4.5;
     /** At or below this health the guard backs off instead of fighting. */
     public double combatFleeHealth = 8.0;
+    /** Below this health the guard eats while no threat is close. */
+    public double combatEatHealth = 14.0;
     /** At or below this health a crowd means retreat. */
     public double combatOutnumberedHealth = 16.0;
     /** Hard cap on one engagement; after this the guard stands down. */

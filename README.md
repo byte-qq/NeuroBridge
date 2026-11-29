@@ -163,6 +163,11 @@ inside `combatCreeperRadius`; retreats at `combatFleeHealth`, or when a crowd ou
 player below `combatOutnumberedHealth`; closes an open screen, because rotation and attacks are
 impossible otherwise; and gives up after `combatMaxSeconds` so one fight cannot loop forever.
 
+Between fights it eats while health is below `combatEatHealth` and nothing is within reach, and
+at or below `combatFleeHealth` it turns and runs instead of trading hits that would kill it. Being
+attacked in bed wakes the player up. A swing the guard did not make means the agent is fighting on
+its own, so the guard pauses for three seconds instead of adding a second attacker to the same mob.
+`combat/status` and `health.combat` list the current threats with their distances.
 While it is fighting, `PlayerController` refuses to start breaking or item use, so a script call
 that lands mid-fight reports `blocked`/`timeout` instead of fighting the guard for the same
 controls. Everything the guard did is visible afterwards in `health.combat` (state, target,

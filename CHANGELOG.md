@@ -9,7 +9,10 @@
   health or when outnumbered, closes an open screen, pauses Baritone instead of cancelling so the
   task resumes, and gives up after `combatMaxSeconds`. It never chases a mob it cannot reach.
 - `combat/status`, `combat/on` and `combat/off` MCP tools, plus a `combat` block in `health`
-  with the state, target, kill count and the last five events.
+  with the state, target, kill count, the current threats and the last five events.
+- The guard eats between fights below `combatEatHealth`, runs instead of trading hits at or below
+  `combatFleeHealth`, wakes the player when a mob reaches the bed, and stands down for three
+  seconds when it detects a swing the agent made itself.
 
 ## 2.1.2
 
