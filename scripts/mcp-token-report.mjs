@@ -75,7 +75,6 @@ class Client {
     }
 }
 
-const bytes = (text) => Buffer.byteLength(text, 'utf8');
 
 /** Splits a tools/call result into the part that lands in context. */
 function measureResult(result) {
