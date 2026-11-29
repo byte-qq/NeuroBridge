@@ -15,9 +15,11 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.tags.ItemTags;
+import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.food.FoodProperties;
 import net.minecraft.world.inventory.AbstractContainerMenu;
+import net.minecraft.world.inventory.AbstractFurnaceMenu;
 import net.minecraft.world.inventory.ClickType;
 import net.minecraft.world.inventory.CraftingMenu;
 import net.minecraft.world.inventory.InventoryMenu;
@@ -33,6 +35,7 @@ import net.minecraft.world.item.crafting.ShapelessRecipe;
 import net.minecraft.world.level.block.state.BlockState;
 
 import java.util.Arrays;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -81,7 +84,7 @@ public final class InventoryApi {
             "getContainerType", "getContainerSize", "getMenuSize", "getContainerItem", "getContainerAllItems",
             "clickMenuSlot", "clickSlot", "clickSlotRight", "quickMove", "quickMoveItem",
             "moveMenuSlot", "moveItem", "moveSlot", "swapSlots", "dropSlot", "dropCarried",
-            "depositItem", "withdrawItem", "storeAllExcept",
+            "depositItem", "withdrawItem", "storeAllExcept", "furnaceLoad", "furnaceTake", "furnaceStatus",
             // Crafting in 2x2 inventory or 3x3 crafting table
             "craft", "craftGrid", "craftRecipe"
     );
@@ -1728,6 +1731,183 @@ public final class InventoryApi {
 
     private static String itemId(ItemStack stack) {
         return BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
+    }
+
+    public static Scriptable furnaceStatus(Context cx, Scriptable scope, Object[] args, Function fn) {
+        return ApiRead.read(cx, () -> {
+            if (MC.player == null || MC.level == null) throw new ApiRead.Unavailable("No world loaded (no_world)");
+            if (!(activeMenu() instanceof AbstractFurnaceMenu menu)) {
+                throw new ApiRead.Unavailable("Open a furnace first (blocked)");
+            }
+            Scriptable status = cx.newObject(scope);
+            putFurnaceStack(cx, scope, status, menu, "input", AbstractFurnaceMenu.INGREDIENT_SLOT);
+            putFurnaceStack(cx, scope, status, menu, "fuel", AbstractFurnaceMenu.FUEL_SLOT);
+            putFurnaceStack(cx, scope, status, menu, "output", AbstractFurnaceMenu.RESULT_SLOT);
+            status.put(cx, "cookProgress", status, menu.getBurnProgress());
+            status.put(cx, "cookProgressMax", status, 24);
+            status.put(cx, "lit", status, menu.isLit());
+            return status;
+        });
+    }
+
+    private static void putFurnaceStack(Context cx, Scriptable scope, Scriptable status,
+                                       AbstractFurnaceMenu menu, String key, int slot) {
+        status.put(cx, key, status, serializeStack(cx, scope, slot, menu.getSlot(slot).getItem()));
+    }
+
+    private record FurnaceMove(int source, int destination, int count, ItemStack stack) {}
+    private record FurnaceLoad(AbstractFurnaceMenu menu, List<FurnaceMove> moves, String reason, String detail) {
+        static FurnaceLoad rejected(String reason, String detail) {
+            return new FurnaceLoad(null, List.of(), reason, detail);
+        }
+    }
+
+    public static Scriptable furnaceLoad(Context cx, Scriptable scope, Object[] args, Function fn) {
+        if (args.length == 0 || !(args[0] instanceof CharSequence input) || input.toString().isBlank()) {
+            return furnaceLoadResult(cx, scope, ActionResult.INVALID_ARGUMENT, 0, 0, "Expected an input item id");
+        }
+        String inputId = registryItemId(input);
+        if (inputId == null) return furnaceLoadResult(cx, scope, ActionResult.UNKNOWN_ID, 0, 0, "Unknown input item: " + input);
+        int count = 1;
+        if (args.length > 1 && args[1] != null && !Undefined.isUndefined(args[1])) {
+            if (!ActionResult.integer(args[1]) || ((Number) args[1]).intValue() <= 0) {
+                return furnaceLoadResult(cx, scope, ActionResult.INVALID_ARGUMENT, 0, 0, "Count must be a positive integer");
+            }
+            count = ((Number) args[1]).intValue();
+        }
+        String fuel = null;
+        if (args.length > 2 && args[2] != null && !Undefined.isUndefined(args[2])) {
+            if (!(args[2] instanceof CharSequence id) || id.toString().isBlank()) {
+                return furnaceLoadResult(cx, scope, ActionResult.INVALID_ARGUMENT, 0, 0, "Expected a fuel item id");
+            }
+            fuel = registryItemId(id);
+            if (fuel == null) return furnaceLoadResult(cx, scope, ActionResult.UNKNOWN_ID, 0, 0, "Unknown fuel item: " + id);
+        }
+
+        int requested = count;
+        String fuelId = fuel;
+        FurnaceLoad load = ScriptEngine.submitToGameThread(() -> planFurnaceLoad(inputId, requested, fuelId));
+        if (!load.reason().isEmpty()) return furnaceLoadResult(cx, scope, load.reason(), 0, 0, load.detail());
+        int loaded = 0;
+        int fueled = 0;
+        for (FurnaceMove move : load.moves()) {
+            int moved = executeFurnaceMove(load.menu(), move);
+            if (move.destination() == AbstractFurnaceMenu.INGREDIENT_SLOT) loaded += moved;
+            else fueled += moved;
+            if (moved != move.count() || !ScriptEngine.submitToGameThread(() -> activeMenu() == load.menu() && load.menu().getCarried().isEmpty())) {
+                return furnaceLoadResult(cx, scope, ActionResult.NOT_VERIFIED, loaded, fueled, "Furnace or inventory changed during loading");
+            }
+        }
+        return furnaceLoadResult(cx, scope, ActionResult.OK, loaded, fueled, null);
+    }
+
+    private static String registryItemId(CharSequence raw) {
+        ResourceLocation id = ResourceLocation.tryParse(BlockIds.normalize(raw.toString()));
+        return id != null && BuiltInRegistries.ITEM.getOptional(id).isPresent() ? id.toString() : null;
+    }
+
+    private static FurnaceLoad planFurnaceLoad(String input, int count, String fuel) {
+        if (MC.player == null || MC.level == null || MC.gameMode == null) {
+            return FurnaceLoad.rejected(ActionResult.NO_WORLD, "No world loaded");
+        }
+        if (!(activeMenu() instanceof AbstractFurnaceMenu menu)) return FurnaceLoad.rejected(ActionResult.BLOCKED, "Open a furnace first");
+        if (!menu.getCarried().isEmpty()) return FurnaceLoad.rejected(ActionResult.BLOCKED, "Cursor is not empty");
+
+        var recipeType = switch (menu.getRecipeBookType()) {
+            case BLAST_FURNACE -> RecipeType.BLASTING;
+            case SMOKER -> RecipeType.SMOKING;
+            default -> RecipeType.SMELTING;
+        };
+        List<FurnaceMove> moves = new ArrayList<>();
+        int[] reserved = new int[menu.slots.size()];
+        if (!planFurnaceSlot(menu, AbstractFurnaceMenu.INGREDIENT_SLOT, count, input, reserved, moves,
+                stack -> MC.level.getRecipeManager().getRecipeFor(recipeType, new SimpleContainer(stack), MC.level).isPresent())) {
+            return FurnaceLoad.rejected(ActionResult.BLOCKED, "Need enough smeltable input and space in the input slot");
+        }
+        if (fuel != null && !planFurnaceSlot(menu, AbstractFurnaceMenu.FUEL_SLOT, 1, fuel, reserved, moves,
+                stack -> net.minecraftforge.common.ForgeHooks.getBurnTime(stack, recipeType) > 0)) {
+            return FurnaceLoad.rejected(ActionResult.BLOCKED, "Need the requested fuel and space in the fuel slot");
+        }
+        return new FurnaceLoad(menu, List.copyOf(moves), ActionResult.OK, null);
+    }
+
+    private static boolean planFurnaceSlot(AbstractFurnaceMenu menu, int destination, int count, String id, int[] reserved,
+                                          List<FurnaceMove> moves, Predicate<ItemStack> allowed) {
+        Slot target = menu.getSlot(destination);
+        ItemStack expected = target.getItem();
+        int remaining = count;
+        for (Slot slot : menu.slots) {
+            ItemStack stack = slot.getItem();
+            if (!isPlayerStorage(slot) || stack.isEmpty() || !itemId(stack).equals(id) || !slot.mayPickup(MC.player)
+                    || !allowed.test(stack) || roomFor(target, stack) < count) continue;
+            if (!expected.isEmpty() && !ItemStack.isSameItemSameTags(expected, stack)) continue;
+            int amount = Math.min(remaining, stack.getCount() - reserved[slot.index]);
+            if (amount <= 0) continue;
+            expected = stack;
+            reserved[slot.index] += amount;
+            moves.add(new FurnaceMove(slot.index, destination, amount, stack.copy()));
+            remaining -= amount;
+            if (remaining == 0) return true;
+        }
+        return false;
+    }
+
+    private static int executeFurnaceMove(AbstractFurnaceMenu menu, FurnaceMove move) {
+        boolean picked = ScriptEngine.submitToGameThread(() -> {
+            if (activeMenu() != menu || MC.gameMode == null || !menu.getCarried().isEmpty()) return false;
+            ItemStack source = menu.getSlot(move.source()).getItem();
+            if (!ItemStack.isSameItemSameTags(source, move.stack()) || source.getCount() < move.count()) return false;
+            MC.gameMode.handleInventoryMouseClick(menu.containerId, move.source(), 0, ClickType.PICKUP, MC.player);
+            return true;
+        });
+        if (!picked) return 0;
+        try {
+            ScriptEngine.waitTicks(1);
+            int moved = 0;
+            while (moved < move.count()) {
+                int remaining = move.count() - moved;
+                int cleared = ScriptEngine.submitToGameThread(() -> {
+                    if (activeMenu() != menu || MC.gameMode == null) return 0;
+                    ItemStack carried = menu.getCarried();
+                    if (!ItemStack.isSameItemSameTags(carried, move.stack()) || roomFor(menu.getSlot(move.destination()), carried) < remaining) return 0;
+                    int before = carried.getCount();
+                    MC.gameMode.handleInventoryMouseClick(menu.containerId, move.destination(), before <= remaining ? 0 : 1,
+                            ClickType.PICKUP, MC.player);
+                    return before - menu.getCarried().getCount();
+                });
+                if (cleared <= 0) break;
+                moved += cleared;
+                ScriptEngine.waitTicks(1);
+            }
+            return moved;
+        } finally {
+            if (!returnCarriedToSlot(menu, move.source())) ensureCursorCleared(menu, move.source());
+        }
+    }
+
+    private static Scriptable furnaceLoadResult(Context cx, Scriptable scope, String reason, int loaded, int fueled, String detail) {
+        return ActionResult.result(cx, scope, reason, "loaded", loaded, "fueled", fueled, "detail", detail == null ? "" : detail);
+    }
+
+    private record FurnaceOutput(AbstractFurnaceMenu menu, ItemStack stack, int before, String reason) {}
+
+    public static Scriptable furnaceTake(Context cx, Scriptable scope, Object[] args, Function fn) {
+        FurnaceOutput output = ScriptEngine.submitToGameThread(() -> {
+            if (MC.player == null || MC.level == null || MC.gameMode == null) return new FurnaceOutput(null, ItemStack.EMPTY, 0, ActionResult.NO_WORLD);
+            if (!(activeMenu() instanceof AbstractFurnaceMenu menu) || !menu.getCarried().isEmpty()) {
+                return new FurnaceOutput(null, ItemStack.EMPTY, 0, ActionResult.BLOCKED);
+            }
+            ItemStack stack = menu.getSlot(AbstractFurnaceMenu.RESULT_SLOT).getItem().copy();
+            if (stack.isEmpty()) return new FurnaceOutput(menu, stack, 0, ActionResult.OK);
+            int before = countPlayerItems(stack);
+            if (playerRoomFor(menu, stack, false) == 0) return new FurnaceOutput(menu, stack, before, ActionResult.BLOCKED);
+            MC.gameMode.handleInventoryMouseClick(menu.containerId, AbstractFurnaceMenu.RESULT_SLOT, 0, ClickType.QUICK_MOVE, MC.player);
+            return new FurnaceOutput(menu, stack, before, ActionResult.OK);
+        });
+        if (!output.reason().isEmpty() || output.stack().isEmpty()) return ActionResult.result(cx, scope, output.reason(), "taken", 0);
+        ScriptEngine.waitTicks(1);
+        int taken = ScriptEngine.submitToGameThread(() -> activeMenu() != output.menu() ? 0 : countPlayerItems(output.stack()) - output.before());
+        return ActionResult.result(cx, scope, ActionResult.verified(taken > 0), "taken", Math.max(0, taken), "id", itemId(output.stack()));
     }
 
     public static Scriptable craft(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
