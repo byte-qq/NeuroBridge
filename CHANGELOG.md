@@ -10,6 +10,9 @@
   the sides when lava is straight behind, backpedalling stops at the edge, and closing on a shooter
   refuses a lethal step. `combatSafeFall` sets the drop it will still take, defaulting to vanilla's
   three-block threshold. Events name what happened (`escape: detoured`, `held position: lava ahead`).
+- A desperate escape could pick a fall that kills. `combatMaxFall` (10 blocks) now bounds it, and the
+  limit tightens with health - a fall may cost at most half of it - so a player on six health stops
+  at six blocks. When nothing survives, the guard holds its ground instead of running off the edge.
 
 ### Added
 

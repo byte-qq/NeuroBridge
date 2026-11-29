@@ -381,16 +381,21 @@ public final class CombatGuard {
     /** Turn away from the mob and run; no attack, because health is gone. */
     private void flee(Minecraft mc, LivingEntity target) {
         PlayerController controller = PlayerController.get();
-        double safeFall = Math.max(0.0D, NeuroConfig.get().combatSafeFall);
+        NeuroConfig config = NeuroConfig.get();
+        double safeFall = Math.max(0.0D, config.combatSafeFall);
+        double riskyFall = EscapeRoute.riskyFall(mc.player.getHealth(),
+                Math.max(safeFall, config.combatMaxFall));
         float away = awayYaw(mc, target);
-        Float heading = escapeHeading(mc, away, safeFall);
+        Float heading = escapeHeading(mc, away, safeFall, riskyFall);
         controller.setBackward(false);
         if (heading == null) {
-            // Every way out is lava or fire: standing still is survivable, sprinting is not.
+            // Every way out is lethal or too deep. Standing still next to a mob is survivable;
+            // a fall that cannot be survived is not, and neither is lava.
             controller.setForward(false);
             controller.setSprinting(false);
             face(mc, target);
-            recordEventOnce("held position: boxed in by lava");
+            recordEventOnce(boxedIn(mc, away, safeFall) ? "held position: boxed in by lava"
+                    : "held position: no survivable escape");
             return;
         }
         if (Math.abs(heading - away) > 0.5F) recordEventOnce("escape: detoured");
@@ -409,15 +414,23 @@ public final class CombatGuard {
 
     /**
      * The away heading, then the two diagonals, then the sides - whatever the guard can actually
-     * run along. Null when every candidate is lava or fire.
+     * run along. Null when nothing is within reach of a survivable step.
      */
-    private static Float escapeHeading(Minecraft mc, float awayYaw, double safeFall) {
+    private static Float escapeHeading(Minecraft mc, float awayYaw, double safeFall, double riskyFall) {
         List<EscapeRoute.Candidate> candidates = new ArrayList<>(EscapeRoute.OFFSETS.length);
         for (double offset : EscapeRoute.OFFSETS) {
             candidates.add(probe(mc, EscapeRoute.offsetYaw(awayYaw, offset), safeFall));
         }
-        int index = EscapeRoute.pick(candidates, safeFall);
+        int index = EscapeRoute.pick(candidates, safeFall, riskyFall);
         return index < 0 ? null : (float) candidates.get(index).yaw();
+    }
+
+    /** True when every direction out is lava or fire, which is what the event text reports. */
+    private static boolean boxedIn(Minecraft mc, float awayYaw, double safeFall) {
+        for (double offset : EscapeRoute.OFFSETS) {
+            if (!probe(mc, EscapeRoute.offsetYaw(awayYaw, offset), safeFall).lethal()) return false;
+        }
+        return true;
     }
 
     /** Reads the world the way the guard is about to walk into it. */
@@ -435,8 +448,13 @@ public final class CombatGuard {
                 drop = i;
                 break;
             }
+            if (state.getFluidState().is(FluidTags.WATER)) {
+                // Landing in water is not a fall at all.
+                drop = 0.0D;
+                break;
+            }
             if (!state.getFluidState().isEmpty() || !state.getCollisionShape(mc.level, pos).isEmpty()) {
-                // Water or a floor: the fall ends here, whatever its depth.
+                // A floor or another fluid: the fall ends here, whatever its depth.
                 drop = i;
                 break;
             }

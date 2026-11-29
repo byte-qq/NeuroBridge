@@ -33,20 +33,33 @@ public final class EscapeRoute {
      * Index of the candidate to use, or {@code -1} when every heading is deadly.
      *
      * <p>The order of the preferences is what makes the result predictable: the guard keeps running
-     * away from the mob unless the run is blocked. Small drops are preferred over large ones only
-     * when nothing is fully safe, because a short fall the guard survives beats the blast it is
-     * running from - but a long one does not.
+     * away from the mob unless the run is blocked. A drop inside {@code safeFall} is taken at once; a
+     * deeper one is only a last resort, and only inside {@code riskyFall} - a fall that cannot be
+     * survived is not an escape.
      */
-    public static int pick(List<Candidate> candidates, double safeFall) {
+    public static int pick(List<Candidate> candidates, double safeFall, double riskyFall) {
         if (candidates == null || candidates.isEmpty()) return -1;
         int best = -1;
         for (int i = 0; i < candidates.size(); i++) {
             Candidate candidate = candidates.get(i);
             if (candidate.lethal()) continue;
             if (candidate.drop() <= safeFall) return i;
-            if (best < 0 || candidate.drop() < candidates.get(best).drop()) best = i;
+            if (candidate.drop() <= riskyFall
+                    && (best < 0 || candidate.drop() < candidates.get(best).drop())) {
+                best = i;
+            }
         }
         return best;
+    }
+
+    /**
+     * The largest drop worth taking when nothing safe is in reach: a fall may cost at most half the
+     * remaining health, and never more than {@code maxFall} blocks. Vanilla fall damage is
+     * {@code drop - 3}, so half the health means a drop of {@code health / 2 + 3}.
+     */
+    public static double riskyFall(double health, double maxFall) {
+        double affordable = Math.max(0.0D, health) / 2.0D + 3.0D;
+        return Math.max(0.0D, Math.min(maxFall, affordable));
     }
 
     /** True when the guard can take this step without dying or breaking its bones. */

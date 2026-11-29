@@ -44,20 +44,24 @@ record Candidate(double yaw, boolean lethal, double drop) {}
 
 - Candidates are tried in the order "straight away", then +45, -45, +90, -90 degrees.
 - A heading is acceptable when it is not lava or fire and its drop is within `combatSafeFall`.
-- If nothing is fully safe, the smallest drop wins - a short fall the guard survives beats the blast
-  it is running from.
-- If every heading is lava, `pick` returns -1 and the guard stays put: standing still is survivable,
-  sprinting into lava is not.
+- If nothing is fully safe, the smallest drop inside `riskyFall` wins: a fall the player survives
+  beats the blast it is running from. `riskyFall` is `min(combatMaxFall, health / 2 + 3)`, so a fall
+  may cost at most half the remaining health and never more than ten blocks by default.
+- If every heading is lava, or every drop is deeper than that, `pick` returns -1 and the guard stays
+  put: standing still next to a mob is survivable, and a fall that cannot be survived is not.
 
 `CombatGuard` supplies the world half, one step deep:
 
 - `probe` reads the cell 1.2 blocks along the heading at feet and head height, then walks down the
-  column to the first floor, counting the drop; water counts as a landing, lava does not;
-- `flee` picks among five headings and logs `escape: detoured` when the direct one was blocked;
+  column to the first floor, counting the drop; water counts as a safe landing (drop 0), lava does
+  not;
+- `flee` picks among five headings and logs `escape: detoured` when the direct one was blocked, or
+  `held position: boxed in by lava` / `no survivable escape` when it stays;
 - `retreat` only backpedals while the block behind is acceptable;
 - `approach` refuses a lethal first step and stands its ground instead.
 
-`combatSafeFall` defaults to 3, which is where vanilla fall damage starts.
+`combatSafeFall` defaults to 3, which is where vanilla fall damage starts; `combatMaxFall` defaults
+to 10 and bounds the desperate case.
 
 ## Limits, stated on purpose
 
@@ -75,9 +79,10 @@ record Candidate(double yaw, boolean lethal, double drop) {}
 - keeps the direct away heading when the way is clear;
 - takes +45 when lava is straight behind;
 - prefers a 2-block drop over an 8-block one when nothing is flat;
-- never chooses lava over a fall;
-- returns -1 when every heading is lava, and for an empty scan;
+- takes the smallest unsafe drop when nothing is safe but something is survivable;
+- refuses a fall it cannot survive, and returns -1 when every heading is lava;
 - a 4-block drop is rejected at `combatSafeFall = 3`, a 3-block drop is allowed;
+- `riskyFall` stays inside half the health and inside the cap;
 - yaw offsets wrap correctly across +-180;
 - yaw 0 faces +Z and -90 faces +X, matching the heading maths used for aiming.
 

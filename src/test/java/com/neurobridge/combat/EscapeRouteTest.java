@@ -14,6 +14,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class EscapeRouteTest {
 
     private static final double SAFE_FALL = 3.0;
+    private static final double RISKY_FALL = 10.0;
 
     private static EscapeRoute.Candidate step(double yaw, boolean lethal, double drop) {
         return new EscapeRoute.Candidate(yaw, lethal, drop);
@@ -26,7 +27,7 @@ class EscapeRouteTest {
     @Test
     void keepsRunningStraightAwayWhenNothingIsInTheWay() {
         List<EscapeRoute.Candidate> candidates = List.of(flat(0.0), flat(45.0), flat(-45.0));
-        assertEquals(0, EscapeRoute.pick(candidates, SAFE_FALL));
+        assertEquals(0, EscapeRoute.pick(candidates, SAFE_FALL, RISKY_FALL));
     }
 
     @Test
@@ -35,7 +36,7 @@ class EscapeRouteTest {
                 step(0.0, true, 0.0),
                 flat(45.0),
                 flat(-45.0));
-        assertEquals(1, EscapeRoute.pick(candidates, SAFE_FALL));
+        assertEquals(1, EscapeRoute.pick(candidates, SAFE_FALL, RISKY_FALL));
     }
 
     @Test
@@ -44,7 +45,26 @@ class EscapeRouteTest {
                 step(0.0, false, 8.0),
                 step(45.0, false, 2.0),
                 step(-45.0, false, 12.0));
-        assertEquals(1, EscapeRoute.pick(candidates, SAFE_FALL));
+        assertEquals(1, EscapeRoute.pick(candidates, SAFE_FALL, RISKY_FALL));
+    }
+
+    @Test
+    void takesTheSmallestOfTheUnsafeDrops() {
+        List<EscapeRoute.Candidate> candidates = List.of(
+                step(0.0, false, 8.0),
+                step(45.0, false, 6.0),
+                step(-45.0, false, 9.5));
+        assertEquals(1, EscapeRoute.pick(candidates, SAFE_FALL, RISKY_FALL));
+    }
+
+    @Test
+    void refusesAFallItCannotSurvive() {
+        // Every way out is deeper than the risky limit: standing still is the better bet.
+        List<EscapeRoute.Candidate> candidates = List.of(
+                step(0.0, false, 12.0),
+                step(45.0, false, 20.0),
+                step(-45.0, false, 15.0));
+        assertEquals(-1, EscapeRoute.pick(candidates, SAFE_FALL, RISKY_FALL));
     }
 
     @Test
@@ -52,7 +72,7 @@ class EscapeRouteTest {
         List<EscapeRoute.Candidate> candidates = List.of(
                 step(0.0, true, 0.0),
                 step(45.0, false, 9.0));
-        assertEquals(1, EscapeRoute.pick(candidates, SAFE_FALL));
+        assertEquals(1, EscapeRoute.pick(candidates, SAFE_FALL, RISKY_FALL));
     }
 
     @Test
@@ -61,13 +81,13 @@ class EscapeRouteTest {
                 step(0.0, true, 0.0),
                 step(45.0, true, 0.0),
                 step(-45.0, true, 0.0));
-        assertEquals(-1, EscapeRoute.pick(candidates, SAFE_FALL));
+        assertEquals(-1, EscapeRoute.pick(candidates, SAFE_FALL, RISKY_FALL));
     }
 
     @Test
     void returnsNoHeadingForAnEmptyScan() {
-        assertEquals(-1, EscapeRoute.pick(List.of(), SAFE_FALL));
-        assertEquals(-1, EscapeRoute.pick(null, SAFE_FALL));
+        assertEquals(-1, EscapeRoute.pick(List.of(), SAFE_FALL, RISKY_FALL));
+        assertEquals(-1, EscapeRoute.pick(null, SAFE_FALL, RISKY_FALL));
     }
 
     @Test
@@ -75,6 +95,18 @@ class EscapeRouteTest {
         assertFalse(EscapeRoute.acceptable(step(0.0, false, 4.0), SAFE_FALL));
         assertTrue(EscapeRoute.acceptable(step(0.0, false, 3.0), SAFE_FALL));
         assertFalse(EscapeRoute.acceptable(step(0.0, true, 0.0), SAFE_FALL));
+    }
+
+    @Test
+    void riskyFallKeepsTheLandingInsideHalfTheHealth() {
+        // Half of 20 health is 10 damage, which vanilla gives for a 13-block fall; the cap wins.
+        assertEquals(10.0, EscapeRoute.riskyFall(20.0, 10.0), 1.0E-9);
+        // At six health a fall may cost at most three, so six blocks.
+        assertEquals(6.0, EscapeRoute.riskyFall(6.0, 10.0), 1.0E-9);
+        assertEquals(4.0, EscapeRoute.riskyFall(2.0, 10.0), 1.0E-9);
+        // The cap never raises what the health allows.
+        assertEquals(13.0, EscapeRoute.riskyFall(20.0, 20.0), 1.0E-9);
+        assertEquals(3.0, EscapeRoute.riskyFall(0.0, 10.0), 1.0E-9);
     }
 
     @Test
