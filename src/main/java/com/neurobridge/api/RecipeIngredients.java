@@ -11,8 +11,8 @@ final class RecipeIngredients {
     record Ingredient(String reference, boolean tag, List<String> items) {}
     record Missing(String reference, boolean tag, int need, int have) {}
     record Match(String[] grid, List<Missing> missing) {}
-    record Recipe(String output, int count, Ingredient[] grid) {}
-    record Step(String output, String[] grid) {}
+    record Recipe(String id, String output, int count, Ingredient[] grid) {}
+    record Step(String recipeId, String output, String[] grid) {}
 
     private record Simulation(Map<String, Integer> supplies, List<Step> steps) {}
 
@@ -28,22 +28,28 @@ final class RecipeIngredients {
             if (ingredients[i] != null) assign(i, ingredients, available, assigned, new HashSet<>());
         }
 
+        boolean[] supplied = new boolean[ingredients.length];
+        for (int i = 0; i < ingredients.length; i++) {
+            if (ingredients[i] == null) assigned[i] = "";
+            supplied[i] = assigned[i] != null;
+        }
+        return new Match(assigned, missing(ingredients, supplied));
+    }
+
+    static List<Missing> missing(Ingredient[] ingredients, boolean[] supplied) {
         Map<Ingredient, int[]> totals = new LinkedHashMap<>();
         for (int i = 0; i < ingredients.length; i++) {
-            if (ingredients[i] == null) {
-                assigned[i] = "";
-                continue;
-            }
+            if (ingredients[i] == null) continue;
             int[] counts = totals.computeIfAbsent(ingredients[i], ignored -> new int[2]);
             counts[0]++;
-            if (assigned[i] != null) counts[1]++;
+            if (supplied[i]) counts[1]++;
         }
 
         List<Missing> missing = new ArrayList<>();
         totals.forEach((ingredient, counts) -> {
             if (counts[0] > counts[1]) missing.add(new Missing(ingredient.reference(), ingredient.tag(), counts[0], counts[1]));
         });
-        return new Match(assigned, List.copyOf(missing));
+        return List.copyOf(missing);
     }
 
     private static boolean assign(int cell, Ingredient[] ingredients, Map<String, Integer> available,
@@ -95,7 +101,7 @@ final class RecipeIngredients {
                     if (!item.isEmpty()) remaining.computeIfPresent(item, (id, count) -> count == 1 ? null : count - 1);
                 }
                 remaining.merge(recipe.output(), recipe.count(), Integer::sum);
-                return new Simulation(remaining, List.of(new Step(recipe.output(), assignment.grid())));
+                return new Simulation(remaining, List.of(new Step(recipe.id(), recipe.output(), assignment.grid())));
             }
 
             Missing missing = assignment.missing().get(0);
