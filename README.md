@@ -227,7 +227,7 @@ save the config.
 
 Player and world reads return their usual values when available, and an error result when the world or target chunk is unavailable. `mc.gui.getTitle()`, `getScreenClass()`, and `getElements()` return a `blocked` result without a screen; `mc.gui.isOpen()` can be used to check first.
 
-The MCP tools `gui/openInventory`, `gui/close`, `gui/clickButton`, and `gui/selectListItem` return the same action objects. `gui/enumerateWidgets` requires an open screen.
+The MCP tools `gui/openInventory`, `gui/close`, `gui/clickButton`, and `gui/selectListItem` return the same action objects. `gui/enumerateWidgets` requires an open screen. Pass `compact: true` for reading text, type and index. The index is the zero-based position in a depth-first traversal of the full widget tree. Use the default `compact: false` for bounds, framebuffer click coordinates and widget state.
 
 If a requested MCP endpoint is already in use, the commands report the actual listener state. A failed `/nb port` preserves the previous listener and saved port.
 

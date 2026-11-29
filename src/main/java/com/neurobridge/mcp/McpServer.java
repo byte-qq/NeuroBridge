@@ -285,7 +285,8 @@ public final class McpServer {
                 prop("format", "string", false, "image|base64", "image"))));
         t.add(tool("gui/openInventory", "Open inventory.", schema()));
         t.add(tool("gui/close", "Close screen.", schema()));
-        t.add(tool("gui/enumerateWidgets", "List screen widgets.", schema()));
+        t.add(tool("gui/enumerateWidgets", "List screen widgets.", schema(
+                prop("compact", "boolean", false, "Text, type, index", false))));
         t.add(tool("gui/clickButton", "Click button by text or class.", schema(prop("target", "string", true))));
         t.add(tool("gui/selectListItem", "Select list entry by text.", schema(prop("text", "string", true))));
         t.add(tool("simulate/click", "Click framebuffer pixels.", schema(
@@ -460,7 +461,8 @@ public final class McpServer {
                     isError = !outcome.get("ok").getAsBoolean();
                     content.add(text(GSON.toJson(outcome)));
                 }
-                case "gui/enumerateWidgets" -> content.add(text(GSON.toJson(GuiApi.enumerateWidgetsJson())));
+                case "gui/enumerateWidgets" -> content.add(text(GSON.toJson(GuiApi.enumerateWidgetsJson(
+                        args.has("compact") && args.get("compact").getAsBoolean()))));
                 case "simulate/click" -> {
                     int x = args.get("x").getAsInt();
                     int y = args.get("y").getAsInt();

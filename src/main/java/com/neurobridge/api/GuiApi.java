@@ -175,7 +175,7 @@ public final class GuiApi {
         return ScreenshotCapture.get().captureBase64(maxWidth, grid);
     }
 
-    public static JsonArray enumerateWidgetsJson() {
+    public static JsonArray enumerateWidgetsJson(boolean compact) {
         return ScriptEngine.submitToGameThread(() -> {
             requireScreen();
             return describeElements();
