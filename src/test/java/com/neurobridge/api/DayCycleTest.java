@@ -6,6 +6,12 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class DayCycleTest {
     @Test
+    void clearSkyDarkeningAtNoonAndMidnight() {
+        assertEquals(0, DayCycle.skyDarkening(0.0f, 0, 0));
+        assertEquals(11, DayCycle.skyDarkening(0.5f, 0, 0));
+    }
+
+    @Test
     void phasesChangeAtDuskNightDawnAndMidnightOfTheCounter() {
         assertEquals("day", DayCycle.phase(11_999));
         assertEquals("sunset", DayCycle.phase(12_000));

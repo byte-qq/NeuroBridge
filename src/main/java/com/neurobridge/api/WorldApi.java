@@ -740,7 +740,14 @@ public final class WorldApi {
             snapshot.put(cx, "hp", snapshot, player.getHealth());
             snapshot.put(cx, "hunger", snapshot, player.getFoodData().getFoodLevel());
             snapshot.put(cx, "armor", snapshot, player.getArmorValue());
-            snapshot.put(cx, "lightLevel", snapshot, level.getMaxLocalRawBrightness(player.blockPosition()));
+            int skyLight = level.getBrightness(net.minecraft.world.level.LightLayer.SKY, player.blockPosition());
+            int blockLight = level.getBrightness(net.minecraft.world.level.LightLayer.BLOCK, player.blockPosition());
+            int darkening = DayCycle.skyDarkening(level.dimensionType().timeOfDay(dayTime),
+                    level.getRainLevel(1.0f), level.getThunderLevel(1.0f));
+            snapshot.put(cx, "lightLevel", snapshot, Math.max(blockLight, skyLight - darkening));
+            snapshot.put(cx, "skyLight", snapshot, skyLight);
+            snapshot.put(cx, "blockLight", snapshot, blockLight);
+            snapshot.put(cx, "skyDarkening", snapshot, darkening);
             snapshot.put(cx, "timeOfDay", snapshot, DayCycle.timeOfDay(dayTime));
             snapshot.put(cx, "phase", snapshot, DayCycle.phase(dayTime));
 

@@ -13,6 +13,13 @@ public final class DayCycle {
         return "day".equals(phase(dayTime));
     }
 
+    static int skyDarkening(float angle, float rain, float thunder) {
+        double sun = Math.max(0, Math.min(1, Math.cos(angle * Math.PI * 2) * 2 + 0.2));
+        sun *= 1 - rain * 5.0 / 16;
+        sun *= 1 - thunder * 5.0 / 16;
+        return (int) ((1 - sun) * 11);
+    }
+
     static String phase(long dayTime) {
         int time = timeOfDay(dayTime);
         if (time < 12_000) return "day";
