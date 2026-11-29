@@ -58,7 +58,6 @@ public final class CombatGuard {
     private static final long ENGAGE_COOLDOWN_MS = 3000L;
     private static final double ATTACK_RANGE = 3.2;
     private static final double SCAN_PADDING = 3.0;
-    private static final double SHIELD_RANGE = 5.0;
     private static final double PROJECTILE_SCAN = 6.0;
     private static final long DODGE_MS = 400L;
 
@@ -82,19 +81,17 @@ public final class CombatGuard {
     private boolean baritonePaused = false;
     private volatile int kills = 0;
     private volatile int dodges = 0;
-    private volatile boolean shieldUp = false;
 
     private volatile List<CombatPolicy.Threat> lastThreats = List.of();
     private long manualCombatUntilMs = 0L;
-    private float lastAttackScale = 1.0F;
-    private long lastGuardAttackMs = 0L;
     private long eatingSinceMs = 0L;
     private long lastEatMs = 0L;
     private long dodgeUntilMs = 0L;
     private boolean strafeRight = false;
-    private boolean shieldRaised = false;
-    private boolean attackScaleSampled = false;
-    private boolean wasUsingItem = false;
+    private volatile boolean shieldRaised = false;
+    private boolean useKeyHeld = false;
+    private int lastHurtStamp = -1;
+    private boolean hurtStampKnown = false;
     private int lastHitTargetId = -1;
     private long lastHitMs = 0L;
 
@@ -139,7 +136,7 @@ public final class CombatGuard {
             standDown("disabled");
             return;
         }
-        boolean manualNow = detectManualCombat(mc, now);
+        boolean manualNow = detectManualCombat(mc);
         if (manualNow) {
             // The agent is fighting on its own; two attackers on one mob only look like
             // cheating to the server, so the guard watches instead.
@@ -200,19 +197,22 @@ public final class CombatGuard {
         }
         face(mc, target);
         double distance = mc.player.distanceTo(target);
-        if (distance > ATTACK_RANGE && threat.ranged()) {
-            // Close the gap on a shooter instead of standing in the open and eating arrows.
-            approach(mc, target);
-            tickShield(mc, config, true);
+        if (distance > ATTACK_RANGE) {
+            // Out of reach: close the distance at full speed. A raised shield cuts movement to a
+            // fifth, so it stays down while walking and incoming arrows are side-stepped instead.
+            releaseShield();
+            approach(mc, threat.ranged() ? target : null);
+            if (now > dodgeUntilMs) clearStrafe();
+            dodge(mc, now);
             return;
         }
         approach(mc, null);
         if (now > dodgeUntilMs) clearStrafe();
-        boolean dodged = config.combatDodgeProjectiles && dodge(mc, now);
-        boolean ready = distance <= ATTACK_RANGE && mc.player.getAttackStrengthScale(0.5F) >= 0.95F && !dodged;
-        tickShield(mc, config, !ready && distance <= SHIELD_RANGE);
-        if (ready) {
-            releaseShield(mc);
+        boolean dodging = dodge(mc, now);
+        // A shield blocks melee from the front and does not stop us swinging, so it stays up for
+        // the whole exchange rather than being dropped for every hit.
+        tickShield(mc, config);
+        if (mc.player.getAttackStrengthScale(0.5F) >= 0.95F && !dodging) {
             attack(mc, target);
         }
     }
@@ -230,6 +230,7 @@ public final class CombatGuard {
      * dodge is in progress, so the guard does not try to swing mid-step.
      */
     private boolean dodge(Minecraft mc, long now) {
+        if (!NeuroConfig.get().combatDodgeProjectiles) return false;
         if (dodgeUntilMs > now) return true;
         for (Entity entity : mc.level.getEntities(mc.player, mc.player.getBoundingBox().inflate(PROJECTILE_SCAN))) {
             boolean projectile = entity instanceof AbstractArrow
@@ -249,6 +250,7 @@ public final class CombatGuard {
             controller.setLeft(!strafeRight);
             controller.setRight(strafeRight);
             if (mc.player.onGround()) controller.setJumpOnce();
+            dodges++;
             recordEvent("dodging");
             return true;
         }
@@ -261,17 +263,34 @@ public final class CombatGuard {
         controller.setRight(false);
     }
 
-    /** Holds a shield up while a threat is close but a swing is not ready yet. */
-    private void tickShield(Minecraft mc, NeuroConfig config, boolean want) {
-        if (!config.combatUseShield || !want) {
-            releaseShield(mc);
+    /**
+     * Holds a shield up in melee range.
+     *
+     * <p>Two vanilla details make the naive version useless: {@code Minecraft#tick} releases any
+     * item use whose use key is not held, so the key state has to be ours; and {@code useItem}
+     * restarts the use timer, so it is called once instead of every tick — {@code isBlocking()}
+     * only becomes true after five ticks of uninterrupted use.
+     */
+    private void tickShield(Minecraft mc, NeuroConfig config) {
+        if (!config.combatUseShield || shieldHand(mc) == null) {
+            releaseShield();
             return;
         }
-        if (mc.player.isBlocking()) return;
-        InteractionHand hand = shieldHand(mc);
-        if (hand == null) return;
-        mc.gameMode.useItem(mc.player, hand);
-        shieldRaised = true;
+        if (mc.player.isUsingItem()) {
+            if (mc.player.getUseItem().getItem() instanceof ShieldItem) {
+                mc.options.keyUse.setDown(true);
+                useKeyHeld = true;
+                shieldRaised = mc.player.isBlocking();
+            } else {
+                // Something else is in use, such as food: do not fight the controller over it.
+                shieldRaised = false;
+            }
+            return;
+        }
+        mc.options.keyUse.setDown(true);
+        useKeyHeld = true;
+        if (mc.gameMode != null) mc.gameMode.useItem(mc.player, shieldHand(mc));
+        shieldRaised = mc.player.isBlocking();
     }
 
     private static InteractionHand shieldHand(Minecraft mc) {
@@ -280,10 +299,19 @@ public final class CombatGuard {
         return null;
     }
 
-    private void releaseShield(Minecraft mc) {
-        if (!shieldRaised) return;
+    private void releaseShield() {
         shieldRaised = false;
-        if (mc.player != null && mc.player.isBlocking()) mc.gameMode.releaseUsingItem(mc.player);
+        boolean wasHeld = useKeyHeld;
+        // Cleared unconditionally, so a world unload cannot leave the use key stuck down.
+        useKeyHeld = false;
+        if (!wasHeld) return;
+        Minecraft mc = Minecraft.getInstance();
+        mc.options.keyUse.setDown(false);
+        if (mc.player != null && mc.gameMode != null
+                && mc.player.isUsingItem()
+                && mc.player.getUseItem().getItem() instanceof ShieldItem) {
+            mc.gameMode.releaseUsingItem(mc.player);
+        }
     }
 
     private static boolean isRanged(Mob mob) {
@@ -295,6 +323,8 @@ public final class CombatGuard {
         if (state != State.RETREAT || targetId != threat.id()) {
             begin(State.RETREAT, threat, now, "retreat: " + threat.type());
         }
+        // Backing off is faster with both hands free, and a shield does nothing against a blast.
+        releaseShield();
         if (now - engagedSinceMs > Math.max(1, config.combatMaxSeconds) * 1000L) {
             abandon("retreat timeout");
             return;
@@ -336,35 +366,35 @@ public final class CombatGuard {
 
     private void attack(Minecraft mc, LivingEntity target) {
         mc.gameMode.attack(mc.player, target);
-        lastGuardAttackMs = System.currentTimeMillis();
+        // Remember the hit we made, so it is not mistaken for the agent's own swing below.
+        lastHurtStamp = mc.player.getLastHurtMobTimestamp();
         lastHitTargetId = target.getId();
-        lastHitMs = lastGuardAttackMs;
+        lastHitMs = System.currentTimeMillis();
     }
 
     /**
-     * The attack cooldown scale drops to zero on every swing. A drop the guard did not cause
-     * means the agent is fighting, so the guard steps aside for a few seconds.
+     * The agent is fighting when it holds the attack key or lands a hit the guard did not make.
      *
-     * <p>Two false positives had to be ruled out: the first sample after joining a world (the
-     * ticker starts at zero, so the very first value is a "drop"), and using an item such as
-     * food or a shield, which pauses the ticker and produces the same shape.
+     * <p>Attack cooldowns are deliberately not used as the signal: vanilla resets the ticker
+     * whenever the main-hand item changes, so refilling a hotbar slot looks exactly like a swing.
      */
-    private boolean detectManualCombat(Minecraft mc, long now) {
-        float scale = mc.player.getAttackStrengthScale(0.5F);
-        boolean usingItem = mc.player.isUsingItem();
-        if (!attackScaleSampled || usingItem || wasUsingItem) {
-            attackScaleSampled = true;
-            wasUsingItem = usingItem;
-            lastAttackScale = scale;
+    private boolean detectManualCombat(Minecraft mc) {
+        boolean key = mc.options.keyAttack.isDown();
+        int stamp = mc.player.getLastHurtMobTimestamp();
+        if (!hurtStampKnown) {
+            // The first tick in a world must not compare against a stale stamp from the last one.
+            hurtStampKnown = true;
+            lastHurtStamp = stamp;
             return false;
         }
-        boolean dropped = scale + 0.35F < lastAttackScale && now - lastGuardAttackMs > 600L;
-        lastAttackScale = scale;
-        if (dropped) {
-            manualCombatUntilMs = now + 3000L;
-            return true;
-        }
-        return false;
+        boolean foreignHit = stamp != lastHurtStamp;
+        if (foreignHit) lastHurtStamp = stamp;
+        if (!key && !foreignHit) return false;
+        long now = System.currentTimeMillis();
+        // Report the hand-off once per entry, not once per tick while the key stays down.
+        boolean fresh = manualCombatUntilMs <= now;
+        manualCombatUntilMs = now + 3000L;
+        return fresh;
     }
 
     /** Called by the script API before it attacks, so the guard does not swing at the same mob. */
@@ -439,6 +469,7 @@ public final class CombatGuard {
 
     private void standDown(String reason) {
         stopEating();
+        releaseShield();
         if (state == State.IDLE && !baritonePaused) return;
         boolean wasActive = state != State.IDLE;
         state = State.IDLE;
@@ -454,6 +485,8 @@ public final class CombatGuard {
 
     private void reset() {
         stopEating();
+        releaseShield();
+        hurtStampKnown = false;
         if (state == State.IDLE && !baritonePaused) return;
         state = State.IDLE;
         targetId = -1;
@@ -476,6 +509,7 @@ public final class CombatGuard {
         state = State.ERROR;
         targetId = -1;
         try {
+            releaseShield();
             PlayerController.get().stopAll();
             if (baritonePaused) {
                 baritonePaused = false;
@@ -521,8 +555,11 @@ public final class CombatGuard {
     }
 
     private List<CombatPolicy.Threat> scan(Minecraft mc) {
+        // The scan must reach as far as the approach rule, or a shooter outside swing range is
+        // filtered out before the policy ever sees it.
         double radius = Math.max(NeuroConfig.get().combatCreeperRadius,
-                NeuroConfig.get().combatEngageRadius) + SCAN_PADDING;
+                Math.max(NeuroConfig.get().combatEngageRadius,
+                        NeuroConfig.get().combatApproachRadius)) + SCAN_PADDING;
         AABB box = mc.player.getBoundingBox().inflate(radius);
         // Mob + Enemy, not Monster: slimes and phantoms are hostile but do not extend Monster.
         List<Mob> mobs = mc.level.getEntitiesOfClass(Mob.class, box,
@@ -590,7 +627,9 @@ public final class CombatGuard {
         out.addProperty("baritonePaused", baritonePaused);
         out.addProperty("kills", kills);
         out.addProperty("dodges", dodges);
-        out.addProperty("shieldRaised", shieldUp);
+        out.addProperty("shieldRaised", shieldRaised);
+        Minecraft mc = Minecraft.getInstance();
+        out.addProperty("usingItem", mc.player != null && mc.player.isUsingItem());
         out.addProperty("lastDecision", lastDecision);
         JsonArray threats = new JsonArray();
         for (CombatPolicy.Threat threat : lastThreats) {
@@ -599,6 +638,8 @@ public final class CombatGuard {
             entry.addProperty("type", threat.type());
             entry.addProperty("distance", Math.round(threat.distance() * 10.0D) / 10.0D);
             entry.addProperty("targeting", threat.targetingPlayer());
+            entry.addProperty("ranged", threat.ranged());
+            entry.addProperty("lineOfSight", threat.lineOfSight());
             threats.add(entry);
         }
         out.add("threats", threats);

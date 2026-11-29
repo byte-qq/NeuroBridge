@@ -150,4 +150,25 @@ class CombatPolicyTest {
         assertEquals(CombatPolicy.Action.IDLE,
                 CombatPolicy.decide(List.of(behindWall), 20.0, LIMITS).action());
     }
+
+    @Test
+    void walksTowardsAShooterWhileAMeleeMobIsAlsoInSight() {
+        // The scan returns everything inside the approach radius, so a visible zombie must not
+        // mask the skeleton behind it and leave the player standing in the open.
+        List<CombatPolicy.Threat> threats = List.of(
+                new CombatPolicy.Threat(11, "zombie", 5.0, false, false, true, false),
+                new CombatPolicy.Threat(12, "skeleton", 9.0, false, false, true, true));
+        CombatPolicy.Decision decision = CombatPolicy.decide(threats, 20.0, LIMITS);
+        assertEquals(CombatPolicy.Action.ENGAGE, decision.action());
+        assertEquals(12, decision.target().id());
+        assertTrue(decision.reason().startsWith("approaching"));
+    }
+
+    @Test
+    void approachesTheNearestShooterWhenSeveralAreVisible() {
+        List<CombatPolicy.Threat> threats = List.of(
+                new CombatPolicy.Threat(21, "skeleton", 10.5, false, false, true, true),
+                new CombatPolicy.Threat(22, "pillager", 7.5, false, false, true, true));
+        assertEquals(22, CombatPolicy.decide(threats, 20.0, LIMITS).target().id());
+    }
 }

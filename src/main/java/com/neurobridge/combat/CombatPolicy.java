@@ -82,14 +82,10 @@ public final class CombatPolicy {
         if (reachable.isEmpty()) {
             // A skeleton or pillager shooting from across the room is worth walking to,
             // but only within approachRadius; the guard still never chases melee mobs.
-            for (Threat threat : threats) {
-                if (threat.ranged() && threat.lineOfSight()
-                        && threat.distance() <= limits.approachRadius()) {
-                    return Decision.engage(threat,
-                            "approaching " + threat.type() + " at " + decimal(threat.distance()));
-                }
-            }
-            return Decision.idle("no reachable threat");
+            Threat shooter = approachTarget(threats, limits);
+            return shooter == null ? Decision.idle("no reachable threat")
+                    : Decision.engage(shooter,
+                    "approaching " + shooter.type() + " at " + decimal(shooter.distance()));
         }
         Threat target = nearest(reachable);
         return Decision.engage(target, "engaging " + target.type() + " at " + decimal(target.distance()));
