@@ -77,6 +77,37 @@ Reads return their usual value on success. Expected failures return `{ok:false, 
 
 Use `status` for routine polling. `inventory.types` counts distinct item IDs and `inventory.count` counts individual items. `more` counts hostiles beyond the three shown.
 
+| MCP tool | Arguments | Example arguments |
+| --- | --- | --- |
+| `combat` | `mode`: `on` (auto), `off`, `advisory`. | `{"mode":"advisory"}` |
+| `baritone/control` | `action`: `stop`, `pause`, `resume`. | `{"action":"pause"}` |
+| `simulate` | `action`: `click`, `mouseDrag`, `scroll`, `pressKey`, `hotkey`, `typeText`, `pasteText`. See below for action arguments. | `{"action":"click","x":320,"y":240}` |
+| `gui` | `action`: `openInventory`, `close`, `enumerateWidgets`, `clickButton`, `selectListItem`. `enumerateWidgets` accepts `compact` (default false), `clickButton` takes `target` (text/class substring), and `selectListItem` takes `text` (entry substring). | `{"action":"enumerateWidgets","compact":true}` |
+
+For `simulate`, `click` takes `x`, `y`, and optional `button`. `mouseDrag` takes `xStart`, `yStart`, `xEnd`, `yEnd`, and optional `button` (`left`, `right`, `middle`, default `left`). Mouse coordinates are framebuffer pixels. `scroll` takes `clicks` and optional `x`, `y` (default 500 each). `pressKey` takes `key` and optional `holdSeconds`. `hotkey` takes comma-separated `keys`. `typeText` and `pasteText` take `text` and optional `pressEnter`.
+
+| Deprecated alias | Equivalent call |
+| --- | --- |
+| `combat/on` | `combat` with `mode: "on"`. |
+| `combat/off` | `combat` with `mode: "off"`. |
+| `baritone/stop` | `baritone/control` with `action: "stop"`. |
+| `baritone/pause` | `baritone/control` with `action: "pause"`. |
+| `baritone/resume` | `baritone/control` with `action: "resume"`. |
+| `simulate/click` | `simulate` with `action: "click"`. |
+| `simulate/mouseDrag` | `simulate` with `action: "mouseDrag"`. |
+| `simulate/scroll` | `simulate` with `action: "scroll"`. |
+| `simulate/pressKey` | `simulate` with `action: "pressKey"`. |
+| `simulate/hotkey` | `simulate` with `action: "hotkey"`. |
+| `simulate/typeText` | `simulate` with `action: "typeText"`. |
+| `simulate/pasteText` | `simulate` with `action: "pasteText"`. |
+| `gui/openInventory` | `gui` with `action: "openInventory"`. |
+| `gui/close` | `gui` with `action: "close"`. |
+| `gui/enumerateWidgets` | `gui` with `action: "enumerateWidgets"`. |
+| `gui/clickButton` | `gui` with `action: "clickButton"`. |
+| `gui/selectListItem` | `gui` with `action: "selectListItem"`. |
+
+Aliases accept their original arguments and return the same results. Prefer the merged tool for new clients.
+
 In MCP snapshots, `hostile` lists up to five nearest mobs within 16 blocks. `more` counts the other hostiles when present. `passive` groups mobs by ID with `count` and `nearest` distance in blocks. Empty arrays are omitted. Mob and inventory IDs omit the `minecraft:` namespace. Modded IDs retain their namespaces. Station positions are exact block coordinates. The JS method `mc.world.getSnapshot()` keeps its original shape and precision.
 
   - **Read-fail policy (`mc.world` / `mc.inv`):** missing worlds or chunks and unknown block/tag IDs return `{ok:false, reason, detail}` rather than an invented value; see [Result objects](#result-objects).
@@ -203,7 +234,7 @@ controls. `health.combat` reports `mode`, `state`, optional `targetType`, `kills
 and the latest `lastEvent` when present. `combat/status` gives threat details and the latest three
 events in chronological order. Omitted `baritonePaused`, `shieldRaised`, `usingItem`, `targeting`,
 `ranged` and `lineOfSight` mean false. Omitted `dodges` and `projectiles` mean zero.
-`combat/on` and `combat/off` switch the mode and save the config.
+`combat` switches the mode and saves the config.
 ### Player and GUI action results
 
 `mc.player` and `mc.gui` actions return `{ok, reason}` with optional fields listed below. The reason is empty on success. Failure codes are listed in [Result objects](#result-objects). Check `result.ok` in scripts. `not_verified` means the requested effect could not be confirmed and may still have happened.
@@ -228,7 +259,7 @@ events in chronological order. Omitted `baritonePaused`, `shieldRaised`, `usingI
 
 Player and world reads return their usual values when available, and an error result when the world or target chunk is unavailable. `mc.gui.getTitle()`, `getScreenClass()`, and `getElements()` return a `blocked` result without a screen; `mc.gui.isOpen()` can be used to check first.
 
-The MCP tools `gui/openInventory`, `gui/close`, `gui/clickButton`, and `gui/selectListItem` return the same action objects. `gui/enumerateWidgets` requires an open screen. Pass `compact: true` for reading text, type and index. The index is the zero-based position in a depth-first traversal of the full widget tree. Use the default `compact: false` for bounds, framebuffer click coordinates and widget state.
+The MCP tools `gui/openInventory`, `gui/close`, `gui/clickButton`, and `gui/selectListItem` return the same action objects. `gui` with `action: "enumerateWidgets"` requires an open screen. Pass `compact: true` for reading text, type and index. The index is the zero-based position in a depth-first traversal of the full widget tree. Use the default `compact: false` for bounds, framebuffer click coordinates and widget state.
 
 If a requested MCP endpoint is already in use, the commands report the actual listener state. A failed `/nb port` preserves the previous listener and saved port.
 

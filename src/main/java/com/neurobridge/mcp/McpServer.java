@@ -272,6 +272,57 @@ public final class McpServer {
         return GSON.toJson(resp);
     }
 
+    private enum ToolGroup {
+        COMBAT("combat", "mode", "on", "off", "advisory"),
+        BARITONE("baritone/control", "action", "stop", "pause", "resume"),
+        SIMULATE("simulate", "action", "click", "mouseDrag", "scroll", "pressKey", "hotkey", "typeText", "pasteText"),
+        GUI("gui", "action", "openInventory", "close", "enumerateWidgets", "clickButton", "selectListItem");
+
+        final String name;
+        final String selector;
+        final List<String> choices;
+
+        ToolGroup(String name, String selector, String... choices) {
+            this.name = name;
+            this.selector = selector;
+            this.choices = List.of(choices);
+        }
+
+        String verb(String choice) {
+            return (this == BARITONE ? "baritone" : name) + "/" + choice;
+        }
+
+        JsonObject definition(String description, PropSpec... fields) {
+            PropSpec[] props = new PropSpec[fields.length + 1];
+            props[0] = prop(selector, "string", true);
+            System.arraycopy(fields, 0, props, 1, fields.length);
+            JsonObject input = schema(props);
+            input.getAsJsonObject("properties").getAsJsonObject(selector).add("enum", GSON.toJsonTree(choices));
+            return tool(name, description, input);
+        }
+
+        void addAliases(JsonArray tools) {
+            for (String choice : choices) {
+                if (this == COMBAT && choice.equals("advisory")) continue;
+                JsonObject input = schema();
+                input.add("properties", new JsonObject()); // Extra properties are allowed by default.
+                tools.add(tool(verb(choice), "Legacy. Use " + name + ".", input));
+            }
+        }
+    }
+
+    static String resolveToolName(String name, JsonObject args) {
+        for (ToolGroup group : ToolGroup.values()) {
+            if (!group.name.equals(name)) continue;
+            String choice = required(args, group.selector);
+            if (!group.choices.contains(choice)) {
+                throw new IllegalArgumentException(group.selector + " must be one of " + group.choices);
+            }
+            return group.verb(choice);
+        }
+        return name;
+    }
+
     static JsonArray buildToolsList() {
         JsonArray t = new JsonArray();
         t.add(tool("script/eval", "Run JS (mc.*, br.*).", schema(prop("code", "string", true))));
@@ -289,36 +340,6 @@ public final class McpServer {
                 prop("grid", "boolean", false, "Framebuffer grid", true),
                 prop("maxWidth", "integer", false, "1-1920 px", 960),
                 prop("format", "string", false, "image|base64", "image"))));
-        t.add(tool("gui/openInventory", "Open inventory.", schema()));
-        t.add(tool("gui/close", "Close screen.", schema()));
-        t.add(tool("gui/enumerateWidgets", "List screen widgets.", schema(
-                prop("compact", "boolean", false, "Text, type, index", false))));
-        t.add(tool("gui/clickButton", "Click button by text or class.", schema(prop("target", "string", true))));
-        t.add(tool("gui/selectListItem", "Select list entry by text.", schema(prop("text", "string", true))));
-        t.add(tool("simulate/click", "Click framebuffer pixels.", schema(
-                prop("x", "integer", true),
-                prop("y", "integer", true),
-                prop("button", "string", false, "left|right|middle"))));
-        t.add(tool("simulate/mouseDrag", "Drag in framebuffer pixels.", schema(
-                prop("xStart", "integer", true),
-                prop("yStart", "integer", true),
-                prop("xEnd", "integer", true),
-                prop("yEnd", "integer", true),
-                prop("button", "string", false, "left|right|middle"))));
-        t.add(tool("simulate/scroll", "Scroll at optional framebuffer position.", schema(
-                prop("clicks", "number", true),
-                prop("x", "integer", false),
-                prop("y", "integer", false))));
-        t.add(tool("simulate/pressKey", "Press key (T, E, ESC, SPACE, F3).", schema(
-                prop("key", "string", true),
-                prop("holdSeconds", "number", false))));
-        t.add(tool("simulate/hotkey", "Press key combo (e.g. shift,f3).", schema(prop("keys", "string", true))));
-        t.add(tool("simulate/typeText", "Type into input.", schema(
-                prop("text", "string", true),
-                prop("pressEnter", "boolean", false))));
-        t.add(tool("simulate/pasteText", "Paste into input.", schema(
-                prop("text", "string", true),
-                prop("pressEnter", "boolean", false))));
         t.add(tool("wait", "Sleep.", schema(prop("seconds", "number", false))));
         t.add(tool("player/eat", "Eat and restore slot.", schema(
                 prop("item", "string", false, "ID, name or slot 0-35"),
@@ -340,13 +361,10 @@ public final class McpServer {
                 prop("stallSeconds", "number", false, "0 disables", 5),
                 prop("keepRunning", "boolean", false, "Return immediately", false))));
         t.add(tool("baritone/status", "Baritone process, state, ETA and warnings.", schema()));
-        t.add(tool("baritone/stop", "Cancel Baritone.", schema()));
         t.add(tool("baritone/command", "Start a Baritone command; report acceptance.", schema(
                 prop("command", "string", true, "Omit #"))));
         t.add(tool("baritone/watch", "Wait for Baritone to stop, fail, pause or time out.", schema(
                 prop("timeoutSeconds", "number", false, "Below eval timeout", 60))));
-        t.add(tool("baritone/pause", "Pause Baritone.", schema()));
-        t.add(tool("baritone/resume", "Resume Baritone.", schema()));
         t.add(tool("world/snapshot", "Player, nearby mobs, stations and inventory.", schema()));
         t.add(tool("inv/craftRecipe", "Craft by item ID using book or grid.", schema(
                 prop("item", "string", true, "Item ID"),
@@ -367,8 +385,27 @@ public final class McpServer {
                 prop("z", "integer", true))));
         t.add(tool("player/lookForward", "Level the camera.", schema()));
         t.add(tool("combat/status", "Guard threats and recent events.", schema()));
-        t.add(tool("combat/on", "Enable auto defence.", schema()));
-        t.add(tool("combat/off", "Disable guard.", schema()));
+        t.add(ToolGroup.COMBAT.definition("Set guard mode."));
+        t.add(ToolGroup.BARITONE.definition("Stop, pause or resume Baritone."));
+        t.add(ToolGroup.SIMULATE.definition("Send mouse or keyboard input.",
+                prop("x", "integer", false, "Click/scroll X, px"),
+                prop("y", "integer", false, "Click/scroll Y, px"),
+                prop("xStart", "integer", false, "Drag start X, px"),
+                prop("yStart", "integer", false, "Drag start Y, px"),
+                prop("xEnd", "integer", false, "Drag end X, px"),
+                prop("yEnd", "integer", false, "Drag end Y, px"),
+                prop("button", "string", false, "left|right|middle", "left"),
+                prop("clicks", "number", false, "Scroll delta"),
+                prop("key", "string", false, "Key name"),
+                prop("holdSeconds", "number", false, "Key hold seconds"),
+                prop("keys", "string", false, "Comma-separated combo"),
+                prop("text", "string", false, "Type/paste text"),
+                prop("pressEnter", "boolean", false, "Submit text", false)));
+        t.add(ToolGroup.GUI.definition("Read or operate the current screen.",
+                prop("compact", "boolean", false, "Text, type, index", false),
+                prop("target", "string", false, "Button text/class"),
+                prop("text", "string", false, "List entry substring")));
+        for (ToolGroup group : ToolGroup.values()) group.addAliases(t);
         return t;
     }
 
@@ -378,6 +415,17 @@ public final class McpServer {
         boolean isError = false;
 
         try {
+            if (!TOOL_NAMES.contains(name)) {
+                JsonObject unknown = new JsonObject();
+                unknown.addProperty("ok", false);
+                unknown.addProperty("reason", "unknown_tool");
+                unknown.addProperty("detail", "Unknown tool: " + name);
+                unknown.add("closest", GSON.toJsonTree(ToolNames.closest(name, TOOL_NAMES)));
+                res.add("content", content);
+                content.add(text(GSON.toJson(unknown)));
+                return res;
+            }
+            name = resolveToolName(name, args);
             switch (name) {
                 case "script/eval" -> {
                     String code = required(args, "code");
@@ -661,22 +709,15 @@ public final class McpServer {
                 case "player/lookForward" -> content.add(text(
                         ScriptEngine.get().evalMcpSync("JSON.stringify(mc.player.lookForward())")));
                 case "combat/status" -> content.add(text(GSON.toJson(CombatGuard.get().statusJson(true))));
-                case "combat/on", "combat/off" -> {
+                case "combat/on", "combat/off", "combat/advisory" -> {
                     NeuroConfig config = NeuroConfig.get();
-                    config.combatMode = name.equals("combat/on") ? "auto" : "off";
+                    config.combatMode = name.equals("combat/on") ? "auto" : name.substring("combat/".length());
                     boolean saved = NeuroConfig.save();
                     JsonObject status = CombatGuard.get().statusJson(false);
                     status.addProperty("saved", saved);
                     content.add(text(GSON.toJson(status)));
                 }
-                default -> {
-                    JsonObject unknown = new JsonObject();
-                    unknown.addProperty("ok", false);
-                    unknown.addProperty("reason", "unknown_tool");
-                    unknown.addProperty("detail", "Unknown tool: " + name);
-                    unknown.add("closest", GSON.toJsonTree(ToolNames.closest(name, TOOL_NAMES)));
-                    content.add(text(GSON.toJson(unknown)));
-                }
+                default -> throw new IllegalStateException("Unmapped tool: " + name);
             }
         } catch (ScriptEngine.BusyException busy) {
             // A busy engine is a normal condition, not a broken call: answer in the same shape as
