@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- The guard could run the player into lava or off a cliff. Baritone is paused during a fight, so its
+  pathfinder was not watching, and `flee`, `retreat` and `approach` all moved in straight lines. It
+  now reads the cell it is about to step into: an escape from a creeper tries the diagonals and then
+  the sides when lava is straight behind, backpedalling stops at the edge, and closing on a shooter
+  refuses a lethal step. `combatSafeFall` sets the drop it will still take, defaulting to vanilla's
+  three-block threshold. Events name what happened (`escape: detoured`, `held position: lava ahead`).
+- A desperate escape could pick a fall that kills. `combatMaxFall` (10 blocks) now bounds it, and the
+  limit tightens with health - a fall may cost at most half of it - so a player on six health stops
+  at six blocks. When nothing survives, the guard holds its ground instead of running off the edge.
+
+### Added
+
+- `docs/guard-movement.md` records why a general hazard layer is not being built: Baritone already
+  keeps its own routes off lava and cliffs, and the guard is the only thing that leaves those routes.
+
 ## 2.2.0
 
 This release lets the client act while the agent is busy. A guard now defends the player on its

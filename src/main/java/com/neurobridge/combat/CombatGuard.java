@@ -7,11 +7,15 @@ import com.neurobridge.config.NeuroConfig;
 import com.neurobridge.control.PlayerController;
 import com.neurobridge.script.BaritoneBridge;
 import net.minecraft.client.Minecraft;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.tags.FluidTags;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Mob;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.entity.monster.AbstractSkeleton;
 import net.minecraft.world.entity.monster.Blaze;
@@ -219,11 +223,21 @@ public final class CombatGuard {
         }
     }
 
-    /** Walks towards {@code target}, or stops when it is null. */
+    /** Walks towards {@code target}, or stops when it is null. Refuses a lethal first step. */
     private void approach(Minecraft mc, LivingEntity target) {
         PlayerController controller = PlayerController.get();
-        controller.setForward(target != null);
-        controller.setSprinting(target != null);
+        boolean go = target != null;
+        if (go) {
+            double safeFall = Math.max(0.0D, NeuroConfig.get().combatSafeFall);
+            // The player walks along its current yaw this tick, so that is the heading to probe.
+            EscapeRoute.Candidate step = probe(mc, mc.player.getYRot(), safeFall);
+            if (!EscapeRoute.acceptable(step, safeFall)) {
+                go = false;
+                recordEventOnce(step.lethal() ? "held position: lava ahead" : "held position: drop ahead");
+            }
+        }
+        controller.setForward(go);
+        controller.setSprinting(go);
         controller.setBackward(false);
     }
 
@@ -348,7 +362,14 @@ public final class CombatGuard {
         }
         // Back away while still watching the mob, so it can be hit if it closes the distance.
         PlayerController controller = PlayerController.get();
-        controller.setBackward(true);
+        double safeFall = Math.max(0.0D, config.combatSafeFall);
+        EscapeRoute.Candidate behind = probe(mc,
+                EscapeRoute.offsetYaw(mc.player.getYRot(), 180.0D), safeFall);
+        boolean canBackOff = EscapeRoute.acceptable(behind, safeFall);
+        if (!canBackOff) {
+            recordEventOnce(behind.lethal() ? "held position: lava behind" : "held position: drop behind");
+        }
+        controller.setBackward(canBackOff);
         controller.setForward(false);
         controller.setSprinting(false);
         face(mc, target);
@@ -360,14 +381,91 @@ public final class CombatGuard {
     /** Turn away from the mob and run; no attack, because health is gone. */
     private void flee(Minecraft mc, LivingEntity target) {
         PlayerController controller = PlayerController.get();
+        NeuroConfig config = NeuroConfig.get();
+        double safeFall = Math.max(0.0D, config.combatSafeFall);
+        double riskyFall = EscapeRoute.riskyFall(mc.player.getHealth(),
+                Math.max(safeFall, config.combatMaxFall));
+        float away = awayYaw(mc, target);
+        Float heading = escapeHeading(mc, away, safeFall, riskyFall);
         controller.setBackward(false);
+        if (heading == null) {
+            // Every way out is lethal or too deep. Standing still next to a mob is survivable;
+            // a fall that cannot be survived is not, and neither is lava.
+            controller.setForward(false);
+            controller.setSprinting(false);
+            face(mc, target);
+            recordEventOnce(boxedIn(mc, away, safeFall) ? "held position: boxed in by lava"
+                    : "held position: no survivable escape");
+            return;
+        }
+        if (Math.abs(heading - away) > 0.5F) recordEventOnce("escape: detoured");
         controller.setForward(true);
         controller.setSprinting(true);
+        controller.setLook(heading, 0.0F);
+    }
+
+    /** Heading straight away from {@code target}, as a Minecraft yaw. */
+    private static float awayYaw(Minecraft mc, LivingEntity target) {
         Vec3 eye = mc.player.getEyePosition();
         double dx = eye.x - target.getX();
         double dz = eye.z - target.getZ();
-        float yaw = (float) (Math.toDegrees(Math.atan2(dz, dx))) - 90.0F;
-        controller.setLook(yaw, 0.0F);
+        return (float) (Math.toDegrees(Math.atan2(dz, dx))) - 90.0F;
+    }
+
+    /**
+     * The away heading, then the two diagonals, then the sides - whatever the guard can actually
+     * run along. Null when nothing is within reach of a survivable step.
+     */
+    private static Float escapeHeading(Minecraft mc, float awayYaw, double safeFall, double riskyFall) {
+        List<EscapeRoute.Candidate> candidates = new ArrayList<>(EscapeRoute.OFFSETS.length);
+        for (double offset : EscapeRoute.OFFSETS) {
+            candidates.add(probe(mc, EscapeRoute.offsetYaw(awayYaw, offset), safeFall));
+        }
+        int index = EscapeRoute.pick(candidates, safeFall, riskyFall);
+        return index < 0 ? null : (float) candidates.get(index).yaw();
+    }
+
+    /** True when every direction out is lava or fire, which is what the event text reports. */
+    private static boolean boxedIn(Minecraft mc, float awayYaw, double safeFall) {
+        for (double offset : EscapeRoute.OFFSETS) {
+            if (!probe(mc, EscapeRoute.offsetYaw(awayYaw, offset), safeFall).lethal()) return false;
+        }
+        return true;
+    }
+
+    /** Reads the world the way the guard is about to walk into it. */
+    private static EscapeRoute.Candidate probe(Minecraft mc, float yaw, double safeFall) {
+        double x = mc.player.getX() + EscapeRoute.dirX(yaw) * 1.2D;
+        double z = mc.player.getZ() + EscapeRoute.dirZ(yaw) * 1.2D;
+        BlockPos base = BlockPos.containing(x, mc.player.getY() + 0.1D, z);
+        boolean lethal = deadly(mc.level.getBlockState(base)) || deadly(mc.level.getBlockState(base.above()));
+        BlockPos.MutableBlockPos pos = base.below().mutable();
+        double drop = safeFall + 1.0D;
+        for (int i = 0; i <= (int) safeFall; i++) {
+            BlockState state = mc.level.getBlockState(pos);
+            if (deadly(state)) {
+                lethal = true;
+                drop = i;
+                break;
+            }
+            if (state.getFluidState().is(FluidTags.WATER)) {
+                // Landing in water is not a fall at all.
+                drop = 0.0D;
+                break;
+            }
+            if (!state.getFluidState().isEmpty() || !state.getCollisionShape(mc.level, pos).isEmpty()) {
+                // A floor or another fluid: the fall ends here, whatever its depth.
+                drop = i;
+                break;
+            }
+            pos.move(0, -1, 0);
+        }
+        return new EscapeRoute.Candidate(yaw, lethal, drop);
+    }
+
+    private static boolean deadly(BlockState state) {
+        return state.getFluidState().is(FluidTags.LAVA)
+                || state.is(Blocks.FIRE) || state.is(Blocks.SOUL_FIRE);
     }
 
     private void attack(Minecraft mc, LivingEntity target) {
@@ -627,6 +725,11 @@ public final class CombatGuard {
             if (events.size() >= EVENT_LIMIT) events.removeFirst();
             events.addLast(new Event(now, text));
         }
+    }
+
+    /** Records {@code text} only when it differs from the last event, so a held state logs once. */
+    private void recordEventOnce(String text) {
+        if (!text.equals(lastEvent)) recordEvent(text);
     }
 
     /** Status for {@code health} and {@code combat/status}. */

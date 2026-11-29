@@ -44,6 +44,18 @@ public final class NeuroConfig {
     public double combatOutnumberedHealth = 16.0;
     /** Hard cap on one engagement; after this the guard stands down. */
     public int combatMaxSeconds = 10;
+    /**
+     * Drop the guard still walks into while fleeing or closing on a shooter. Baritone is paused
+     * during a fight, so its pathfinder cannot keep the player off a cliff; this is the guard's
+     * own limit, and it matches vanilla's three-block fall-damage threshold.
+     */
+    public double combatSafeFall = 3.0;
+    /**
+     * The deepest fall the guard will still take when nothing safe is in reach - it is running from
+     * a creeper, not choosing a route. Capped further by half the player's remaining health, so a
+     * low-health player never jumps off a cliff to escape a mob.
+     */
+    public double combatMaxFall = 10.0;
     public boolean allowBreak = true;
     public boolean allowPlace = true;
     public boolean quietChat = false;
