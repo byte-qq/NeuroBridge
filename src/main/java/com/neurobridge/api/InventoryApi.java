@@ -200,15 +200,21 @@ public final class InventoryApi {
         return ok;
     }
 
-    public static void close(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static Scriptable close(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         ScriptEngine.submitToGameThread(() -> {
             if (MC.player != null) {
                 MC.player.closeContainer();
-            } else {
-                MC.setScreen(null);
             }
+            MC.setScreen(null);
         });
-        ScriptEngine.waitTicks(1);
+        for (int tick = 0; tick < 10; tick++) {
+            ScriptEngine.waitTicks(1);
+            if (ScriptEngine.submitToGameThread(() -> MC.screen == null)) {
+                return ActionResult.result(cx, thisObj, ActionResult.OK);
+            }
+        }
+        return ActionResult.result(cx, thisObj, ActionResult.TIMEOUT,
+                "detail", "Screen remained open after closing the container");
     }
 
     public static boolean isOpen(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
