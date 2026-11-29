@@ -644,14 +644,14 @@ public final class WorldApi {
     public static boolean isDay(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         return ScriptEngine.submitToGameThread(() -> {
             requireWorld();
-            return MC.level.isDay();
+            return DayCycle.isDay(MC.level.getDayTime());
         });
     }
 
     public static boolean isNight(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         return ScriptEngine.submitToGameThread(() -> {
             requireWorld();
-            return MC.level.isNight();
+            return !DayCycle.isDay(MC.level.getDayTime());
         });
     }
 

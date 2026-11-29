@@ -4,6 +4,7 @@ import com.google.gson.*;
 import com.mojang.logging.LogUtils;
 import com.neurobridge.NeuroBridgeMod;
 import com.neurobridge.api.GuiApi;
+import com.neurobridge.api.DayCycle;
 import com.neurobridge.combat.CombatGuard;
 import com.neurobridge.config.NeuroConfig;
 import com.neurobridge.control.InputInjector;
@@ -711,7 +712,7 @@ public final class McpServer {
             h.addProperty("scriptRunning", ScriptEngine.get().isRunning());
             if (mc.player != null && mc.level != null) {
                 h.addProperty("hp", mc.player.getHealth());
-                h.addProperty("isDay", mc.level.isDay());
+                h.addProperty("isDay", DayCycle.isDay(mc.level.getDayTime()));
                 h.addProperty("dayTime", mc.level.getDayTime() % 24000L);
             }
             return GSON.toJson(h);

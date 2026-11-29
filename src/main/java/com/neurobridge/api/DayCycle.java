@@ -1,12 +1,16 @@
 package com.neurobridge.api;
 
-final class DayCycle {
+public final class DayCycle {
     private static final int DAY_LENGTH = 24_000;
 
     private DayCycle() {}
 
     static int timeOfDay(long dayTime) {
         return Math.floorMod(dayTime, DAY_LENGTH);
+    }
+
+    public static boolean isDay(long dayTime) {
+        return "day".equals(phase(dayTime));
     }
 
     static String phase(long dayTime) {

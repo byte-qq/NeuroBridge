@@ -16,6 +16,15 @@ class DayCycleTest {
     }
 
     @Test
+    void dayMatchesSnapshotPhaseAtBoundaries() {
+        for (long time : new long[]{0, 6_000, 12_000, 12_541, 18_000, 23_999}) {
+            assertEquals("day".equals(DayCycle.phase(time)), DayCycle.isDay(time));
+        }
+        assertTrue(DayCycle.isDay(6_000));
+        assertFalse(DayCycle.isDay(18_000));
+    }
+
+    @Test
     void sleepTimeCanStartAtDuskOrDuringAThunderstorm() {
         assertFalse(DayCycle.isSleepTime(12_541, false));
         assertTrue(DayCycle.isSleepTime(12_542, false));
