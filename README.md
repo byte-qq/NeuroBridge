@@ -173,7 +173,10 @@ current threats with their distances.
 Against shooters the guard closes the distance up to `combatApproachRadius` instead of standing in
 the open, keeps a shield up for the whole melee exchange when one is equipped (`combatUseShield`),
 and side-steps arrows, tridents and fireballs (`combatDodgeProjectiles`). It still never chases a
-melee mob it cannot reach.
+melee mob it cannot reach. An arrow fired from point-blank range crosses the gap in one tick and
+cannot be side-stepped; the dodging path needs a few blocks of flight time, and a raised shield is
+what covers the rest. `health.combat` shows `projectiles` for that reason: if it stays at zero,
+nothing was fired at the player, so no dodge was due.
 While it is fighting, `PlayerController` refuses to start breaking or item use, so a script call
 that lands mid-fight reports `blocked`/`timeout` instead of fighting the guard for the same
 controls. Everything the guard did is visible afterwards in `health.combat` (state, target,

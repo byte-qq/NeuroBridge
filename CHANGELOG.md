@@ -35,6 +35,13 @@
 - A hotbar refill or an `item replace` produced a false `manual combat`: vanilla resets the attack
   ticker whenever the main-hand item changes, which looked exactly like a swing. Manual combat is
   now detected from the attack key and from hits the guard did not make.
+- `health.combat.lastDecision` held the action name (`engage skeleton`) instead of the reason, so a
+  caller could not tell an approach from a fight. It now carries the decision reason
+  (`approaching skeleton at 8.7`, `engaging zombie at 3.0`, `creeper at 4.0`).
+- An attack made through `player/attack*` stood the guard down for three seconds but left no trace
+  in the event log; it is now recorded as `manual combat (api)`.
+- `health.combat` reports `projectiles`, the number of arrows, tridents and fireballs within six
+  blocks, so a missing dodge can be told apart from a run where nothing was fired.
 - The guard closed a container screen with `setScreen(null)`, which left the menu open server-side,
   so a `craftGrid` call could keep clicking slots during a fight. It now uses `closeContainer()`.
 - A creeper was "retreated" from at walking speed, which is slower than a creeper: it exploded

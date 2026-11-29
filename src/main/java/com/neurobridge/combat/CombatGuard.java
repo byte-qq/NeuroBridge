@@ -81,6 +81,7 @@ public final class CombatGuard {
     private boolean baritonePaused = false;
     private volatile int kills = 0;
     private volatile int dodges = 0;
+    private volatile int projectiles = 0;
 
     private volatile List<CombatPolicy.Threat> lastThreats = List.of();
     private long manualCombatUntilMs = 0L;
@@ -94,6 +95,7 @@ public final class CombatGuard {
     private boolean hurtStampKnown = false;
     private int lastHitTargetId = -1;
     private long lastHitMs = 0L;
+    private long lastManualEventMs = 0L;
 
     private CombatGuard() {}
 
@@ -152,8 +154,8 @@ public final class CombatGuard {
                 config.combatEngageRadius, config.combatCreeperRadius,
                 config.combatFleeHealth, config.combatOutnumberedHealth, 3, config.combatApproachRadius);
         CombatPolicy.Decision decision = CombatPolicy.decide(threats, mc.player.getHealth(), limits);
-        lastDecision = decision.action().name().toLowerCase(Locale.ROOT) + (decision.target() == null
-                ? "" : " " + decision.target().type());
+        // The reason says *why*, which is what a caller needs to tell an approach from a fight.
+        lastDecision = decision.reason();
         noteKill(mc);
 
         if ("advisory".equalsIgnoreCase(config.combatMode)) {
@@ -232,11 +234,13 @@ public final class CombatGuard {
     private boolean dodge(Minecraft mc, long now) {
         if (!NeuroConfig.get().combatDodgeProjectiles) return false;
         if (dodgeUntilMs > now) return true;
+        int seen = 0;
         for (Entity entity : mc.level.getEntities(mc.player, mc.player.getBoundingBox().inflate(PROJECTILE_SCAN))) {
             boolean projectile = entity instanceof AbstractArrow
                     || entity instanceof ThrownTrident
                     || entity instanceof AbstractHurtingProjectile;
             if (!projectile) continue;
+            seen++;
             Vec3 velocity = entity.getDeltaMovement();
             if (velocity.lengthSqr() < 1.0E-4D) continue;
             Vec3 toPlayer = mc.player.position().subtract(entity.position());
@@ -244,6 +248,7 @@ public final class CombatGuard {
                     toPlayer.x, toPlayer.y, toPlayer.z)) {
                 continue;
             }
+            projectiles = seen;
             dodgeUntilMs = now + DODGE_MS;
             strafeRight = !strafeRight;
             PlayerController controller = PlayerController.get();
@@ -254,6 +259,7 @@ public final class CombatGuard {
             recordEvent("dodging");
             return true;
         }
+        projectiles = seen;
         return false;
     }
 
@@ -399,7 +405,14 @@ public final class CombatGuard {
 
     /** Called by the script API before it attacks, so the guard does not swing at the same mob. */
     public void noteManualCombat() {
-        manualCombatUntilMs = System.currentTimeMillis() + 3000L;
+        long now = System.currentTimeMillis();
+        manualCombatUntilMs = now + 3000L;
+        // Visible in the event log too: a caller that took over should not look like the guard
+        // doing nothing. Throttled so an attacking script does not flush the log every tick.
+        if (now - lastManualEventMs >= 500L) {
+            lastManualEventMs = now;
+            recordEvent("manual combat (api)");
+        }
     }
 
     /** Eat between fights: only when nothing is close, never while the agent is using an item. */
@@ -470,6 +483,7 @@ public final class CombatGuard {
     private void standDown(String reason) {
         stopEating();
         releaseShield();
+        projectiles = 0;
         if (state == State.IDLE && !baritonePaused) return;
         boolean wasActive = state != State.IDLE;
         state = State.IDLE;
@@ -630,6 +644,7 @@ public final class CombatGuard {
         out.addProperty("shieldRaised", shieldRaised);
         Minecraft mc = Minecraft.getInstance();
         out.addProperty("usingItem", mc.player != null && mc.player.isUsingItem());
+        out.addProperty("projectiles", projectiles);
         out.addProperty("lastDecision", lastDecision);
         JsonArray threats = new JsonArray();
         for (CombatPolicy.Threat threat : lastThreats) {
