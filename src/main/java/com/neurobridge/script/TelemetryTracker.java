@@ -1,5 +1,7 @@
 package com.neurobridge.script;
 
+import com.neurobridge.api.StatusNumbers;
+
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import net.minecraft.client.Minecraft;
@@ -248,10 +250,10 @@ public final class TelemetryTracker {
         JsonObject o = new JsonObject();
         o.addProperty("progress", progressLabel);
         o.addProperty("progressAgeMs", progressTsMs > 0 ? Math.max(0L, System.currentTimeMillis() - progressTsMs) : -1L);
-        o.addProperty("stallSeconds", Math.round((currentStallMs / 1000.0) * 100.0) / 100.0);
+        o.addProperty("stallSeconds", StatusNumbers.oneDecimal(currentStallMs / 1000.0));
 
         if (lastDamageMs >= sinceMs && lastDamageAmount > 0.0F) {
-            o.addProperty("recentDamage", lastDamageAmount);
+            o.addProperty("recentDamage", StatusNumbers.oneDecimal(lastDamageAmount));
             o.addProperty("damageAgeMs", System.currentTimeMillis() - lastDamageMs);
         }
 
@@ -281,11 +283,11 @@ public final class TelemetryTracker {
                 c.addProperty("screen", mc.screen != null ? mc.screen.getClass().getSimpleName() : "none");
                 if (mc.player != null) {
                     JsonObject pos = new JsonObject();
-                    pos.addProperty("x", Math.round(mc.player.getX() * 100.0) / 100.0);
-                    pos.addProperty("y", Math.round(mc.player.getY() * 100.0) / 100.0);
-                    pos.addProperty("z", Math.round(mc.player.getZ() * 100.0) / 100.0);
+                    pos.addProperty("x", StatusNumbers.oneDecimal(mc.player.getX()));
+                    pos.addProperty("y", StatusNumbers.oneDecimal(mc.player.getY()));
+                    pos.addProperty("z", StatusNumbers.oneDecimal(mc.player.getZ()));
                     c.add("pos", pos);
-                    c.addProperty("hp", mc.player.getHealth());
+                    c.addProperty("hp", StatusNumbers.oneDecimal(mc.player.getHealth()));
                     c.addProperty("hunger", mc.player.getFoodData().getFoodLevel());
                 }
                 return c;

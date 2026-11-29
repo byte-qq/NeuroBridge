@@ -1,5 +1,7 @@
 package com.neurobridge.mcp;
 
+import com.neurobridge.api.StatusNumbers;
+
 import com.google.gson.*;
 import com.mojang.logging.LogUtils;
 import com.neurobridge.NeuroBridgeMod;
@@ -561,7 +563,11 @@ public final class McpServer {
                                     + "})())");
                     content.add(text(out));
                 }
-                case "baritone/status" -> content.add(text(GSON.toJson(BaritoneBridge.buildStatusReport())));
+                case "baritone/status" -> {
+                    JsonObject status = BaritoneBridge.buildStatusReport();
+                    status.addProperty("etaSeconds", StatusNumbers.oneDecimal(status.get("etaSeconds").getAsDouble()));
+                    content.add(text(GSON.toJson(status)));
+                }
                 case "baritone/stop" -> {
                     JsonObject report = BaritoneBridge.runCommandReport("stop");
                     report.addProperty("stopped", report.has("ok") && report.get("ok").getAsBoolean());
@@ -721,7 +727,7 @@ public final class McpServer {
             h.addProperty("baritoneAvailable", BaritoneBridge.isAnyAvailable());
             h.addProperty("scriptRunning", ScriptEngine.get().isRunning());
             if (mc.player != null && mc.level != null) {
-                h.addProperty("hp", mc.player.getHealth());
+                h.addProperty("hp", StatusNumbers.oneDecimal(mc.player.getHealth()));
                 h.addProperty("isDay", DayCycle.isDay(mc.level.getDayTime()));
                 h.addProperty("dayTime", mc.level.getDayTime() % 24000L);
             }
