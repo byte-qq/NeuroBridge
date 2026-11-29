@@ -307,8 +307,7 @@ public final class WorldApi {
                 }
             }
         }
-        List<BlockPos> ordered = new ArrayList<>(matches);
-        ordered.sort(nearestFirst);
+        List<BlockPos> ordered = NearestResults.ordered(matches, nearestFirst, effectiveMax);
         return new BlockSearchOutcome(ordered, radiusTruncated, clampedR, scanLimitHit, unloadedChunks);
     }
 
