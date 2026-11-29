@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- `baritone/status`, `baritone/stop`, `baritone/pause` and `baritone/resume` answer straight from
+  the bridge instead of entering the script engine. They used to return `engine_busy` whenever a
+  `baritone/watch` or a long script held the single engine slot.
+- `gui/screenshot` returns a native MCP `image` block plus a text block with `width`, `height`
+  and `scale`; pass `format: "base64"` for the old single JSON block.
+- `health` also reports `screenPaused`, `windowFocused` and `clientTicks`, so a sample can be
+  matched to the frame it describes.
+
+### Fixed
+
+- A tool call with a missing required argument - for example `script/eval` without `code` - now
+  answers `{ok:false, reason:"invalid_argument", detail:"missing required parameter 'code'"}`
+  instead of a raw NullPointerException.
+- `script/eval` no longer appends `undefined` to its output when the last statement returns
+  nothing.
+
 ## 2.1.1
 
 A reporting release. `baritone/command` used to answer "accepted" for any command Baritone
