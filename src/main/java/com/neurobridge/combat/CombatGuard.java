@@ -239,7 +239,7 @@ public final class CombatGuard {
      */
     private void detectManualCombat(Minecraft mc, long now) {
         float scale = mc.player.getAttackStrengthScale(0.5F);
-        if (scale + 0.35F < lastAttackScale && now - lastGuardAttackMs > 250L) {
+        if (scale + 0.35F < lastAttackScale && now - lastGuardAttackMs > 600L) {
             manualCombatUntilMs = now + 3000L;
             if (state == State.IDLE) recordEvent("manual combat");
         }
