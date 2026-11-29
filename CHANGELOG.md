@@ -1,11 +1,68 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Automatic self-defence (`combatMode`: `auto`/`advisory`/`off`, default `auto`). It fights mobs
+  that target the player within `combatEngageRadius`, backs away from creepers, retreats at low
+  health or when outnumbered, closes an open screen, pauses Baritone instead of cancelling so the
+  task resumes, and gives up after `combatMaxSeconds`. It never chases a mob it cannot reach.
+- `combat/status`, `combat/on` and `combat/off` MCP tools, plus a `combat` block in `health`
+  with the state, target, kill count, the current threats and the last five events.
+- The guard eats between fights below `combatEatHealth`, runs instead of trading hits at or below
+  `combatFleeHealth`, wakes the player when a mob reaches the bed, and stands down for three
+  seconds when it detects a swing the agent made itself.
+- Shooters inside `combatApproachRadius` are walked towards instead of traded with at range; the
+  guard keeps a shield up for the whole melee exchange (`combatUseShield`) and side-steps arrows,
+  tridents and fireballs (`combatDodgeProjectiles`).
+
+### Fixed
+
+- Closing on a shooter never triggered: the scan radius stopped at 7.5 blocks, so a skeleton at
+  nine blocks was filtered out before the policy saw it. The scan now covers
+  `combatApproachRadius`, and a shooter with line of sight is approached before it acquires a
+  target.
+- Projectile dodging never ran while closing on a shooter, because that branch returned early.
+  Dodging now runs during the approach too, with a six-block scan - an arrow crosses almost three
+  blocks per tick.
+- The shield never blocked: it was re-raised every tick, which restarts the use timer, and the
+  vanilla client drops an item use whose use key is not held. The guard now presses the use key
+  once, leaves the shield alone for the whole exchange, and reports `shieldRaised` only when the
+  player really is blocking.
+- `health.combat` reported `dodges` and `shieldRaised` as constants. Both counters are now wired to
+  the code they describe, so the shield and dodge paths can be verified directly.
+- A hotbar refill or an `item replace` produced a false `manual combat`: vanilla resets the attack
+  ticker whenever the main-hand item changes, which looked exactly like a swing. Manual combat is
+  now detected from the attack key and from hits the guard did not make.
+- `health.combat.lastDecision` held the action name (`engage skeleton`) instead of the reason, so a
+  caller could not tell an approach from a fight. It now carries the decision reason
+  (`approaching skeleton at 8.7`, `engaging zombie at 3.0`, `creeper at 4.0`).
+- An attack made through `player/attack*` stood the guard down for three seconds but left no trace
+  in the event log; it is now recorded as `manual combat (api)`.
+- `health.combat` reports `projectiles`, the number of arrows, tridents and fireballs within six
+  blocks, so a missing dodge can be told apart from a run where nothing was fired.
+- The guard closed a container screen with `setScreen(null)`, which left the menu open server-side,
+  so a `craftGrid` call could keep clicking slots during a fight. It now uses `closeContainer()`.
+- A creeper was "retreated" from at walking speed, which is slower than a creeper: it exploded
+  anyway. Creepers now trigger the sprint-away path, and a creeper that blows itself up is no
+  longer counted as the guard's kill.
+- The first tick after joining a world produced a false `manual combat` event; the new detection
+  re-baselines on the first tick of every world.
+- `baritone/status` reported `active` with `paused:false` while the guard had Baritone paused; the
+  pause process is now recognised by its display name and reported as idle.
+- Dying mid-fight left Baritone paused forever. A reset now cancels the task instead of resuming it
+  at the respawn point.
+- `player/attack*` tells the guard about the swing before it happens, so the agent does not trade
+  blows with its own guard.
+
 ## 2.1.2
 
 A plumbing release, mostly about being interrupted politely. The MCP status and control tools no
 longer queue behind the script engine, so they answer while a `baritone/watch` is running; a tool
 call with a missing argument answers `invalid_argument` instead of a stack trace; and screenshots
 come back as MCP image blocks that clients render directly.
+
 ### Changed
 
 - `baritone/status`, `baritone/stop`, `baritone/pause` and `baritone/resume` answer straight from

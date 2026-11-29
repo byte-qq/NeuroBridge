@@ -1,5 +1,7 @@
 package com.neurobridge.api;
 
+import com.neurobridge.combat.CombatGuard;
+
 import com.neurobridge.config.NeuroConfig;
 import com.neurobridge.control.PlayerController;
 import com.neurobridge.script.BaritoneBridge;
@@ -595,6 +597,8 @@ public final class PlayerApi {
     }
 
     public static Scriptable attack(Context cx, Scriptable self, Object[] args, Function fn) {
+        // Tell the combat guard the agent is fighting, so it does not swing at the same mob.
+        CombatGuard.get().noteManualCombat();
         if (args.length > 0 && !integer(args[0])) return result(cx, self, INVALID_ARGUMENT);
         return attackTarget(cx, self, () -> {
             if (args.length > 0) return MC.level.getEntity(((Number) args[0]).intValue());
@@ -1007,6 +1011,7 @@ public final class PlayerApi {
     }
 
     public static Scriptable attackNearestHostile(Context cx, Scriptable self, Object[] args, Function fn) {
+        CombatGuard.get().noteManualCombat();
         if (args.length > 0 && (!finiteNumber(args[0]) || ((Number) args[0]).doubleValue() <= 0)) {
             return result(cx, self, INVALID_ARGUMENT);
         }
