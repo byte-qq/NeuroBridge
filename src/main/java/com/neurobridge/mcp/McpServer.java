@@ -333,6 +333,25 @@ public final class McpServer {
                 prop("timeoutSeconds", "number", "Give up after this long (default 60; must stay below mcpEvalTimeoutSeconds)", false))));
         t.add(tool("baritone/pause", "Pause the active Baritone path.", schema(prop("_", "string", "Unused", false))));
         t.add(tool("baritone/resume", "Resume a paused Baritone path.", schema(prop("_", "string", "Unused", false))));
+        t.add(tool("world/snapshot", "One compact read-only snapshot: position, health, light, time phase, nearby mobs, points of interest and an inventory summary.", schema(prop("_", "string", "Unused", false))));
+        t.add(tool("inv/craftRecipe", "Craft an item by its id from registered recipes, preferring the recipe book and falling back to manual grid placement.", schema(
+                prop("item", "string", "Item id to craft, e.g. minecraft:iron_pickaxe", true),
+                prop("count", "integer", "How many to craft (default 1)", false),
+                prop("autoIntermediate", "boolean", "Also craft intermediate planks and sticks (default false)", false))));
+        t.add(tool("inv/furnaceLoad", "Move smeltable input and fuel into an open furnace.", schema(
+                prop("input", "string", "Item id to smelt", true),
+                prop("count", "integer", "How many to load (default 1)", false),
+                prop("fuel", "string", "Fuel item id; omit to leave the fuel slot alone", false))));
+        t.add(tool("inv/furnaceTake", "Take the furnace output and report what was collected.", schema(prop("_", "string", "Unused", false))));
+        t.add(tool("inv/furnaceStatus", "Report furnace input, fuel, output and cook progress.", schema(prop("_", "string", "Unused", false))));
+        t.add(tool("player/placeNear", "Place a held or inventory item in a suitable nearby position.", schema(
+                prop("item", "string", "Item id to place; omit to use the held item", false),
+                prop("radius", "integer", "Search radius from 1 to 5 (default 3)", false))));
+        t.add(tool("player/canInteract", "Report whether a block can be reached and clicked, including what obstructs it.", schema(
+                prop("x", "integer", "Block x", true),
+                prop("y", "integer", "Block y", true),
+                prop("z", "integer", "Block z", true))));
+        t.add(tool("player/lookForward", "Reset the view pitch to the horizon so screenshots are informative.", schema(prop("_", "string", "Unused", false))));
         return t;
     }
 
@@ -568,6 +587,43 @@ public final class McpServer {
                     report.addProperty("paused", BaritoneBridge.isPausedNow());
                     content.add(text(GSON.toJson(report)));
                 }
+                case "world/snapshot" -> content.add(text(
+                        ScriptEngine.get().evalMcpSync("JSON.stringify(mc.world.getSnapshot())")));
+                case "inv/craftRecipe" -> {
+                    String itemJson = GSON.toJson(required(args, "item"));
+                    String countJs = args.has("count") ? String.valueOf(args.get("count").getAsInt()) : "null";
+                    boolean auto = args.has("autoIntermediate") && args.get("autoIntermediate").getAsBoolean();
+                    content.add(text(ScriptEngine.get().evalMcpSync(
+                            "JSON.stringify(mc.inv.craftRecipe(" + itemJson + ", " + countJs + ", " + auto + "))")));
+                }
+                case "inv/furnaceLoad" -> {
+                    String inputJson = GSON.toJson(required(args, "input"));
+                    String countJs = args.has("count") ? String.valueOf(args.get("count").getAsInt()) : "null";
+                    String fuelJs = args.has("fuel") ? GSON.toJson(args.get("fuel").getAsString()) : "null";
+                    content.add(text(ScriptEngine.get().evalMcpSync(
+                            "JSON.stringify(mc.inv.furnaceLoad(" + inputJson + ", " + countJs + ", " + fuelJs + "))")));
+                }
+                case "inv/furnaceTake" -> content.add(text(
+                        ScriptEngine.get().evalMcpSync("JSON.stringify(mc.inv.furnaceTake())")));
+                case "inv/furnaceStatus" -> content.add(text(
+                        ScriptEngine.get().evalMcpSync("JSON.stringify(mc.inv.furnaceStatus())")));
+                case "player/placeNear" -> {
+                    String itemJs = args.has("item") ? GSON.toJson(args.get("item").getAsString()) : "null";
+                    String optionsJs = args.has("radius")
+                            ? "{radius:" + args.get("radius").getAsInt() + "}" : "null";
+                    content.add(text(ScriptEngine.get().evalMcpSync(
+                            "JSON.stringify(mc.player.placeNear(" + itemJs + ", " + optionsJs + "))")));
+                }
+                case "player/canInteract" -> {
+                    if (!args.has("x") || !args.has("y") || !args.has("z")) {
+                        throw new IllegalArgumentException("player/canInteract requires x, y and z.");
+                    }
+                    content.add(text(ScriptEngine.get().evalMcpSync(
+                            "JSON.stringify(mc.player.canInteract(" + args.get("x").getAsInt() + ", "
+                                    + args.get("y").getAsInt() + ", " + args.get("z").getAsInt() + "))")));
+                }
+                case "player/lookForward" -> content.add(text(
+                        ScriptEngine.get().evalMcpSync("JSON.stringify(mc.player.lookForward())")));
                 default -> {
                     isError = true;
                     content.add(text("Unknown tool: " + name));
