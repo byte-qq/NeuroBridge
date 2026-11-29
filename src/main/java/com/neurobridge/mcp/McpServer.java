@@ -324,10 +324,12 @@ public final class McpServer {
                 prop("radius", "integer", "Arrival radius in blocks (default 2)", false),
                 prop("timeoutSeconds", "number", "Give up after this long (default 60; must stay below mcpEvalTimeoutSeconds)", false),
                 prop("stallSeconds", "number", "Fail if the player stops moving for this long (default 5; 0 disables)", false))));
-        t.add(tool("baritone/status", "Report Baritone mode, active pathing, and ETA in seconds.", schema(prop("_", "string", "Unused", false))));
+        t.add(tool("baritone/status", "Report Baritone mode, state, current process (and whether it paused itself), ETA, and the last warning or error.", schema(prop("_", "string", "Unused", false))));
         t.add(tool("baritone/stop", "Cancel active Baritone pathing.", schema(prop("_", "string", "Unused", false))));
-        t.add(tool("baritone/command", "Send a raw Baritone command (mine, farm, explore, build, tunnel, follow, ...). Fire and forget: reports whether Baritone accepted it, not whether the task succeeded.", schema(
+        t.add(tool("baritone/command", "Run any Baritone verb, including ones with no verifiable end (mine, farm, explore, build, tunnel, follow, ...). Returns {ok, reason, detail, accepted, active, etaSeconds}. ok means a process took control within a few ticks, never that the task finished.", schema(
                 prop("command", "string", "Baritone command without the leading #", true))));
+        t.add(tool("baritone/watch", "Block until the running Baritone task stops, fails, pauses itself, or the timeout expires. Returns {ok, reason, detail, elapsedMs}. 'ended' means the process stopped, not that it succeeded.", schema(
+                prop("timeoutSeconds", "number", "Give up after this long (default 60; must stay below mcpEvalTimeoutSeconds)", false))));
         t.add(tool("baritone/pause", "Pause the active Baritone path.", schema(prop("_", "string", "Unused", false))));
         t.add(tool("baritone/resume", "Resume a paused Baritone path.", schema(prop("_", "string", "Unused", false))));
         return t;
@@ -520,12 +522,8 @@ public final class McpServer {
                                     + "})())");
                     content.add(text(out));
                 }
-                case "baritone/status" -> {
-                    String out = ScriptEngine.get().evalMcpSync(
-                            "JSON.stringify({mode: br.mode(), loaded: br.isLoaded(),"
-                                    + " active: br.isActive(), paused: br.isPaused(), etaSeconds: br.eta()})");
-                    content.add(text(out));
-                }
+                case "baritone/status" -> content.add(text(
+                        ScriptEngine.get().evalMcpSync("br.statusReport()")));
                 case "baritone/stop" -> {
                     String out = ScriptEngine.get().evalMcpSync("JSON.stringify({stopped: br.stop()})");
                     content.add(text(out));
@@ -535,9 +533,20 @@ public final class McpServer {
                         throw new IllegalArgumentException("baritone/command requires a non-empty command.");
                     }
                     String argJs = GSON.toJson(args.get("command").getAsString());
-                    content.add(text(ScriptEngine.get().evalMcpSync(
-                            "JSON.stringify({accepted: br.command(" + argJs + "), mode: br.mode(),"
-                                    + " active: br.isActive(), etaSeconds: br.eta()})")));
+                    content.add(text(ScriptEngine.get().evalMcpSync("br.commandReport(" + argJs + ")")));
+                }
+                case "baritone/watch" -> {
+                    double timeoutSec = args.has("timeoutSeconds") ? args.get("timeoutSeconds").getAsDouble() : 60.0;
+                    if (timeoutSec < 1 || timeoutSec > 600) {
+                        throw new IllegalArgumentException("timeoutSeconds must be between 1 and 600.");
+                    }
+                    int evalLimit = Math.max(1, NeuroConfig.get().mcpEvalTimeoutSeconds);
+                    if (timeoutSec >= evalLimit) {
+                        throw new IllegalArgumentException("timeoutSeconds (" + timeoutSec
+                                + ") must stay below mcpEvalTimeoutSeconds (" + evalLimit
+                                + ") in config/neurobridge.json, otherwise the MCP eval aborts the watch first.");
+                    }
+                    content.add(text(ScriptEngine.get().evalMcpSync("br.watchReport(" + timeoutSec + ")")));
                 }
                 case "baritone/pause" -> content.add(text(ScriptEngine.get().evalMcpSync(
                         "JSON.stringify({accepted: br.pause(), paused: br.isPaused()})")));

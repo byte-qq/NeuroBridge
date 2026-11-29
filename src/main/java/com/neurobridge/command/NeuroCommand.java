@@ -97,6 +97,7 @@ public final class NeuroCommand {
         McpServer server = McpServer.get();
         if (!NeuroConfig.load()) return mcpFailure(source, "Could not load neurobridge.json. " + listenerStatus(server));
         NeuroConfig config = NeuroConfig.get();
+        BaritoneBridge.applyConfiguredTimeouts();
         if (!config.mcpEnabled) {
             server.stop();
             mcpSuccess(source, "Config reloaded. MCP disabled");

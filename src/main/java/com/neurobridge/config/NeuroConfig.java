@@ -18,6 +18,12 @@ public final class NeuroConfig {
     public String mcpHost = "127.0.0.1";
     public int mcpPort = 25566;
     public int mcpEvalTimeoutSeconds = 120;
+    /**
+     * Baritone's own {@code failureTimeoutMS}, applied on startup and on {@code /nb reload}.
+     * Baritone's default of 2000 ms is longer than a caller wants to wait for a refusal;
+     * 1000 ms still gives pathing a fair chance. Use 0 to leave Baritone's value untouched.
+     */
+    public int baritoneFailureTimeoutMs = 1000;
     public boolean allowBreak = true;
     public boolean allowPlace = true;
     public boolean quietChat = false;

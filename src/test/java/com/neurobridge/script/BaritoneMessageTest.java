@@ -56,6 +56,47 @@ class BaritoneMessageTest {
     }
 
     @Test
+    void detectsTheNoTargetKeywords() {
+        assertTrue(BaritoneMessage.isWarning("No blocks found"));
+        assertTrue(BaritoneMessage.isWarning("Goal is unreachable"));
+        assertTrue(BaritoneMessage.isWarning("Cannot find a valid path"));
+        assertTrue(BaritoneMessage.isWarning("Can't find any mineable blocks"));
+        assertTrue(BaritoneMessage.isWarning("No valid goal found"));
+    }
+
+    @Test
+    void detectsWhatEachOpenEndedTaskSaysWhenItGivesUp() {
+        // MineProcess
+        assertTrue(BaritoneMessage.isWarning("No locations for diamond_ore known, cancelling"));
+        assertTrue(BaritoneMessage.isWarning(
+                "Unable to find any path to diamond_ore, canceling mine"));
+        assertTrue(BaritoneMessage.isWarning(
+                "Unable to mine when allowBreak is false and target block is not in allowBreakAnyway!"));
+        // BuildCommand / BuilderProcess
+        assertTrue(BaritoneMessage.isWarning("Cannot find my_castle.schematic"));
+        assertTrue(BaritoneMessage.isWarning("No schematic currently open"));
+        assertTrue(BaritoneMessage.isWarning("Schematica is not present"));
+        assertTrue(BaritoneMessage.isWarning("Missing materials for at least:"));
+        assertTrue(BaritoneMessage.isWarning(
+                "Unable to do it. Pausing. resume to resume, cancel to cancel"));
+        assertTrue(BaritoneMessage.isWarning("Skipping layer that I cannot construct! Layer #3"));
+        // FarmProcess / ExploreProcess / CustomGoalProcess
+        assertTrue(BaritoneMessage.isWarning("Farm failed"));
+        assertTrue(BaritoneMessage.isWarning("Failed"));
+    }
+
+    @Test
+    void successMessagesAreNotWarnings() {
+        assertFalse(BaritoneMessage.isWarning("Done building"));
+        assertFalse(BaritoneMessage.isWarning("Explored all chunks"));
+        assertFalse(BaritoneMessage.isWarning("Have 5 valid items"));
+        assertFalse(BaritoneMessage.isWarning("Starting layer 2"));
+        assertFalse(BaritoneMessage.isWarning("Successfully loaded schematic for building"));
+        assertFalse(BaritoneMessage.isWarning("Paused"));
+        assertFalse(BaritoneMessage.isWarning("Resumed"));
+    }
+
+    @Test
     void matchingIsCaseInsensitive() {
         assertTrue(BaritoneMessage.isWarning("UNABLE TO PATH"));
         assertTrue(BaritoneMessage.isWarning("pathing FAILED"));

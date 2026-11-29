@@ -30,6 +30,14 @@ public final class TelemetryTracker {
     private volatile String progressLabel = "";
     private volatile long progressTsMs = 0L;
 
+    /**
+     * Monotonic counter and text of the most recent Baritone warning. A caller snapshots
+     * {@link #getWarningSequence()} before an action; {@link #getWarningSince(long)} then
+     * answers only for warnings that arrived after that point, without timestamp races.
+     */
+    private volatile long warningSequence = 0L;
+    private volatile String lastWarningText = "";
+
     private Vec3 lastMovePos = null;
     private long lastMoveMs = 0L;
     private volatile long currentStallMs = 0L;
@@ -75,6 +83,8 @@ public final class TelemetryTracker {
             baritoneEntries.addLast(new BaritoneEntry(now, clean, warn));
         }
         if (warn) {
+            lastWarningText = clean;
+            warningSequence++;
             notifyWaiters();
         }
     }
@@ -163,6 +173,24 @@ public final class TelemetryTracker {
             }
             return latest != null ? latest.text() : null;
         }
+    }
+
+    /** Current warning counter, to snapshot before an action. */
+    public long getWarningSequence() {
+        return warningSequence;
+    }
+
+    /**
+     * Text of the most recent warning, but only if one arrived after {@code sequence} was
+     * sampled. Returns {@code null} when nothing new failed.
+     */
+    public String getWarningSince(long sequence) {
+        return warningSequence > sequence ? lastWarningText : null;
+    }
+
+    /** Text of the most recent warning regardless of age, or an empty string. */
+    public String getLastWarningText() {
+        return lastWarningText;
     }
 
     public List<BaritoneEntry> getEntriesSince(long sinceMs, boolean warningsOnly) {

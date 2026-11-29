@@ -32,6 +32,7 @@ public final class NeuroBridgeMod {
         NeuroConfig.load();
         ScriptEngine.get().initialize();
         BaritoneBridge.isNativeAvailable();
+        BaritoneBridge.applyConfiguredTimeouts();
         NeuroConfig cfg = NeuroConfig.get();
         if (cfg.mcpEnabled) {
             McpServer.get().start(cfg.mcpHost, cfg.mcpPort);
