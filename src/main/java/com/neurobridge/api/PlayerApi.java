@@ -68,7 +68,7 @@ public final class PlayerApi {
             "forward", "back", "left", "right", "strafe", "stop",
             "jump", "jumpHold", "sneak", "sprint", "stopSprint",
             // Rotation
-            "lookAt", "lookAtBlock", "setYaw", "setPitch", "getYaw", "getPitch",
+            "lookAt", "lookAtBlock", "lookForward", "setYaw", "setPitch", "getYaw", "getPitch",
             // Position & physics
             "getX", "getY", "getZ", "getPos", "getEyePos", "getVelocity",
             "distanceTo", "eyeDistanceTo",
@@ -309,10 +309,18 @@ public final class PlayerApi {
     public static Scriptable setPitch(Context cx, Scriptable self, Object[] args, Function fn) {
         if (args.length == 0 || !finiteNumber(args[0])) return result(cx, self, INVALID_ARGUMENT);
         float pitch = Math.max(-90, Math.min(90, ((Number) args[0]).floatValue()));
-        return result(cx, self, performPlayerChange(player -> {
+        return result(cx, self, changePitch(pitch));
+    }
+
+    public static Scriptable lookForward(Context cx, Scriptable self, Object[] args, Function fn) {
+        return result(cx, self, changePitch(0));
+    }
+
+    private static String changePitch(float pitch) {
+        return performPlayerChange(player -> {
             player.setXRot(pitch);
             PlayerController.get().setPitch(pitch);
-        }, player -> player.getXRot() == pitch));
+        }, player -> player.getXRot() == pitch);
     }
 
 
