@@ -296,7 +296,9 @@ public final class WorldApi {
                         scannedBlocks++;
                         cursor.set(x, y, z);
                         if (matches.size() == effectiveMax && nearestFirst.compare(cursor, matches.element()) >= 0) continue;
-                        if (!section.empty() && !predicate.test(section.blocks().getBlockState(x & 15, y & 15, z & 15))) {
+                        BlockState state = section.empty() ? net.minecraft.world.level.block.Blocks.AIR.defaultBlockState()
+                                : section.blocks().getBlockState(x & 15, y & 15, z & 15);
+                        if (!predicate.test(state)) {
                             continue;
                         }
                         if (matches.size() == effectiveMax) matches.remove();
@@ -353,14 +355,19 @@ public final class WorldApi {
      * Returns {@code {blocks, truncated, effectiveRadius, radiusTruncated, scanLimitHit, unloadedChunks}}.
      */
     public static Scriptable findBlocks(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        String rawId = cx.toString(args[0]);
-        Block block = resolveRegisteredBlock(rawId);
+        List<String> rawIds = new ArrayList<>();
+        if (args[0] instanceof NativeArray array) {
+            for (int i = 0; i < array.getLength(); i++) rawIds.add(cx.toString(array.get(i, cx)));
+        } else rawIds.add(cx.toString(args[0]));
+        List<String> ids = BlockIds.parse(rawIds);
+        if (ids.isEmpty()) throw new IllegalArgumentException("Expected a block id");
+        List<Block> blocks = ids.stream().map(WorldApi::resolveRegisteredBlock).toList();
         int radius = args.length > 1 ? ((Number) args[1]).intValue() : 16;
         int maxCount = args.length > 2 ? ((Number) args[2]).intValue() : 2000;
 
         return ScriptEngine.submitToGameThread(() -> {
             requirePlayerWorld();
-            BlockSearchOutcome outcome = findMatchingBlocks(st -> st.is(block), radius, maxCount);
+            BlockSearchOutcome outcome = findMatchingBlocks(st -> blocks.contains(st.getBlock()), radius, maxCount);
             return toJsSearchResult(cx, thisObj, outcome, false);
         });
     }

@@ -8,6 +8,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * Block id normalisation. Pure logic, so it runs without a Minecraft client.
  */
 class BlockIdsTest {
+    @Test
+    void parsesAndDeduplicatesLists() {
+        assertEquals(java.util.List.of("minecraft:iron_ore", "minecraft:coal_ore"),
+                BlockIds.parse(java.util.List.of("iron_ore, minecraft:coal_ore", "minecraft:iron_ore")));
+    }
+
 
     @Test
     void addsTheMinecraftNamespaceWhenMissing() {
