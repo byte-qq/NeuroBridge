@@ -13,11 +13,17 @@ public final class DayCycle {
         return "day".equals(phase(dayTime));
     }
 
+    /**
+     * Vanilla's sky darkening in {@code 0..11} for a sun angle in {@code 0..1}, rain and thunder in
+     * {@code 0..1}. Copied from {@code Level#updateSkyBrightness} so a reported light level matches
+     * what the game itself would use: the sun term is clamped to its two shoulder values, not
+     * rescaled, which is what makes dusk land at 5 rather than 8.
+     */
     static int skyDarkening(float angle, float rain, float thunder) {
-        double sun = Math.max(0, Math.min(1, Math.cos(angle * Math.PI * 2) * 2 + 0.2));
-        sun *= 1 - rain * 5.0 / 16;
-        sun *= 1 - thunder * 5.0 / 16;
-        return (int) ((1 - sun) * 11);
+        double sun = 0.5D + 2.0D * Math.max(-0.25D, Math.min(0.25D, Math.cos(angle * Math.PI * 2.0D)));
+        sun *= 1.0D - rain * 5.0D / 16.0D;
+        sun *= 1.0D - thunder * 5.0D / 16.0D;
+        return (int) ((1.0D - sun) * 11.0D);
     }
 
     static String phase(long dayTime) {

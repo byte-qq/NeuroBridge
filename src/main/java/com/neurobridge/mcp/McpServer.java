@@ -386,7 +386,6 @@ public final class McpServer {
                 case "script/watch" -> {
                     double timeoutSec = args.has("timeoutSeconds") ? args.get("timeoutSeconds").getAsDouble() : 30.0;
                     double stallSec = args.has("stallSeconds") ? args.get("stallSeconds").getAsDouble() : 5.0;
-                    boolean keepRunning = args.has("keepRunning") && args.get("keepRunning").getAsBoolean();
                     boolean watchWarn = !args.has("watchWarnings") || args.get("watchWarnings").getAsBoolean();
                     boolean watchDmg = args.has("watchDamage") && args.get("watchDamage").getAsBoolean();
                     String ev = TelemetryTracker.get().awaitWatch(

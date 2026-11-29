@@ -188,10 +188,6 @@ public final class CombatGuard {
             return;
         }
 
-        if (state == State.IDLE && scriptRunning) {
-            stopEating();
-            return;
-        }
         lastThreatMs = now;
         stopEating();
         if (mc.player.isSleeping()) {
