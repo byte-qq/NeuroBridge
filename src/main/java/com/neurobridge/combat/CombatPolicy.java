@@ -53,7 +53,13 @@ public final class CombatPolicy {
                 hostile.add(threat);
             }
         }
-        if (hostile.isEmpty()) return Decision.idle("nothing hostile");
+        if (hostile.isEmpty()) {
+            // Nothing is targeting us or standing in reach yet. A shooter that can see us is
+            // still worth walking towards, which is the case a longer approach radius exposed.
+            Threat shooter = approachTarget(threats, limits);
+            return shooter == null ? Decision.idle("nothing hostile")
+                    : Decision.engage(shooter, "approaching " + shooter.type() + " at " + decimal(shooter.distance()));
+        }
 
         for (Threat threat : hostile) {
             if (threat.creeper() && threat.distance() <= limits.creeperRadius()) {
@@ -76,8 +82,8 @@ public final class CombatPolicy {
         if (reachable.isEmpty()) {
             // A skeleton or pillager shooting from across the room is worth walking to,
             // but only within approachRadius; the guard still never chases melee mobs.
-            for (Threat threat : hostile) {
-                if (threat.ranged() && threat.targetingPlayer() && threat.lineOfSight()
+            for (Threat threat : threats) {
+                if (threat.ranged() && threat.lineOfSight()
                         && threat.distance() <= limits.approachRadius()) {
                     return Decision.engage(threat,
                             "approaching " + threat.type() + " at " + decimal(threat.distance()));
@@ -87,6 +93,16 @@ public final class CombatPolicy {
         }
         Threat target = nearest(reachable);
         return Decision.engage(target, "engaging " + target.type() + " at " + decimal(target.distance()));
+    }
+
+    private static Threat approachTarget(List<Threat> threats, Limits limits) {
+        Threat best = null;
+        for (Threat threat : threats) {
+            if (threat.ranged() && threat.lineOfSight() && threat.distance() <= limits.approachRadius()) {
+                if (best == null || threat.distance() < best.distance()) best = threat;
+            }
+        }
+        return best;
     }
 
     private static Threat nearest(List<Threat> threats) {

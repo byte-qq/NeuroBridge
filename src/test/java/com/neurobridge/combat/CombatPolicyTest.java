@@ -133,4 +133,21 @@ class CombatPolicyTest {
         assertEquals(CombatPolicy.Action.IDLE,
                 CombatPolicy.decide(List.of(skeleton), 20.0, LIMITS).action());
     }
+
+    @Test
+    void walksTowardsAShooterEvenBeforeItAcquiresATarget() {
+        // A skeleton that can see the player will start shooting; the guard should not wait
+        // for getTarget() to flip, which is what a longer approach radius exposed.
+        CombatPolicy.Threat skeleton = new CombatPolicy.Threat(7, "skeleton", 9.0, false, false, true, true);
+        CombatPolicy.Decision decision = CombatPolicy.decide(List.of(skeleton), 20.0, LIMITS);
+        assertEquals(CombatPolicy.Action.ENGAGE, decision.action());
+        assertTrue(decision.reason().startsWith("approaching"));
+    }
+
+    @Test
+    void doesNotWalkTowardsAShooterWithoutLineOfSight() {
+        CombatPolicy.Threat behindWall = new CombatPolicy.Threat(8, "skeleton", 6.0, true, false, false, true);
+        assertEquals(CombatPolicy.Action.IDLE,
+                CombatPolicy.decide(List.of(behindWall), 20.0, LIMITS).action());
+    }
 }

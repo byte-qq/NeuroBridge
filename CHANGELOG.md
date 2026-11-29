@@ -19,6 +19,17 @@
 
 ### Fixed
 
+- Closing on a shooter never triggered: the scan radius stopped at 7.5 blocks and the ranged rule
+  only looked at mobs that were already targeting or in melee reach. The scan now covers
+  `combatApproachRadius`, and a shooter with line of sight is approached before it acquires a
+  target.
+- Projectile dodging never ran while closing on a shooter, and the projectile scan radius was
+  four blocks - an arrow crosses almost three blocks per tick. Dodging now runs during the
+  approach, with a six-block scan.
+- Swapping the held item resets the attack ticker and looked like a manual swing; slot changes now
+  re-sample the baseline.
+- `health.combat` reports `dodges` and `shieldRaised`, so the shield and dodge paths can be
+  verified directly instead of inferred from damage numbers.
 - The guard closed a container screen with `setScreen(null)`, which left the menu open server-side,
   so a `craftGrid` call could keep clicking slots during a fight. It now uses `closeContainer()`.
 - A creeper was "retreated" from at walking speed, which is slower than a creeper: it exploded

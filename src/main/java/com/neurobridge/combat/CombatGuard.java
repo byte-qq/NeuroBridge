@@ -59,7 +59,7 @@ public final class CombatGuard {
     private static final double ATTACK_RANGE = 3.2;
     private static final double SCAN_PADDING = 3.0;
     private static final double SHIELD_RANGE = 5.0;
-    private static final double PROJECTILE_SCAN = 4.0;
+    private static final double PROJECTILE_SCAN = 6.0;
     private static final long DODGE_MS = 400L;
 
     public enum State { IDLE, ENGAGE, RETREAT, ERROR }
@@ -81,6 +81,8 @@ public final class CombatGuard {
     private long cooldownUntilMs = 0L;
     private boolean baritonePaused = false;
     private volatile int kills = 0;
+    private volatile int dodges = 0;
+    private volatile boolean shieldUp = false;
 
     private volatile List<CombatPolicy.Threat> lastThreats = List.of();
     private long manualCombatUntilMs = 0L;
@@ -587,6 +589,8 @@ public final class CombatGuard {
         }
         out.addProperty("baritonePaused", baritonePaused);
         out.addProperty("kills", kills);
+        out.addProperty("dodges", dodges);
+        out.addProperty("shieldRaised", shieldUp);
         out.addProperty("lastDecision", lastDecision);
         JsonArray threats = new JsonArray();
         for (CombatPolicy.Threat threat : lastThreats) {
