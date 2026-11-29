@@ -23,12 +23,20 @@ import net.minecraft.world.inventory.InventoryMenu;
 import net.minecraft.world.inventory.ResultSlot;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.crafting.CraftingRecipe;
+import net.minecraft.world.item.crafting.Ingredient;
+import net.minecraft.world.item.crafting.RecipeType;
+import net.minecraft.world.item.crafting.ShapedRecipe;
+import net.minecraft.world.item.crafting.ShapelessRecipe;
 import net.minecraft.world.level.block.state.BlockState;
 
 import java.util.Arrays;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Predicate;
 
@@ -73,7 +81,7 @@ public final class InventoryApi {
             "moveMenuSlot", "moveItem", "moveSlot", "swapSlots", "dropSlot", "dropCarried",
             "depositItem", "withdrawItem", "storeAllExcept",
             // Crafting in 2x2 inventory or 3x3 crafting table
-            "craft", "craftGrid"
+            "craft", "craftGrid", "craftRecipe"
     );
 
     private InventoryApi() {}
@@ -1539,11 +1547,16 @@ public final class InventoryApi {
         }
 
         AbstractContainerMenu menu = ScriptEngine.submitToGameThread(InventoryApi::activeMenu);
+        return executeCraftGrid(cx, thisObj, menu, recipe, repeats, null);
+    }
+
+    private static Scriptable executeCraftGrid(Context cx, Scriptable thisObj, AbstractContainerMenu menu,
+                                               String[] recipe, int repeats, String expectedItem) {
         int crafted = 0;
         for (int r = 0; r < repeats; r++) {
-            RecipePlan prep = prepareRecipeTicks(menu, recipe);
+            RecipePlan prep = prepareRecipeTicks(menu, recipe, expectedItem != null);
             if (!prep.reason().isEmpty()) {
-                clearCraftingGridTicks(menu, recipe.length);
+                if (expectedItem == null) clearCraftingGridTicks(menu, recipe.length);
                 return serializeCraftResult(cx, thisObj, false, prep.reason(), crafted, prep.detail());
             }
             // The result slot can be populated by a server update after the ingredient clicks.
@@ -1558,6 +1571,7 @@ public final class InventoryApi {
                     if (!gridMatches(menu, recipe) || !menu.getCarried().isEmpty()) return "not_verified_grid";
                     ItemStack output = menu.getSlot(0).getItem();
                     if (output.isEmpty()) return "pending";
+                    if (expectedItem != null && !expectedItem.equals(itemId(output))) return "wrong_output";
                     if (playerRoomFor(menu, output, false) < output.getCount()) return "blocked_space";
                     return "ready";
                 });
@@ -1568,6 +1582,7 @@ public final class InventoryApi {
                         case ActionResult.NO_WORLD -> { failReason = ActionResult.NO_WORLD; failDetail = "No world loaded"; }
                         case "blocked_closed" -> { failReason = ActionResult.BLOCKED; failDetail = "Crafting menu closed"; }
                         case "blocked_space" -> { failReason = ActionResult.BLOCKED; failDetail = "No player inventory space for output"; }
+                        case "wrong_output" -> { failReason = ActionResult.NOT_VERIFIED; failDetail = "The grid produced a different item"; }
                         default -> { failReason = ActionResult.NOT_VERIFIED; failDetail = "Crafting grid or cursor changed unexpectedly"; }
                     }
                     break;
@@ -1643,11 +1658,12 @@ public final class InventoryApi {
         return new RecipePlan(sources, "", "");
     }
 
-    private static RecipePlan prepareRecipeTicks(AbstractContainerMenu menu, String[] recipe) {
+    private static RecipePlan prepareRecipeTicks(AbstractContainerMenu menu, String[] recipe, boolean cleanPartialGrid) {
         RecipePlan plan = ScriptEngine.submitToGameThread(() -> planRecipeSources(menu, recipe));
         if (plan.sources() == null) return plan;
         int[] sources = plan.sources();
         int currentSource = -1;
+        boolean prepared = false;
         try {
             for (int g = 0; g < sources.length; g++) {
                 int source = sources[g];
@@ -1679,9 +1695,11 @@ public final class InventoryApi {
             if (!ready) {
                 return new RecipePlan(null, ActionResult.NOT_VERIFIED, "Crafting grid state did not match recipe after placement");
             }
+            prepared = true;
             return new RecipePlan(sources, "", "");
         } finally {
             ensureCursorCleared(menu, currentSource);
+            if (cleanPartialGrid && !prepared) clearCraftingGridTicks(menu, recipe.length);
         }
     }
 
@@ -1712,5 +1730,130 @@ public final class InventoryApi {
 
     public static Scriptable craft(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         return craftGrid(cx, thisObj, args, funObj);
+    }
+
+    private record RecipeChoice(AbstractContainerMenu menu, RecipeIngredients.Match match, String reason, String detail) {}
+
+    public static Scriptable craftRecipe(Context cx, Scriptable scope, Object[] args, Function fn) {
+        if (args.length == 0 || !(args[0] instanceof CharSequence itemId) || itemId.toString().isBlank()) {
+            return recipeResult(cx, scope, ActionResult.INVALID_ARGUMENT, 0, List.of(), "Expected an item id");
+        }
+        ResourceLocation id = ResourceLocation.tryParse(BlockIds.normalize(itemId.toString()));
+        if (id == null || BuiltInRegistries.ITEM.getOptional(id).isEmpty()) {
+            return recipeResult(cx, scope, ActionResult.UNKNOWN_ID, 0, List.of(), "Unknown item id: " + itemId);
+        }
+        int count = 1;
+        if (args.length > 1 && args[1] != null && !Undefined.isUndefined(args[1])) {
+            if (!ActionResult.integer(args[1]) || ((Number) args[1]).intValue() <= 0) {
+                return recipeResult(cx, scope, ActionResult.INVALID_ARGUMENT, 0, List.of(), "Count must be a positive integer");
+            }
+            count = ((Number) args[1]).intValue();
+        }
+        long crafted = 0;
+        while (crafted < count) {
+            RecipeChoice choice = ScriptEngine.submitToGameThread(() -> chooseRecipe(id.toString()));
+            var missing = choice.match() == null ? List.<RecipeIngredients.Missing>of() : choice.match().missing();
+            if (!choice.reason().isEmpty()) return recipeResult(cx, scope, choice.reason(), crafted, missing, choice.detail());
+            Scriptable batch = executeCraftGrid(cx, scope, choice.menu(), choice.match().grid(), 1, id.toString());
+            crafted += ((Number) batch.get(cx, "crafted", batch)).longValue();
+            if (!Boolean.TRUE.equals(batch.get(cx, "ok", batch))) {
+                Object detail = batch.get(cx, "detail", batch);
+                return recipeResult(cx, scope, cx.toString(batch.get(cx, "reason", batch)), crafted, List.of(),
+                        detail == Scriptable.NOT_FOUND ? null : cx.toString(detail));
+            }
+        }
+        return recipeResult(cx, scope, ActionResult.OK, crafted, List.of(), null);
+    }
+
+    private static RecipeChoice chooseRecipe(String item) {
+        if (MC.player == null || MC.level == null || MC.gameMode == null) {
+            return new RecipeChoice(null, null, ActionResult.NO_WORLD, "No world loaded");
+        }
+        AbstractContainerMenu menu = activeMenu();
+        if (!(menu instanceof InventoryMenu) || isCreativePicker(menu)) {
+            return new RecipeChoice(menu, null, ActionResult.BLOCKED, "Open the player inventory");
+        }
+        String unsafe = craftingGridProblem(menu, 4);
+        if (unsafe != null) return new RecipeChoice(menu, null, ActionResult.BLOCKED, unsafe);
+
+        Map<String, Integer> available = recipeSupplies(menu);
+        var recipes = recipesFor(item);
+        RecipeIngredients.Match best = bestRecipe(recipes, 2, available);
+        if (best == null) return new RecipeChoice(menu, null, ActionResult.BLOCKED, "No 2x2 recipe for " + item);
+        if (!best.missing().isEmpty()) return new RecipeChoice(menu, best, ActionResult.BLOCKED, "Missing ingredients");
+        return new RecipeChoice(menu, best, ActionResult.OK, null);
+    }
+
+    private static String craftingGridProblem(AbstractContainerMenu menu, int cells) {
+        if (!menu.getCarried().isEmpty()) return "Cursor is not empty";
+        for (int i = 0; i <= cells; i++) {
+            if (menu.getSlot(i).hasItem()) return "Crafting grid is not empty";
+        }
+        return null;
+    }
+
+    private static Map<String, Integer> recipeSupplies(AbstractContainerMenu menu) {
+        Map<String, Integer> supplies = new HashMap<>();
+        for (Slot slot : menu.slots) {
+            ItemStack stack = slot.getItem();
+            if (slot.container instanceof Inventory && slot.isActive() && slot.mayPickup(MC.player)
+                    && slot.mayPlace(stack) && !stack.isEmpty()) supplies.merge(itemId(stack), stack.getCount(), Integer::sum);
+        }
+        return supplies;
+    }
+
+    private static List<CraftingRecipe> recipesFor(String item) {
+        return MC.level.getRecipeManager().getAllRecipesFor(RecipeType.CRAFTING).stream()
+                .filter(recipe -> (recipe instanceof ShapedRecipe || recipe instanceof ShapelessRecipe)
+                        && item.equals(itemId(recipe.getResultItem(MC.level.registryAccess())))
+                        && recipe.getIngredients().stream().allMatch(Ingredient::isVanilla))
+                .sorted(Comparator.comparing(recipe -> recipe.getId().toString())).toList();
+    }
+
+    private static RecipeIngredients.Match bestRecipe(List<CraftingRecipe> recipes, int size, Map<String, Integer> supplies) {
+        RecipeIngredients.Match best = null;
+        int fewestMissing = Integer.MAX_VALUE;
+        for (CraftingRecipe recipe : recipes) {
+            if (!recipe.canCraftInDimensions(size, size)) continue;
+            int width = recipe instanceof ShapedRecipe shaped ? shaped.getWidth() : size;
+            var ingredients = recipe.getIngredients();
+            var grid = new RecipeIngredients.Ingredient[size * size];
+            for (int i = 0; i < ingredients.size(); i++) {
+                Ingredient ingredient = ingredients.get(i);
+                if (!ingredient.isEmpty()) grid[(i / width) * size + i % width] = describeIngredient(ingredient);
+            }
+            var match = RecipeIngredients.match(grid, supplies);
+            int missing = match.missing().stream().mapToInt(entry -> entry.need() - entry.have()).sum();
+            if (missing == 0) return match;
+            if (missing < fewestMissing) {
+                best = match;
+                fewestMissing = missing;
+            }
+        }
+        return best;
+    }
+
+    private static RecipeIngredients.Ingredient describeIngredient(Ingredient ingredient) {
+        List<String> items = Arrays.stream(ingredient.getItems()).map(InventoryApi::itemId).distinct().sorted().toList();
+        var json = ingredient.toJson();
+        if (json.isJsonObject() && json.getAsJsonObject().has("tag")) {
+            return new RecipeIngredients.Ingredient(json.getAsJsonObject().get("tag").getAsString(), true, items);
+        }
+        return new RecipeIngredients.Ingredient(items.isEmpty() ? "minecraft:air" : items.get(0), false, items);
+    }
+
+    private static Scriptable recipeResult(Context cx, Scriptable scope, String reason, long crafted,
+                                           List<RecipeIngredients.Missing> missing, String detail) {
+        NativeArray entries = (NativeArray) cx.newArray(scope, 0);
+        for (int i = 0; i < missing.size(); i++) {
+            var entry = missing.get(i);
+            Scriptable value = cx.newObject(scope);
+            value.put(cx, entry.tag() ? "tag" : "id", value, entry.reference());
+            value.put(cx, "need", value, entry.need());
+            value.put(cx, "have", value, entry.have());
+            entries.put(cx, i, entries, value);
+        }
+        return detail == null ? ActionResult.result(cx, scope, reason, "crafted", crafted, "missing", entries)
+                : ActionResult.result(cx, scope, reason, "crafted", crafted, "missing", entries, "detail", detail);
     }
 }
