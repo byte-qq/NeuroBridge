@@ -90,22 +90,30 @@ function measureResult(result) {
 }
 
 const SCENARIO = [
+    ['status', {}],
     ['health', {}],
     ['combat/status', {}],
     ['baritone/status', {}],
     ['script/status', {}],
     ['world/snapshot', {}],
     ['gui/enumerateWidgets', {}],
+    ['gui/enumerateWidgets', { compact: true }, 'gui/enumerateWidgets (compact)'],
     ['gui/screenshot', { maxWidth: 960 }],
     ['inv/furnaceStatus', {}]
 ];
 
 function report({ toolList, calls, label }) {
-    const toolBytes = toolList.tools.reduce((sum, tool) => sum + bytes(JSON.stringify(tool)), 0);
     const toolChars = toolList.tools.reduce((sum, tool) => sum + JSON.stringify(tool).length, 0);
     console.log(`\n# ${label}`);
     console.log(`\ntools/list: ${toolList.tools.length} tools, ${toolChars} chars, ` +
         `~${Math.ceil(toolChars * TEXT_TOKENS_PER_CHAR)} tokens on every request\n`);
+
+    const aliases = toolList.tools.filter(tool => tool.description?.startsWith('Legacy.'));
+    if (aliases.length > 0) {
+        const sizes = aliases.map(tool => JSON.stringify(tool).length);
+        console.log(`${toolList.tools.length - aliases.length} primary tools, ${aliases.length} aliases: ` +
+            `${sizes.reduce((sum, size) => sum + size, 0)} alias chars (largest ${Math.max(...sizes)})\n`);
+    }
 
     console.log('| tool | definition chars | description chars | schema chars |');
     console.log('| --- | --- | --- | --- |');
@@ -146,16 +154,25 @@ async function run(port, label) {
     client.notify('notifications/initialized');
     const toolList = await client.request('tools/list', {});
     const calls = [];
-    for (const [name, args] of SCENARIO) {
+    const names = new Set(toolList.tools.map(tool => tool.name));
+    for (const [name, args, rowName = name] of SCENARIO) {
+        if (!names.has(name)) continue;
+        if (args.compact && !toolList.tools.find(tool => tool.name === 'gui')?.inputSchema.properties?.compact &&
+            !toolList.tools.find(tool => tool.name === name)?.inputSchema.properties?.compact) continue;
         try {
             const result = await client.request('tools/call', { name, arguments: args });
             const measured = measureResult(result);
-            calls.push({ name, chars: measured.chars, images: measured.images, ok: !result?.isError, text: measured.text });
+            calls.push({ name: rowName, chars: measured.chars, images: measured.images, ok: !result?.isError, text: measured.text });
         } catch (error) {
-            calls.push({ name, chars: 0, images: 0, ok: false, text: error.message });
+            calls.push({ name: rowName, chars: 0, images: 0, ok: false, text: error.message });
         }
     }
     report({ toolList, calls, label });
+    const poll = ['health', 'combat/status', 'world/snapshot'].map(name =>
+        calls.find(entry => entry.name === name && entry.ok));
+    if (poll.every(Boolean)) {
+        console.log(`combined poll: ${poll.reduce((sum, call) => sum + call.chars, 0)} chars\n`);
+    }
     socket.end();
     return { toolList, calls };
 }
