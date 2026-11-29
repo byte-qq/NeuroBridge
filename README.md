@@ -86,28 +86,6 @@ Use `status` for routine polling. `inventory.types` counts distinct item IDs and
 
 For `simulate`, `click` takes `x`, `y`, and optional `button`. `mouseDrag` takes `xStart`, `yStart`, `xEnd`, `yEnd`, and optional `button` (`left`, `right`, `middle`, default `left`). Mouse coordinates are framebuffer pixels. `scroll` takes `clicks` and optional `x`, `y` (default 500 each). `pressKey` takes `key` and optional `holdSeconds`. `hotkey` takes comma-separated `keys`. `typeText` and `pasteText` take `text` and optional `pressEnter`.
 
-| Deprecated alias | Equivalent call |
-| --- | --- |
-| `combat/on` | `combat` with `mode: "on"`. |
-| `combat/off` | `combat` with `mode: "off"`. |
-| `baritone/stop` | `baritone/control` with `action: "stop"`. |
-| `baritone/pause` | `baritone/control` with `action: "pause"`. |
-| `baritone/resume` | `baritone/control` with `action: "resume"`. |
-| `simulate/click` | `simulate` with `action: "click"`. |
-| `simulate/mouseDrag` | `simulate` with `action: "mouseDrag"`. |
-| `simulate/scroll` | `simulate` with `action: "scroll"`. |
-| `simulate/pressKey` | `simulate` with `action: "pressKey"`. |
-| `simulate/hotkey` | `simulate` with `action: "hotkey"`. |
-| `simulate/typeText` | `simulate` with `action: "typeText"`. |
-| `simulate/pasteText` | `simulate` with `action: "pasteText"`. |
-| `gui/openInventory` | `gui` with `action: "openInventory"`. |
-| `gui/close` | `gui` with `action: "close"`. |
-| `gui/enumerateWidgets` | `gui` with `action: "enumerateWidgets"`. |
-| `gui/clickButton` | `gui` with `action: "clickButton"`. |
-| `gui/selectListItem` | `gui` with `action: "selectListItem"`. |
-
-Aliases accept their original arguments and return the same results. Prefer the merged tool for new clients.
-
 In MCP snapshots, `hostile` lists up to five nearest mobs within 16 blocks. `more` counts the other hostiles when present. `passive` groups mobs by ID with `count` and `nearest` distance in blocks. Empty arrays are omitted. Mob and inventory IDs omit the `minecraft:` namespace. Modded IDs retain their namespaces. Station positions are exact block coordinates. The JS method `mc.world.getSnapshot()` keeps its original shape and precision.
 
   - **Read-fail policy (`mc.world` / `mc.inv`):** missing worlds or chunks and unknown block/tag IDs return `{ok:false, reason, detail}` rather than an invented value; see [Result objects](#result-objects).
@@ -154,7 +132,7 @@ if (!r.ok) log(r.reason + ": " + r.detail);
 
 `waitUntil()` returns `{ok, reason, detail, elapsedMs}` and reports success only when the path really ended. `reason` is `completed`, `timeout`, `stalled`, `aborted`, `baritone_warning`, `baritone_unavailable`, `baritone_reflection_error`, `baritone_not_started`, or `goal_not_reached`. Baritone warnings such as "Unable to path" fail as `baritone_warning` instead of a false `completed`.
 
-Over MCP the same navigation is seven tools. `baritone/goto` blocks until the path ends and returns that same object, `baritone/status` reports mode, state, current process, ETA, whether the process paused itself, and the last warning or error, `baritone/stop`, `baritone/pause` and `baritone/resume` change the path and, like `baritone/status`, answer without entering the script engine, so they keep working while a watch is running, `baritone/command` runs any other verb (`mine`, `farm`, `explore`, `build`, `tunnel`, `follow`, ...), and `baritone/watch` waits for whatever is running to stop.
+Over MCP the same navigation is seven tools. `baritone/goto` blocks until the path ends and returns that same object, `baritone/status` reports mode, state, current process, ETA, whether the process paused itself, and the last warning or error, `baritone/control` with `action: "stop"`, `"pause"` or `"resume"` changes the path and, like `baritone/status`, answer without entering the script engine, so they keep working while a watch is running, `baritone/command` runs any other verb (`mine`, `farm`, `explore`, `build`, `tunnel`, `follow`, ...), and `baritone/watch` waits for whatever is running to stop.
 
 `baritone/command` returns `{ok, reason, detail, accepted, active, etaSeconds, elapsedMs}`. It waits five ticks after the call, then asks Baritone whether a process actually took control. `ok` means "the task is running", never "the task finished", because "mine until done", "farm" and "explore" have no terminal condition the mod could verify. `reason` is empty on success, otherwise one of:
 
@@ -259,7 +237,7 @@ events in chronological order. Omitted `baritonePaused`, `shieldRaised`, `usingI
 
 Player and world reads return their usual values when available, and an error result when the world or target chunk is unavailable. `mc.gui.getTitle()`, `getScreenClass()`, and `getElements()` return a `blocked` result without a screen; `mc.gui.isOpen()` can be used to check first.
 
-The MCP tools `gui/openInventory`, `gui/close`, `gui/clickButton`, and `gui/selectListItem` return the same action objects. `gui` with `action: "enumerateWidgets"` requires an open screen. Pass `compact: true` for reading text, type and index. The index is the zero-based position in a depth-first traversal of the full widget tree. Use the default `compact: false` for bounds, framebuffer click coordinates and widget state.
+The MCP tools `gui` with `action: "openInventory"`, `"close"`, `"clickButton"` and `"selectListItem"` return the same action objects. `gui` with `action: "enumerateWidgets"` requires an open screen. Pass `compact: true` for reading text, type and index. The index is the zero-based position in a depth-first traversal of the full widget tree. Use the default `compact: false` for bounds, framebuffer click coordinates and widget state.
 
 If a requested MCP endpoint is already in use, the commands report the actual listener state. A failed `/nb port` preserves the previous listener and saved port.
 

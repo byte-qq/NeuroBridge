@@ -37,7 +37,7 @@ public final class McpServer {
     private static final String MCP_PROTOCOL_VERSION = "2024-11-05";
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final Gson GSON = new GsonBuilder().disableHtmlEscaping().create();
-    private static final JsonArray TOOL_LIST = buildToolsList();
+    private static final JsonArray TOOL_LIST = ToolCatalog.build();
     private static final List<String> TOOL_NAMES = StreamSupport.stream(TOOL_LIST.spliterator(), false)
             .map(tool -> tool.getAsJsonObject().get("name").getAsString())
             .toList();
@@ -272,142 +272,7 @@ public final class McpServer {
         return GSON.toJson(resp);
     }
 
-    private enum ToolGroup {
-        COMBAT("combat", "mode", "on", "off", "advisory"),
-        BARITONE("baritone/control", "action", "stop", "pause", "resume"),
-        SIMULATE("simulate", "action", "click", "mouseDrag", "scroll", "pressKey", "hotkey", "typeText", "pasteText"),
-        GUI("gui", "action", "openInventory", "close", "enumerateWidgets", "clickButton", "selectListItem");
 
-        final String name;
-        final String selector;
-        final List<String> choices;
-
-        ToolGroup(String name, String selector, String... choices) {
-            this.name = name;
-            this.selector = selector;
-            this.choices = List.of(choices);
-        }
-
-        String verb(String choice) {
-            return (this == BARITONE ? "baritone" : name) + "/" + choice;
-        }
-
-        JsonObject definition(String description, PropSpec... fields) {
-            PropSpec[] props = new PropSpec[fields.length + 1];
-            props[0] = prop(selector, "string", true);
-            System.arraycopy(fields, 0, props, 1, fields.length);
-            JsonObject input = schema(props);
-            input.getAsJsonObject("properties").getAsJsonObject(selector).add("enum", GSON.toJsonTree(choices));
-            return tool(name, description, input);
-        }
-
-        void addAliases(JsonArray tools) {
-            for (String choice : choices) {
-                if (this == COMBAT && choice.equals("advisory")) continue;
-                JsonObject input = schema();
-                input.add("properties", new JsonObject()); // Extra properties are allowed by default.
-                tools.add(tool(verb(choice), "Use " + name + ".", input));
-            }
-        }
-    }
-
-    static String resolveToolName(String name, JsonObject args) {
-        for (ToolGroup group : ToolGroup.values()) {
-            if (!group.name.equals(name)) continue;
-            String choice = required(args, group.selector);
-            if (!group.choices.contains(choice)) {
-                throw new IllegalArgumentException(group.selector + " must be one of " + group.choices);
-            }
-            return group.verb(choice);
-        }
-        return name;
-    }
-
-    static JsonArray buildToolsList() {
-        JsonArray t = new JsonArray();
-        t.add(tool("script/eval", "Run JS (mc.*, br.*).", schema(prop("code", "string", true))));
-        t.add(tool("script/evalAsync", "Start async JS.", schema(prop("code", "string", true))));
-        t.add(tool("script/status", "Result, logs, telemetry.", schema()));
-        t.add(tool("script/watch", "Wait for script or trigger.", schema(
-                prop("timeoutSeconds", "number", false, "", 30),
-                prop("stallSeconds", "number", false, "0 disables", 5),
-                prop("watchWarnings", "boolean", false, "", true),
-                prop("watchDamage", "boolean", false, ">=2 HP", false))));
-        t.add(tool("script/abort", "Abort script.", schema()));
-        t.add(tool("status", "Player, threats, items, guard.", schema()));
-        t.add(tool("health", "Client and guard.", schema()));
-        t.add(tool("gui/screenshot", "PNG and dimensions; base64 is legacy.", schema(
-                prop("grid", "boolean", false, "Framebuffer grid", true),
-                prop("maxWidth", "integer", false, "1-1920 px", 960),
-                prop("format", "string", false, "image|base64", "image"))));
-        t.add(tool("wait", "Sleep.", schema(prop("seconds", "number", false))));
-        t.add(tool("player/eat", "Eat; restore slot.", schema(
-                prop("item", "string", false, "ID/name/slot 0-35"),
-                prop("allowPullFromInv", "boolean", false, "Pull food", true))));
-        t.add(tool("player/sleep", "Sleep in bed.", schema(
-                prop("radius", "integer", false, "Blocks", 32),
-                prop("walk", "boolean", false, "Auto-walk", true))));
-        t.add(tool("player/attackHostile", "Melee hostile.", schema(
-                prop("range", "number", false, "Blocks", 4.2))));
-        t.add(tool("inv/refill", "Refill hotbar.", schema(
-                prop("slot", "integer", true, "0-8"),
-                prop("item", "string", false, "ID or current"))));
-        t.add(tool("baritone/goto", "Walk to block; wait for arrival, timeout or stall.", schema(
-                prop("x", "integer", true),
-                prop("y", "integer", true),
-                prop("z", "integer", true),
-                prop("radius", "integer", false, "Blocks", 2),
-                prop("timeoutSeconds", "number", false, "Below eval timeout", 60),
-                prop("stallSeconds", "number", false, "0 disables", 5),
-                prop("keepRunning", "boolean", false, "Detach", false))));
-        t.add(tool("baritone/status", "Process, state, ETA, warnings.", schema()));
-        t.add(tool("baritone/command", "Dispatch; report acceptance.", schema(
-                prop("command", "string", true, "Omit #"))));
-        t.add(tool("baritone/watch", "Wait for exit, failure, pause or timeout.", schema(
-                prop("timeoutSeconds", "number", false, "Below eval timeout", 60))));
-        t.add(tool("world/snapshot", "Player, mobs, stations, items.", schema()));
-        t.add(tool("inv/craftRecipe", "Craft via book or grid.", schema(
-                prop("item", "string", true, "Item ID"),
-                prop("count", "integer", false, "", 1),
-                prop("autoIntermediate", "boolean", false, "Craft planks/sticks", false))));
-        t.add(tool("inv/furnaceLoad", "Load open furnace.", schema(
-                prop("input", "string", true),
-                prop("count", "integer", false, "", 1),
-                prop("fuel", "string", false, "Fuel item ID"))));
-        t.add(tool("inv/furnaceTake", "Collect output.", schema()));
-        t.add(tool("inv/furnaceStatus", "Slots and progress.", schema()));
-        t.add(tool("player/placeNear", "Place item nearby.", schema(
-                prop("item", "string", false, "ID or held item"),
-                prop("radius", "integer", false, "1-5 blocks", 3))));
-        t.add(tool("player/canInteract", "Block reach and obstruction.", schema(
-                prop("x", "integer", true),
-                prop("y", "integer", true),
-                prop("z", "integer", true))));
-        t.add(tool("player/lookForward", "Level the camera.", schema()));
-        t.add(tool("combat/status", "Threats and events.", schema()));
-        t.add(ToolGroup.COMBAT.definition("Set guard mode."));
-        t.add(ToolGroup.BARITONE.definition("Control pathing."));
-        t.add(ToolGroup.SIMULATE.definition("Mouse and keyboard.",
-                prop("x", "integer", false, "Click/scroll X, px"),
-                prop("y", "integer", false, "Click/scroll Y, px"),
-                prop("xStart", "integer", false, "Drag start X, px"),
-                prop("yStart", "integer", false, "Drag start Y, px"),
-                prop("xEnd", "integer", false, "Drag end X, px"),
-                prop("yEnd", "integer", false, "Drag end Y, px"),
-                prop("button", "string", false, "left|right|middle", "left"),
-                prop("clicks", "number", false, "Scroll delta"),
-                prop("key", "string", false, "Key name"),
-                prop("holdSeconds", "number", false, "Hold seconds"),
-                prop("keys", "string", false, "Key combo"),
-                prop("text", "string", false, "Input text"),
-                prop("pressEnter", "boolean", false, "Submit text", false)));
-        t.add(ToolGroup.GUI.definition("Read or operate screen.",
-                prop("compact", "boolean", false, "Text, type, index", false),
-                prop("target", "string", false, "Button text/class"),
-                prop("text", "string", false, "List entry substring")));
-        for (ToolGroup group : ToolGroup.values()) group.addAliases(t);
-        return t;
-    }
 
     private JsonObject callTool(String name, JsonObject args) {
         JsonObject res = new JsonObject();
@@ -425,7 +290,7 @@ public final class McpServer {
                 content.add(text(GSON.toJson(unknown)));
                 return res;
             }
-            name = resolveToolName(name, args);
+            name = ToolCatalog.resolveToolName(name, args);
             switch (name) {
                 case "script/eval" -> {
                     String code = required(args, "code");
@@ -831,45 +696,5 @@ public final class McpServer {
             throw new IllegalArgumentException("missing required parameter '" + name + "'");
         }
         return value.getAsString();
-    }
-
-    private static JsonObject tool(String name, String desc, JsonObject inputSchema) {
-        JsonObject o = new JsonObject();
-        o.addProperty("name", name);
-        o.addProperty("description", desc);
-        o.add("inputSchema", inputSchema);
-        return o;
-    }
-
-    private record PropSpec(String name, String type, boolean req, String desc, Object defaultValue) {}
-
-    private static PropSpec prop(String name, String type, boolean req) {
-        return prop(name, type, req, "");
-    }
-
-    private static PropSpec prop(String name, String type, boolean req, String desc) {
-        return prop(name, type, req, desc, null);
-    }
-
-    private static PropSpec prop(String name, String type, boolean req, String desc, Object defaultValue) {
-        return new PropSpec(name, type, req, desc, defaultValue);
-    }
-
-    private static JsonObject schema(PropSpec... specs) {
-        JsonObject s = new JsonObject();
-        s.addProperty("type", "object");
-        JsonObject props = new JsonObject();
-        JsonArray req = new JsonArray();
-        for (PropSpec sp : specs) {
-            JsonObject p = new JsonObject();
-            p.addProperty("type", sp.type);
-            if (!sp.desc.isEmpty()) p.addProperty("description", sp.desc);
-            if (sp.defaultValue != null) p.add("default", GSON.toJsonTree(sp.defaultValue));
-            props.add(sp.name, p);
-            if (sp.req) req.add(sp.name);
-        }
-        if (!props.entrySet().isEmpty()) s.add("properties", props);
-        if (req.size() > 0) s.add("required", req);
-        return s;
     }
 }

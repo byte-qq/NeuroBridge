@@ -95,8 +95,8 @@ const SCENARIO = [
     ['baritone/status', {}],
     ['script/status', {}],
     ['world/snapshot', {}],
-    ['gui/enumerateWidgets', {}],
-    ['gui/enumerateWidgets', { compact: true }, 'gui/enumerateWidgets (compact)'],
+    ['gui', { action: 'enumerateWidgets' }],
+    ['gui', { action: 'enumerateWidgets', compact: true }, 'gui (compact)'],
     ['gui/screenshot', { maxWidth: 960 }],
     ['inv/furnaceStatus', {}]
 ];
