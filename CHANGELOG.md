@@ -13,6 +13,20 @@ Nothing an agent could do disappeared, only the second name for it: a call to an
 `unknown_tool` and suggests the grouped tool. The catalog also has a guard now - a unit test fails the
 build if it grows past 7 000 characters, repeats a name or brings an alias back.
 
+Measured in tokens, before client-side prompt caching:
+
+| Cost | 2.3.0 | 2.5.0 | Saved |
+|---|---:|---:|---:|
+| Tool catalog, every request | 3 029 | 1 650 | -45% |
+| Status poll: health + combat/status + world/snapshot | 772 | ~355 | -54% |
+| The same poll as one `status` call | 772 | 74 | -90% |
+| Screenshot | 727 | 307 | -58% |
+| One turn: catalog plus one poll | 3 801 | 2 005 | -47% |
+| 30-turn session, estimate | ~517k | ~243k | -53% |
+
+The catalog and screenshot figures come from the build and from area arithmetic; the polling figures
+come from a live client. The session estimate assumes one poll per turn and one screenshot every five.
+
 ### Removed
 
 - The sixteen legacy tool names are gone: `combat/on`, `combat/off`, `baritone/stop`, `baritone/pause`,
