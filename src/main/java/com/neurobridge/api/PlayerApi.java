@@ -32,6 +32,7 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.chunk.ChunkStatus;
@@ -77,7 +78,7 @@ public final class PlayerApi {
             "getArmor", "getPlayerArmor", "getXpLevel", "getEffects",
             "getAttackCooldown", "getReachDistance",
             // Visibility & reach
-            "canReach", "canSeeBlock",
+            "canReach", "canSeeBlock", "canInteract",
             // Chat & commands
             "chat", "sendChat", "command",
             // Interactions & survival actions
@@ -491,6 +492,27 @@ public final class PlayerApi {
 
     private record BlockTrace(BlockHitResult hit, Obstruction obstruction) {}
 
+    private record BlockAccess(String reason, BlockHitResult hit, Obstruction obstruction) {}
+
+    private static BlockAccess blockAccess(BlockPos pos) {
+        String ready = blockStatus(pos);
+        if (!ready.isEmpty()) return new BlockAccess(ready, null, null);
+        BlockTrace traced = traceBlock(pos);
+        if (traced.hit() != null) {
+            return new BlockAccess(withinReach(traced.hit().getLocation()) ? OK : OUT_OF_REACH, traced.hit(), null);
+        }
+        if (!withinReach(Vec3.atCenterOf(pos))) return new BlockAccess(OUT_OF_REACH, null, null);
+        return new BlockAccess(BLOCKED, null, traced.obstruction());
+    }
+
+    public static Scriptable canInteract(Context cx, Scriptable self, Object[] args, Function fn) {
+        BlockPos pos = position(args);
+        if (pos == null) return result(cx, self, INVALID_ARGUMENT);
+        BlockAccess access = ScriptEngine.submitToGameThread(() -> blockAccess(pos));
+        if (access.obstruction() == null) return result(cx, self, access.reason());
+        return result(cx, self, access.reason(), "blockedBy", serializeObstruction(cx, self, access.obstruction()));
+    }
+
     private static BlockTrace traceBlock(BlockPos pos) {
         Vec3 eye = MC.player.getEyePosition();
         BlockHitResult distant = null;
@@ -656,15 +678,11 @@ public final class PlayerApi {
         BlockPos pos = position(args);
         if (pos == null) return result(cx, self, INVALID_ARGUMENT);
         return finishInteraction(cx, self, ScriptEngine.submitToGameThread(() -> {
-            String ready = blockStatus(pos);
-            if (!ready.isEmpty()) return InteractionAttempt.rejected(ready);
-            BlockTrace traced = traceBlock(pos);
-            BlockHitResult hit = traced.hit();
-            if (hit == null) {
-                if (!withinReach(Vec3.atCenterOf(pos))) return InteractionAttempt.rejected(OUT_OF_REACH);
-                return new InteractionAttempt(null, null, null, BLOCKED, traced.obstruction());
+            BlockAccess access = blockAccess(pos);
+            if (!access.reason().isEmpty()) {
+                return new InteractionAttempt(null, null, null, access.reason(), access.obstruction());
             }
-            if (!withinReach(hit.getLocation())) return InteractionAttempt.rejected(OUT_OF_REACH);
+            BlockHitResult hit = access.hit();
             BlockPos next = pos.relative(hit.getDirection());
             if (!chunkLoaded(next)) return InteractionAttempt.rejected(CHUNK_NOT_LOADED);
             InteractionState before = InteractionState.capture(pos, next);
@@ -1124,19 +1142,41 @@ public final class PlayerApi {
         if (!NeuroConfig.get().allowPlace) return result(cx, self, CONFIG_DISABLED);
         BlockPos target = position(args);
         if (target == null) return result(cx, self, INVALID_ARGUMENT);
-        return place(cx, self, target, optionalHotbarSlot(args, 3));
+        if (args.length <= 3 || args[3] == null || Undefined.isUndefined(args[3])) return place(cx, self, target, -1);
+        if (args[3] instanceof CharSequence itemId) {
+            Item item = registeredItem(itemId);
+            if (item == null) return result(cx, self, UNKNOWN_ID, "detail", "Unknown item id: " + itemId);
+            return finishPlacement(cx, self, ScriptEngine.submitToGameThread(() -> startPlacement(target, -1, item)));
+        }
+        int slot = optionalHotbarSlot(args, 3);
+        if (slot == -2) return result(cx, self, INVALID_ARGUMENT, "detail", "Expected an item id or hotbar slot 0..8");
+        return place(cx, self, target, slot);
     }
 
-    private record PlacementAttempt(PlayerSession session, BlockPos target, BlockState before, Block expected, String reason) {
+    private static Item registeredItem(CharSequence itemId) {
+        ResourceLocation id = ResourceLocation.tryParse(BlockIds.normalize(itemId.toString()));
+        return id == null ? null : BuiltInRegistries.ITEM.getOptional(id).orElse(null);
+    }
+
+    private record PlacementAttempt(PlayerSession session, BlockPos target, BlockState before, Block expected,
+                                    String reason, String detail) {
         static PlacementAttempt rejected(String reason) {
-            return new PlacementAttempt(null, null, null, null, reason);
+            return rejected(reason, null);
+        }
+
+        static PlacementAttempt rejected(String reason, String detail) {
+            return new PlacementAttempt(null, null, null, null, reason, detail);
         }
     }
 
     private static Scriptable place(Context cx, Scriptable scope, BlockPos target, int slot) {
         if (!NeuroConfig.get().allowPlace) return result(cx, scope, CONFIG_DISABLED);
         if (slot == -2) return result(cx, scope, INVALID_ARGUMENT);
-        PlacementAttempt attempt = ScriptEngine.submitToGameThread(() -> startPlacement(target, slot));
+        return finishPlacement(cx, scope, ScriptEngine.submitToGameThread(() -> startPlacement(target, slot, null)));
+    }
+
+    private static Scriptable finishPlacement(Context cx, Scriptable scope, PlacementAttempt attempt) {
+        if (attempt.detail() != null) return result(cx, scope, attempt.reason(), "detail", attempt.detail());
         if (!attempt.reason.isEmpty()) return result(cx, scope, attempt.reason);
 
         ScriptEngine.waitTicks(2);
@@ -1155,11 +1195,25 @@ public final class PlayerApi {
         return result(cx, scope, NOT_VERIFIED);
     }
 
-    private static PlacementAttempt startPlacement(BlockPos target, int slot) {
+    private static int placementItemSlot(Inventory inventory, Item item) {
+        if (inventory.getSelected().is(item)) return inventory.selected;
+        for (int slot = 0; slot < 36; slot++) {
+            if (inventory.getItem(slot).is(item)) return slot;
+        }
+        return -1;
+    }
+
+    private static PlacementAttempt startPlacement(BlockPos target, int slot, Item requested) {
         if (!inWorld()) return PlacementAttempt.rejected(NO_WORLD);
         if (target != null && !chunkLoaded(target)) return PlacementAttempt.rejected(CHUNK_NOT_LOADED);
         if (MC.player.isSpectator()) return PlacementAttempt.rejected(BLOCKED);
-        ItemStack selected = slot >= 0 ? MC.player.getInventory().getItem(slot) : MC.player.getMainHandItem();
+        Inventory inventory = MC.player.getInventory();
+        if (requested != null) {
+            if (!(requested instanceof BlockItem)) return PlacementAttempt.rejected(BLOCKED, "Item is not a placeable block");
+            slot = placementItemSlot(inventory, requested);
+            if (slot < 0) return PlacementAttempt.rejected(BLOCKED, "Item is absent from the inventory");
+        }
+        ItemStack selected = slot >= 0 ? inventory.getItem(slot) : MC.player.getMainHandItem();
         if (!(selected.getItem() instanceof BlockItem item)) return PlacementAttempt.rejected(BLOCKED);
 
         BlockHitResult hit;
@@ -1186,11 +1240,22 @@ public final class PlayerApi {
             return PlacementAttempt.rejected(BLOCKED);
         }
         BlockState before = MC.level.getBlockState(actualTarget);
-        if (slot >= 0) MC.player.getInventory().selected = slot;
+        if (slot >= 9) {
+            var menu = MC.player.inventoryMenu;
+            if (MC.player.containerMenu != menu || MC.screen != null || !menu.getCarried().isEmpty()) {
+                return PlacementAttempt.rejected(BLOCKED, "Close the open screen and clear the cursor before moving the item");
+            }
+            ItemStack expected = selected.copy();
+            int hotbar = inventory.getSuitableHotbarSlot();
+            MC.gameMode.handleInventoryMouseClick(menu.containerId, slot, hotbar, ClickType.SWAP, MC.player);
+            if (!ItemStack.matches(expected, inventory.getItem(hotbar))) return PlacementAttempt.rejected(NOT_VERIFIED);
+            slot = hotbar;
+        }
+        if (slot >= 0) inventory.selected = slot;
         var use = MC.gameMode.useItemOn(MC.player, InteractionHand.MAIN_HAND, hit);
         if (use == InteractionResult.FAIL) return PlacementAttempt.rejected(BLOCKED);
         if (use.shouldSwing()) MC.player.swing(InteractionHand.MAIN_HAND);
-        return new PlacementAttempt(PlayerSession.capture(), actualTarget, before, item.getBlock(), OK);
+        return new PlacementAttempt(PlayerSession.capture(), actualTarget, before, item.getBlock(), OK, null);
     }
 
     private static BlockHitResult supportFace(BlockPos target) {
