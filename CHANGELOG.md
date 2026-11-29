@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 2.2.1
+
+A patch about the guard's own feet. Baritone keeps its routes off lava and cliffs, but the guard
+pauses it during a fight and drives the player in straight lines - so it now looks one step ahead
+before it moves, and refuses a step it cannot survive.
 
 ### Fixed
 
