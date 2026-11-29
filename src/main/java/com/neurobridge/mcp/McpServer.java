@@ -4,6 +4,7 @@ import com.google.gson.*;
 import com.mojang.logging.LogUtils;
 import com.neurobridge.NeuroBridgeMod;
 import com.neurobridge.api.GuiApi;
+import com.neurobridge.api.DayCycle;
 import com.neurobridge.combat.CombatGuard;
 import com.neurobridge.config.NeuroConfig;
 import com.neurobridge.control.InputInjector;
@@ -325,7 +326,8 @@ public final class McpServer {
                 prop("z", "integer", "Target block Z", true),
                 prop("radius", "integer", "Arrival radius in blocks (default 2)", false),
                 prop("timeoutSeconds", "number", "Give up after this long (default 60; must stay below mcpEvalTimeoutSeconds)", false),
-                prop("stallSeconds", "number", "Fail if the player stops moving for this long (default 5; 0 disables)", false))));
+                prop("stallSeconds", "number", "Fail if the player stops moving for this long (default 5; 0 disables)", false),
+                prop("keepRunning", "boolean", "Start the path and return immediately (default false)", false))));
         t.add(tool("baritone/status", "Report Baritone mode, state, current process (and whether it paused itself), ETA, and the last warning or error.", schema(prop("_", "string", "Unused", false))));
         t.add(tool("baritone/stop", "Cancel active Baritone pathing.", schema(prop("_", "string", "Unused", false))));
         t.add(tool("baritone/command", "Run any Baritone verb, including ones with no verifiable end (mine, farm, explore, build, tunnel, follow, ...). Returns {ok, reason, detail, accepted, active, etaSeconds}. ok means a process took control within a few ticks, never that the task finished.", schema(
@@ -537,6 +539,7 @@ public final class McpServer {
                     int radius = args.has("radius") ? args.get("radius").getAsInt() : 2;
                     double timeoutSec = args.has("timeoutSeconds") ? args.get("timeoutSeconds").getAsDouble() : 60.0;
                     double stallSec = args.has("stallSeconds") ? args.get("stallSeconds").getAsDouble() : 5.0;
+                    boolean keepRunning = args.has("keepRunning") && args.get("keepRunning").getAsBoolean();
                     if (radius < 0) throw new IllegalArgumentException("radius must be 0 or greater.");
                     if (timeoutSec < 1 || timeoutSec > 600) {
                         throw new IllegalArgumentException("timeoutSeconds must be between 1 and 600.");
@@ -554,7 +557,7 @@ public final class McpServer {
                             "JSON.stringify((function(){"
                                     + "if (br.mode() === \"none\") return {ok:false, reason:\"baritone_unavailable\", detail:\"Baritone is not installed\", elapsedMs:0};"
                                     + "if (!br.gotoNear(" + x + ", " + y + ", " + z + ", " + radius + ")) return {ok:false, reason:\"baritone_not_started\", detail:\"pathing did not start\", elapsedMs:0};"
-                                    + "return br.waitUntil(" + timeoutSec + ", " + stallSec + ");"
+                                    + (keepRunning ? "return {ok:true, reason:\"started\", stopped:false};" : "var result = br.waitUntil(" + timeoutSec + ", " + stallSec + "); if (!result.ok) { br.cancel(); result.stopped = br.isIdle(); } return result;")
                                     + "})())");
                     content.add(text(out));
                 }
@@ -657,7 +660,15 @@ public final class McpServer {
             content.add(text(GSON.toJson(invalid)));
         } catch (Exception e) {
             isError = true;
-            content.add(text("Error: " + (e.getMessage() != null ? e.getMessage() : e.toString())));
+            var failure = com.neurobridge.api.ApiFailure.find(e);
+            if (failure == null) content.add(text("Error: " + (e.getMessage() != null ? e.getMessage() : e.toString())));
+            else {
+                JsonObject result = new JsonObject();
+                result.addProperty("ok", false);
+                result.addProperty("reason", failure.reason());
+                result.addProperty("detail", failure.getMessage());
+                content.add(text(GSON.toJson(result)));
+            }
         }
 
         res.add("content", content);
@@ -711,7 +722,7 @@ public final class McpServer {
             h.addProperty("scriptRunning", ScriptEngine.get().isRunning());
             if (mc.player != null && mc.level != null) {
                 h.addProperty("hp", mc.player.getHealth());
-                h.addProperty("isDay", mc.level.isDay());
+                h.addProperty("isDay", DayCycle.isDay(mc.level.getDayTime()));
                 h.addProperty("dayTime", mc.level.getDayTime() % 24000L);
             }
             return GSON.toJson(h);

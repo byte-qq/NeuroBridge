@@ -1,6 +1,8 @@
 package com.neurobridge.api;
 
 import java.util.Locale;
+import java.util.List;
+import java.util.Arrays;
 
 /**
  * Block registry id normalisation.
@@ -12,6 +14,11 @@ import java.util.Locale;
 public final class BlockIds {
 
     private BlockIds() {}
+
+    static List<String> parse(List<String> values) {
+        return values.stream().flatMap(value -> Arrays.stream(value.split(",")))
+                .map(String::trim).filter(value -> !value.isEmpty()).map(BlockIds::normalize).distinct().toList();
+    }
 
     /**
      * Turns user supplied shorthand into a registry id.

@@ -34,6 +34,8 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.BucketItem;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.ClipContext;
@@ -101,7 +103,7 @@ public final class PlayerApi {
     }
 
     private static LocalPlayer requirePlayer() {
-        if (MC.player == null || MC.level == null) throw new ApiRead.Unavailable("No world loaded");
+        if (MC.player == null || MC.level == null) throw new ApiFailure("no_world", "No world loaded");
         return MC.player;
     }
 
@@ -488,7 +490,7 @@ public final class PlayerApi {
 
     private static void requireChunk(BlockPos pos) {
         requirePlayer();
-        if (!chunkLoaded(pos)) throw new ApiRead.Unavailable("Chunk not loaded at " + pos.toShortString());
+        if (!chunkLoaded(pos)) throw new ApiFailure("chunk_not_loaded", "Chunk not loaded at " + pos.toShortString());
     }
 
     private static BlockHitResult trace(Vec3 eye, Vec3 target) {
@@ -691,6 +693,7 @@ public final class PlayerApi {
         BlockPos pos = position(args);
         if (pos == null) return result(cx, self, INVALID_ARGUMENT);
         return finishInteraction(cx, self, ScriptEngine.submitToGameThread(() -> {
+            if (inWorld() && MC.player.getMainHandItem().getItem() instanceof BucketItem) return useBucketAt(pos);
             BlockAccess access = blockAccess(pos);
             if (!access.reason().isEmpty()) {
                 return new InteractionAttempt(null, null, null, access.reason(), access.obstruction());
@@ -706,7 +709,30 @@ public final class PlayerApi {
         }));
     }
 
+    private static InteractionAttempt useBucketAt(BlockPos target) {
+        if (!chunkLoaded(target)) return InteractionAttempt.rejected(CHUNK_NOT_LOADED);
+        Vec3 eye = MC.player.getEyePosition();
+        Vec3 center = Vec3.atCenterOf(target);
+        if (!withinReach(center)) return InteractionAttempt.rejected(OUT_OF_REACH);
+        boolean empty = MC.player.getMainHandItem().is(Items.BUCKET);
+        BlockHitResult hit = MC.level.clip(new ClipContext(eye, center, ClipContext.Block.OUTLINE,
+                empty ? ClipContext.Fluid.SOURCE_ONLY : ClipContext.Fluid.NONE, MC.player));
+        if (hit.getType() != HitResult.Type.BLOCK || !hit.getBlockPos().equals(target)) return InteractionAttempt.rejected(BLOCKED);
+        aimAt(MC.player, center);
+        return useBucketHit(hit);
+    }
+
+    private static InteractionAttempt useBucketHit(BlockHitResult hit) {
+        BlockPos pos = hit.getBlockPos();
+        BlockPos next = pos.relative(hit.getDirection());
+        if (!chunkLoaded(pos) || !chunkLoaded(next)) return InteractionAttempt.rejected(CHUNK_NOT_LOADED);
+        InteractionState before = InteractionState.capture(pos, next);
+        InteractionResult interaction = MC.gameMode.useItem(MC.player, InteractionHand.MAIN_HAND);
+        if (interaction == InteractionResult.FAIL || interaction == InteractionResult.PASS) return InteractionAttempt.rejected(BLOCKED);
+        return new InteractionAttempt(before, hit, next, OK);
+    }
     private static Scriptable finishInteraction(Context cx, Scriptable scope, InteractionAttempt attempt) {
+        if ("bucket_aim".equals(attempt.reason)) return result(cx, scope, BLOCKED, "detail", "Aim at a fluid source or a block");
         if (attempt.obstruction() != null) {
             Scriptable detail = cx.newObject(scope);
             detail.put(cx, "obstructedBy", detail, serializeObstruction(cx, scope, attempt.obstruction()));
@@ -758,6 +784,15 @@ public final class PlayerApi {
                 if (sneak) {
                     PlayerController.get().setSneak(true);
                     MC.player.setShiftKeyDown(true);
+                }
+                if (MC.player.getMainHandItem().getItem() instanceof BucketItem) {
+                    Vec3 eye = MC.player.getEyePosition();
+                    Vec3 end = eye.add(MC.player.getViewVector(1.0f).scale(MC.gameMode.getPickRange()));
+                    boolean empty = MC.player.getMainHandItem().is(Items.BUCKET);
+                    BlockHitResult hit = MC.level.clip(new ClipContext(eye, end, ClipContext.Block.OUTLINE,
+                            empty ? ClipContext.Fluid.SOURCE_ONLY : ClipContext.Fluid.NONE, MC.player));
+                    if (hit.getType() != HitResult.Type.BLOCK) return InteractionAttempt.rejected("bucket_aim");
+                    return useBucketHit(hit);
                 }
                 InteractionState before = InteractionState.capture(null, null);
                 var interaction = MC.gameMode.useItem(MC.player, InteractionHand.MAIN_HAND);
@@ -1078,6 +1113,7 @@ public final class PlayerApi {
 
 
     public static Scriptable breakBlock(Context cx, Scriptable self, Object[] args, Function fn) {
+        if (args.length > 0) return result(cx, self, INVALID_ARGUMENT, "detail", "Use breakBlockAt(x, y, z) for coordinates");
         return breakTarget(cx, self, () -> MC.hitResult instanceof BlockHitResult hit && hit.getType() == HitResult.Type.BLOCK
                 ? hit.getBlockPos() : null, -1);
     }
@@ -1115,6 +1151,14 @@ public final class PlayerApi {
                 return BreakAttempt.rejected(BLOCKED);
             }
             BlockHitResult hit = hitOnBlock(pos);
+            if (hit == null && state.getCollisionShape(MC.level, pos).isEmpty()) {
+                Vec3 center = Vec3.atCenterOf(pos);
+                BlockHitResult sight = trace(MC.player.getEyePosition(), center);
+                if (sight.getType() == HitResult.Type.MISS && withinReach(center)) {
+                    aimAt(MC.player, center);
+                    hit = new BlockHitResult(center, sight.getDirection(), pos, false);
+                }
+            }
             if (hit == null) return BreakAttempt.rejected(withinReach(Vec3.atCenterOf(pos)) ? BLOCKED : OUT_OF_REACH);
             if (!withinReach(hit.getLocation())) return BreakAttempt.rejected(OUT_OF_REACH);
             if (minDur >= 0) InventoryApi.selectBestToolInternal(pos, minDur);
@@ -1130,7 +1174,7 @@ public final class PlayerApi {
                     if (!attempt.session.current()) return NO_WORLD;
                     if (!chunkLoaded(attempt.pos)) return CHUNK_NOT_LOADED;
                     if (!NeuroConfig.get().allowBreak) return CONFIG_DISABLED;
-                    if (!MC.level.getBlockState(attempt.pos).is(attempt.block) && !pendingBlockUpdate(attempt.pos)) return OK;
+                    if (MC.level.getBlockState(attempt.pos).isAir() && !pendingBlockUpdate(attempt.pos)) return OK;
                     return MC.player.canReach(attempt.pos, 0) ? NOT_VERIFIED : OUT_OF_REACH;
                 });
                 if (!NOT_VERIFIED.equals(observed)) return result(cx, scope, observed);

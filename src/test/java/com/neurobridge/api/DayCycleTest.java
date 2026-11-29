@@ -6,6 +6,16 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class DayCycleTest {
     @Test
+    void clearSkyDarkeningAtNoonAndMidnight() {
+        // Vanilla: the sun term is clamped to its shoulder values, so noon is full light, midnight
+        // is full dark, and the shoulders sit at 5 of 11 rather than somewhere in between.
+        assertEquals(0, DayCycle.skyDarkening(0.0f, 0, 0));
+        assertEquals(11, DayCycle.skyDarkening(0.5f, 0, 0));
+        assertEquals(5, DayCycle.skyDarkening(0.25f, 0, 0));
+        assertEquals(5, DayCycle.skyDarkening(0.75f, 0, 0));
+    }
+
+    @Test
     void phasesChangeAtDuskNightDawnAndMidnightOfTheCounter() {
         assertEquals("day", DayCycle.phase(11_999));
         assertEquals("sunset", DayCycle.phase(12_000));
@@ -13,6 +23,15 @@ class DayCycleTest {
         assertEquals("sunrise", DayCycle.phase(23_000));
         assertEquals("day", DayCycle.phase(24_000));
         assertEquals("sunrise", DayCycle.phase(-1));
+    }
+
+    @Test
+    void dayMatchesSnapshotPhaseAtBoundaries() {
+        for (long time : new long[]{0, 6_000, 12_000, 12_541, 18_000, 23_999}) {
+            assertEquals("day".equals(DayCycle.phase(time)), DayCycle.isDay(time));
+        }
+        assertTrue(DayCycle.isDay(6_000));
+        assertFalse(DayCycle.isDay(18_000));
     }
 
     @Test

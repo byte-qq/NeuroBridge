@@ -64,18 +64,18 @@ Every mutating call returns `{ok, reason, ...}`. `ok` is `true` on success and `
 | `config_disabled` | Disabled in `config/neurobridge.json` |
 | `timeout` | Started, but no effect was observed before the deadline |
 | `not_verified` | The effect could not be confirmed and may still have happened |
-| `invalid_argument` | Wrong argument type or value, including the bare slot numbers that menu actions refuse |
+| `invalid_argument` | Wrong argument type or value when an action returns a result |
 
-Reads do not return a result object. They throw `Error` and end the message with the same code in parentheses, such as `Chunk not loaded at 12, 64, -3 (chunk_not_loaded)`. Wrap a read in `try` only if the script can keep going without it.
+Reads return their usual value on success. Expected failures return `{ok:false, reason, detail}`; check `result.ok === false` before treating an object as a successful read. Malformed calls and programming errors can still throw.
 
 - `mc.player` and `mc.world` cover player actions and world queries. Use `br.gotoNear()` and `br.waitUntil()` for navigation, `br.version()` for the installed Baritone mod version, and `br.mode()` for `"native"`, `"chat_fallback"`, or `"none"`. MCP clients can discover tools with `tools/list`.
-  - **Read-fail policy (`mc.world` / `mc.inv`):** reading methods throw an `Error` instead of returning `"minecraft:air"`, `0`, `false`, or `[]` when no world is loaded, when a queried chunk is not loaded, or when a block/tag ID is unknown (e.g. `mc.world.findBlocks("diamn_ore")`). The message ends with the code in parentheses; see [Result objects](#result-objects).
+  - **Read-fail policy (`mc.world` / `mc.inv`):** missing worlds or chunks and unknown block/tag IDs return `{ok:false, reason, detail}` rather than an invented value; see [Result objects](#result-objects).
   - `mc.world.findBlocks()`, `findBlocksByTag()`, `findBeds()`, and `findContainers()` return `{blocks, truncated, effectiveRadius, radiusTruncated, scanLimitHit, unloadedChunks}`.
 - `mc.inv` separates **player Inventory indices (`0..40`: `0..8` hotbar, `9..35` main, `36..39` armor, `40` offhand)** from **open AbstractContainerMenu indices (`0..N`)**:
   - `mc.inv.findSlot(query)` and `mc.inv.findSlots(query)` return `{inv, menu, container: "player"}` (or `null` / `[]`). Legacy numeric lookups remain available via `mc.inv.findSlotIndex(query)` and `mc.inv.findSlotsIndices(query)`.
   - Item stack objects from `mc.inv` expose `damage`, `maxDamage`, and `durabilityLeft` (replacing the misnamed `durability` / `maxDurability` fields).
   - Convert between spaces with `mc.inv.toMenuSlot(invSlot)` and `mc.inv.toInventorySlot(menuSlot)`. `mc.inv.getContainerSize()` counts only external container slots; `mc.inv.getMenuSize()` returns all slots in the active menu.
-  - Menu actions (`clickMenuSlot`, `moveMenuSlot`, `swapSlots`, `quickMove`, `dropSlot`, and aliases `clickSlot`, `moveSlot`, `moveItem`) reject bare numeric arguments so a player inventory index can never silently click a chest or crafting slot — pass a slot object from `findSlot()` / `getContainerItem()` or `{menu: index}` (e.g. `{menu: mc.inv.toMenuSlot(12)}`).
+  - Menu actions (`clickMenuSlot`, `moveMenuSlot`, `swapSlots`, `quickMove`, `dropSlot`, and aliases `clickSlot`, `moveSlot`, `moveItem`) reject bare numeric arguments with a programming error so a player inventory index can never silently click a chest or crafting slot — pass a slot object from `findSlot()` / `getContainerItem()` or `{menu: index}` (e.g. `{menu: mc.inv.toMenuSlot(12)}`).
   - Mutating contract actions return `{ok, reason, ...}` using the codes listed in [Result objects](#result-objects):
     - `mc.inv.refillSlot(slot, item?)` returns `{ok, reason, slot, id?, count?, detail?}` after verifying the slot updated.
     - `mc.inv.craftGrid(recipe, repeat?)` (and `craft`) returns `{ok, reason, crafted, detail?}`.
@@ -215,7 +215,7 @@ save the config.
 | `gui.clickElement`, `clickButton`, `selectListItem` | Observed GUI change or row selection. Button matches include `widget`, list matches include `text` and `index` |
 | `gui.click`, `pressKey`, `hotkey`, `typeText`, `pasteText`, `scroll`, `mouseDrag` | Observed GUI, selection, or inventory change after injecting input |
 
-Player position, look, status, and reach/visibility reads return their usual values in a loaded world. They throw `Error("No world loaded")` outside a world. Block reach and visibility reads also throw if the target chunk is unloaded. `mc.gui.getTitle()`, `getScreenClass()`, and `getElements()` throw when there is no screen. `mc.gui.isOpen()` can be used to check first.
+Player and world reads return their usual values when available, and an error result when the world or target chunk is unavailable. `mc.gui.getTitle()`, `getScreenClass()`, and `getElements()` return a `blocked` result without a screen; `mc.gui.isOpen()` can be used to check first.
 
 The MCP tools `gui/openInventory`, `gui/close`, `gui/clickButton`, and `gui/selectListItem` return the same action objects. `gui/enumerateWidgets` requires an open screen.
 
@@ -246,16 +246,16 @@ mc.log(JSON.stringify({
 }));
 ```
 
-**Read state without inventing it.** A read throws when the world or chunk is gone, so a script that continues afterwards has to catch.
+**Read state without inventing it.** Check for an error result before using a read value.
 
 ```js
 var report = { world: false, position: null, error: null };
-try {
-  var p = mc.player.getPos();
+var p = mc.player.getPos();
+if (p && p.ok === false) {
+  report.error = p.detail;
+} else {
   report.world = true;
   report.position = { x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z) };
-} catch (e) {
-  report.error = e.message; // "No world loaded"; block reads add "(chunk_not_loaded)"
 }
 mc.log(JSON.stringify(report));
 ```

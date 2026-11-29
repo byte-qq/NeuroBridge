@@ -61,8 +61,17 @@ public final class GuiApi {
     }
 
     private static Screen requireScreen() {
-        if (MC.screen == null) throw new ApiRead.Unavailable("No GUI screen open");
+        if (MC.screen == null) throw new ApiFailure("blocked", "No GUI screen open");
         return MC.screen;
+    }
+
+    /**
+     * True when the open screen is the pause menu and the window does not have focus. Vanilla
+     * re-opens that menu on the next tick in that state, so a click on it cannot stick; other
+     * screens - chests, the inventory, the crafting table - work without focus and are left alone.
+     */
+    private static boolean unfocusedPause() {
+        return MC.screen instanceof PauseScreen && !MC.isWindowActive();
     }
 
     public static boolean isOpen(Context cx, Scriptable self, Object[] args, Function fn) {
@@ -134,12 +143,20 @@ public final class GuiApi {
     }
 
     public static JsonObject closeScreen() {
-        String status = ScriptEngine.submitToGameThread(() -> {
+        boolean blocked = ScriptEngine.submitToGameThread(() -> {
+            if (MC.screen instanceof PauseScreen && !MC.isWindowActive()) return true;
             if (MC.screen instanceof AbstractContainerScreen<?> && MC.player != null) MC.player.closeContainer();
             if (MC.screen != null) MC.setScreen(null);
-            return verified(MC.screen == null);
+            return false;
         });
-        return jsonResult(status);
+        if (blocked) {
+            JsonObject result = jsonResult(BLOCKED);
+            result.addProperty("detail", "window is not focused; the pause menu reopens");
+            return result;
+        }
+        // Only a caller off the game thread can wait; a script closing its own screen cannot.
+        if (!MC.isSameThread()) ScriptEngine.waitTicks(1);
+        return jsonResult(ScriptEngine.submitToGameThread(() -> verified(MC.screen == null)));
     }
 
     public static Scriptable pauseGame(Context cx, Scriptable self, Object[] args, Function fn) {
@@ -262,7 +279,7 @@ public final class GuiApi {
         int index = ((Number) args[0]).intValue();
         int button = mouseButton(cx, args, 1);
         ClickAttempt attempt = ScriptEngine.submitToGameThread(() -> {
-            if (MC.screen == null) return ClickAttempt.rejected(BLOCKED);
+            if (MC.screen == null || unfocusedPause()) return ClickAttempt.rejected(BLOCKED);
             JsonArray entries = describeElements();
             if (index < 0 || index >= entries.size()) return ClickAttempt.rejected(INVALID_ARGUMENT);
             JsonObject entry = entries.get(index).getAsJsonObject();
@@ -351,7 +368,7 @@ public final class GuiApi {
         if (target == null || target.isBlank()) return jsonResult(INVALID_ARGUMENT);
         String needle = target.toLowerCase(Locale.ROOT);
         ClickAttempt attempt = ScriptEngine.submitToGameThread(() -> {
-            if (MC.screen == null) return ClickAttempt.rejected(BLOCKED);
+            if (MC.screen == null || unfocusedPause()) return ClickAttempt.rejected(BLOCKED);
             AbstractWidget widget = findWidget(MC.screen.children(), needle);
             if (widget == null) return ClickAttempt.rejected(UNKNOWN_ID);
             JsonObject info = widgetToJson(widget, false);

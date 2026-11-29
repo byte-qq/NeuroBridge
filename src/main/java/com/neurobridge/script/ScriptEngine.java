@@ -118,11 +118,32 @@ public final class ScriptEngine {
         }
     }
 
+    private static final class ResultFunction extends FunctionObject {
+        ResultFunction(String name, Method method, Scriptable target, Context cx) {
+            super(name, method, target, cx);
+        }
+
+        @Override
+        public Object call(Context cx, Scriptable scope, Scriptable self, Object[] args) {
+            try {
+                return super.call(cx, scope, self, args);
+            } catch (RuntimeException error) {
+                com.neurobridge.api.ApiFailure failure = com.neurobridge.api.ApiFailure.find(error);
+                if (failure == null) throw error;
+                Scriptable result = cx.newObject(scope);
+                result.put(cx, "ok", result, false);
+                result.put(cx, "reason", result, failure.reason());
+                result.put(cx, "detail", result, failure.getMessage());
+                return result;
+            }
+        }
+    }
+
     private static void bindFunctions(Context cx, ScriptableObject target, List<String> names, Class<?> owner) {
         for (String name : names) {
             try {
                 Method m = owner.getMethod(name, Context.class, Scriptable.class, Object[].class, Function.class);
-                target.put(cx, name, target, new FunctionObject(name, m, target, cx));
+                target.put(cx, name, target, new ResultFunction(name, m, target, cx));
             } catch (NoSuchMethodException e) {
                 LOGGER.warn("Missing JS method {}.{}: {}", owner.getSimpleName(), name, e.getMessage());
             }

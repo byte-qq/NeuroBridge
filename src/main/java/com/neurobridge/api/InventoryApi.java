@@ -381,7 +381,7 @@ public final class InventoryApi {
 
     private static void requirePlayer() {
         if (MC.player == null) {
-            throw new IllegalStateException("No player/world loaded (no_world)");
+            throw new ApiFailure("no_world", "No player or world loaded");
         }
     }
 
@@ -616,7 +616,7 @@ public final class InventoryApi {
         int minDur = args.length > 3 ? ((Number) args[3]).intValue() : 5;
         return ScriptEngine.submitToGameThread(() -> {
             if (MC.player == null || MC.level == null) {
-                throw new IllegalStateException("No world loaded (no_world)");
+                throw new ApiFailure("no_world", "No world loaded");
             }
             return selectBestToolInternal(new BlockPos(x, y, z), minDur);
         });
@@ -923,7 +923,7 @@ public final class InventoryApi {
 
     private static void requireNoCreativePicker(AbstractContainerMenu menu) {
         if (isCreativePicker(menu)) {
-            throw new IllegalStateException("Cannot click slots while creative picker is open; use creativeGive/creativeClear");
+            throw new ApiFailure("blocked", "Cannot click slots while creative picker is open; use creativeGive/creativeClear");
         }
     }
 
@@ -1752,9 +1752,9 @@ public final class InventoryApi {
 
     public static Scriptable furnaceStatus(Context cx, Scriptable scope, Object[] args, Function fn) {
         return ApiRead.read(cx, () -> {
-            if (MC.player == null || MC.level == null) throw new ApiRead.Unavailable("No world loaded (no_world)");
+            if (MC.player == null || MC.level == null) return ActionResult.result(cx, scope, ActionResult.NO_WORLD, "detail", "No world loaded");
             if (!(activeMenu() instanceof AbstractFurnaceMenu menu)) {
-                throw new ApiRead.Unavailable("Open a furnace first (blocked)");
+                return ActionResult.result(cx, scope, ActionResult.BLOCKED, "detail", "Open a furnace first");
             }
             Scriptable status = cx.newObject(scope);
             putFurnaceStack(cx, scope, status, menu, "input", AbstractFurnaceMenu.INGREDIENT_SLOT);
@@ -1911,9 +1911,10 @@ public final class InventoryApi {
     public static Scriptable furnaceTake(Context cx, Scriptable scope, Object[] args, Function fn) {
         FurnaceOutput output = ScriptEngine.submitToGameThread(() -> {
             if (MC.player == null || MC.level == null || MC.gameMode == null) return new FurnaceOutput(null, ItemStack.EMPTY, 0, ActionResult.NO_WORLD);
-            if (!(activeMenu() instanceof AbstractFurnaceMenu menu) || !menu.getCarried().isEmpty()) {
+            if (!(activeMenu() instanceof AbstractFurnaceMenu menu)) {
                 return new FurnaceOutput(null, ItemStack.EMPTY, 0, ActionResult.BLOCKED);
             }
+            if (!menu.getCarried().isEmpty()) return new FurnaceOutput(menu, ItemStack.EMPTY, 0, ActionResult.BLOCKED);
             ItemStack stack = menu.getSlot(AbstractFurnaceMenu.RESULT_SLOT).getItem().copy();
             if (stack.isEmpty()) return new FurnaceOutput(menu, stack, 0, ActionResult.OK);
             int before = countPlayerItems(stack);
@@ -1921,7 +1922,7 @@ public final class InventoryApi {
             MC.gameMode.handleInventoryMouseClick(menu.containerId, AbstractFurnaceMenu.RESULT_SLOT, 0, ClickType.QUICK_MOVE, MC.player);
             return new FurnaceOutput(menu, stack, before, ActionResult.OK);
         });
-        if (!output.reason().isEmpty() || output.stack().isEmpty()) return ActionResult.result(cx, scope, output.reason(), "taken", 0);
+        if (!output.reason().isEmpty() || output.stack().isEmpty()) return ActionResult.result(cx, scope, output.reason(), "taken", 0, "detail", ActionResult.BLOCKED.equals(output.reason()) ? (output.menu() == null ? "Open a furnace first" : "Clear the cursor or make room in inventory") : "");
         ScriptEngine.waitTicks(1);
         int taken = ScriptEngine.submitToGameThread(() -> activeMenu() != output.menu() ? 0 : countPlayerItems(output.stack()) - output.before());
         return ActionResult.result(cx, scope, ActionResult.verified(taken > 0), "taken", Math.max(0, taken), "id", itemId(output.stack()));

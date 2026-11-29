@@ -20,17 +20,7 @@ public final class PlayerController {
     /** Squared max distance to a breaking target; past this we stop instead of mining air. */
     private static final double BREAK_REACH_SQR = 36.0;
 
-    private volatile boolean forward;
-    private volatile boolean backward;
-    private volatile boolean left;
-    private volatile boolean right;
-    private volatile boolean jumpOnce;
-    private volatile boolean jumpHold;
-    private volatile boolean sneakHold;
-    private volatile boolean sprinting;
-
-    private volatile Float targetYaw;
-    private volatile Float targetPitch;
+    private final MovementState movement = new MovementState();
 
     private volatile BlockPos breakingPos;
     private volatile Direction breakingDir;
@@ -57,30 +47,38 @@ public final class PlayerController {
         }
     }
 
-    public boolean isForward() { return forward; }
-    public boolean isBackward() { return backward; }
-    public boolean isLeft() { return left; }
-    public boolean isRight() { return right; }
-    public boolean isJumpHold() { return jumpHold || jumpOnce; }
-    public boolean isSneakHold() { return sneakHold; }
-    public boolean isSprinting() { return sprinting; }
-
-    public void setForward(boolean v) { if (v) requireWorld(); this.forward = v; }
-    public void setBackward(boolean v) { if (v) requireWorld(); this.backward = v; }
-    public void setLeft(boolean v) { if (v) requireWorld(); this.left = v; }
-    public void setRight(boolean v) { if (v) requireWorld(); this.right = v; }
-    public void setJumpOnce() { requireWorld(); this.jumpOnce = true; }
-    public void setJumpHold(boolean v) { if (v) requireWorld(); this.jumpHold = v; }
-    public void setSneak(boolean v) { if (v) requireWorld(); this.sneakHold = v; }
-    public void setSprinting(boolean v) { if (v) requireWorld(); this.sprinting = v; }
-
-    public void setLook(float yaw, float pitch) {
-        this.targetYaw = yaw;
-        this.targetPitch = pitch;
+    public MovementState.Snapshot snapshotMovement() {
+        return movement.snapshot();
     }
 
-    public void setYaw(float yaw) { this.targetYaw = yaw; }
-    public void setPitch(float pitch) { this.targetPitch = pitch; }
+    public void restoreMovement(MovementState.Snapshot state) {
+        movement.restore(state);
+    }
+
+    public boolean isForward() { return movement.forward; }
+    public boolean isBackward() { return movement.backward; }
+    public boolean isLeft() { return movement.left; }
+    public boolean isRight() { return movement.right; }
+    public boolean isJumpHold() { return movement.jumpHold || movement.jumpOnce; }
+    public boolean isSneakHold() { return movement.sneakHold; }
+    public boolean isSprinting() { return movement.sprinting; }
+
+    public void setForward(boolean v) { if (v) requireWorld(); movement.forward = v; }
+    public void setBackward(boolean v) { if (v) requireWorld(); movement.backward = v; }
+    public void setLeft(boolean v) { if (v) requireWorld(); movement.left = v; }
+    public void setRight(boolean v) { if (v) requireWorld(); movement.right = v; }
+    public void setJumpOnce() { requireWorld(); movement.jumpOnce = true; }
+    public void setJumpHold(boolean v) { if (v) requireWorld(); movement.jumpHold = v; }
+    public void setSneak(boolean v) { if (v) requireWorld(); movement.sneakHold = v; }
+    public void setSprinting(boolean v) { if (v) requireWorld(); movement.sprinting = v; }
+
+    public void setLook(float yaw, float pitch) {
+        movement.targetYaw = yaw;
+        movement.targetPitch = pitch;
+    }
+
+    public void setYaw(float yaw) { movement.targetYaw = yaw; }
+    public void setPitch(float pitch) { movement.targetPitch = pitch; }
 
     public void startBreaking(BlockPos pos, Direction dir) {
         requireWorld();
@@ -112,13 +110,22 @@ public final class PlayerController {
         this.useJustStopped = true;
     }
 
+    public void releaseUseItemNow() {
+        this.usingItem = false;
+        this.useJustStarted = false;
+        this.useJustStopped = false;
+        Minecraft mc = Minecraft.getInstance();
+        mc.options.keyUse.setDown(false);
+        if (mc.player != null && mc.gameMode != null) mc.gameMode.releaseUsingItem(mc.player);
+    }
+
     public boolean hasActiveMovement() {
-        return forward || backward || left || right || jumpOnce || jumpHold || sneakHold || sprinting;
+        return movement.forward || movement.backward || movement.left || movement.right || movement.jumpOnce || movement.jumpHold || movement.sneakHold || movement.sprinting;
     }
 
     private boolean hasActiveState() {
         return hasActiveMovement() || this.breaking || this.usingItem
-                || this.targetYaw != null || this.targetPitch != null;
+                || movement.targetYaw != null || movement.targetPitch != null;
     }
 
     public void ensureBotInput() {
@@ -139,12 +146,12 @@ public final class PlayerController {
     }
 
     public void stopAll() {
-        this.forward = this.backward = this.left = this.right = false;
-        this.jumpOnce = this.jumpHold = false;
-        this.sneakHold = false;
-        this.sprinting = false;
-        this.targetYaw = null;
-        this.targetPitch = null;
+        movement.forward = movement.backward = movement.left = movement.right = false;
+        movement.jumpOnce = movement.jumpHold = false;
+        movement.sneakHold = false;
+        movement.sprinting = false;
+        movement.targetYaw = null;
+        movement.targetPitch = null;
         this.useJustStarted = false;
         stopBreaking();
         if (this.usingItem) {
@@ -176,27 +183,27 @@ public final class PlayerController {
 
         if (hasActiveMovement()) {
             ensureBotInput();
-            player.setSprinting(this.sprinting && this.forward);
-            player.setShiftKeyDown(this.sneakHold);
-            if (this.jumpOnce) {
+            player.setSprinting(movement.sprinting && movement.forward);
+            player.setShiftKeyDown(movement.sneakHold);
+            if (movement.jumpOnce) {
                 if (player.onGround()) {
                     player.jumpFromGround();
                 }
-                this.jumpOnce = false;
+                movement.jumpOnce = false;
             }
         } else if (player.input instanceof BotInput) {
             restoreOriginalInput();
         }
 
-        if (this.targetYaw != null) {
-            player.setYRot(this.targetYaw);
-            player.yHeadRot = this.targetYaw;
-            this.targetYaw = null;
+        if (movement.targetYaw != null) {
+            player.setYRot(movement.targetYaw);
+            player.yHeadRot = movement.targetYaw;
+            movement.targetYaw = null;
         }
-        if (this.targetPitch != null) {
-            float p = Math.max(-90.0F, Math.min(90.0F, this.targetPitch));
+        if (movement.targetPitch != null) {
+            float p = Math.max(-90.0F, Math.min(90.0F, movement.targetPitch));
             player.setXRot(p);
-            this.targetPitch = null;
+            movement.targetPitch = null;
         }
 
         if (this.breaking && this.breakingPos != null && mc.gameMode != null) {

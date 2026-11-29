@@ -5,12 +5,16 @@ import com.google.gson.JsonObject;
 import com.mojang.logging.LogUtils;
 import com.neurobridge.config.NeuroConfig;
 import com.neurobridge.control.PlayerController;
+import com.neurobridge.control.MovementState;
 import com.neurobridge.script.BaritoneBridge;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.entity.ai.attributes.AttributeModifier;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Mob;
@@ -83,6 +87,11 @@ public final class CombatGuard {
     private long lastThreatMs = 0L;
     private long cooldownUntilMs = 0L;
     private boolean baritonePaused = false;
+    private Object observedWorld;
+    private Object observedPlayer;
+    private MovementState.Snapshot savedMovement;
+    private int slotBeforeCombat = -1;
+    private String chosenWeapon = "";
     private volatile int kills = 0;
     private volatile int dodges = 0;
     private volatile int projectiles = 0;
@@ -90,6 +99,7 @@ public final class CombatGuard {
     private volatile List<CombatPolicy.Threat> lastThreats = List.of();
     private long manualCombatUntilMs = 0L;
     private long eatingSinceMs = 0L;
+    private int slotBeforeEating = -1;
     private long lastEatMs = 0L;
     private long dodgeUntilMs = 0L;
     private boolean strafeRight = false;
@@ -121,15 +131,15 @@ public final class CombatGuard {
         return !"off".equalsIgnoreCase(NeuroConfig.get().combatMode);
     }
 
-    public void onClientTick() {
+    public void onClientTick(boolean scriptRunning) {
         try {
-            tick();
+            tick(scriptRunning);
         } catch (Throwable failure) {
             fail(failure);
         }
     }
 
-    private void tick() {
+    private void tick(boolean scriptRunning) {
         Minecraft mc = Minecraft.getInstance();
         NeuroConfig config = NeuroConfig.get();
         long now = System.currentTimeMillis();
@@ -138,6 +148,9 @@ public final class CombatGuard {
             reset();
             return;
         }
+        if (observedWorld != null && (observedWorld != mc.level || observedPlayer != mc.player)) reset();
+        observedWorld = mc.level;
+        observedPlayer = mc.player;
         if (!isEnabled()) {
             standDown("disabled");
             return;
@@ -170,7 +183,8 @@ public final class CombatGuard {
 
         if (decision.action() == CombatPolicy.Action.IDLE) {
             if (state != State.IDLE && now - lastThreatMs >= DISENGAGE_QUIET_MS) standDown("clear");
-            if (state == State.IDLE) tickRecovery(mc, now);
+            if (state == State.IDLE && !scriptRunning) tickRecovery(mc, now);
+            else if (scriptRunning) stopEating();
             return;
         }
 
@@ -530,7 +544,11 @@ public final class CombatGuard {
         if (mc.player.isUsingItem()) return;
         if (now - lastEatMs < 4000L) return;
         int slot = foodSlot(mc);
-        if (slot < 0) return;
+        if (slot < 0) {
+            refillFood(mc);
+            return;
+        }
+        slotBeforeEating = mc.player.getInventory().selected;
         mc.player.getInventory().selected = slot;
         PlayerController.get().startUseItem();
         eatingSinceMs = now;
@@ -545,17 +563,42 @@ public final class CombatGuard {
         return -1;
     }
 
+    private static void refillFood(Minecraft mc) {
+        if (mc.gameMode == null || mc.player.containerMenu != mc.player.inventoryMenu || !mc.player.canEat(false)) return;
+        var inventory = mc.player.getInventory();
+        int destination = -1;
+        for (int slot = 0; slot < 9; slot++) {
+            if (inventory.getItem(slot).isEmpty()) { destination = slot; break; }
+        }
+        if (destination < 0) destination = (inventory.selected + 1) % 9;
+        for (int slot = 9; slot < 36; slot++) {
+            var stack = inventory.getItem(slot);
+            if (!stack.isEmpty() && stack.isEdible()) {
+                mc.gameMode.handleInventoryMouseClick(mc.player.inventoryMenu.containerId, slot, destination,
+                        net.minecraft.world.inventory.ClickType.SWAP, mc.player);
+                return;
+            }
+        }
+    }
+
     private void stopEating() {
         if (eatingSinceMs == 0L) return;
         eatingSinceMs = 0L;
-        PlayerController.get().stopUseItem();
+        PlayerController.get().releaseUseItemNow();
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player != null && slotBeforeEating >= 0) mc.player.getInventory().selected = slotBeforeEating;
+        slotBeforeEating = -1;
     }
 
     private void begin(State next, CombatPolicy.Threat threat, long now, String message) {
+        if (state == State.IDLE) {
+            savedMovement = PlayerController.get().snapshotMovement();
+            engagedSinceMs = now;
+            chooseWeapon(Minecraft.getInstance());
+        }
         state = next;
         targetId = threat.id();
         targetType = threat.type();
-        engagedSinceMs = now;
         lastThreatMs = now;
         PlayerController.get().stopAll();
         if (!baritonePaused && BaritoneBridge.isActiveInternal()) {
@@ -566,6 +609,31 @@ public final class CombatGuard {
         recordEvent(message);
     }
 
+    private void chooseWeapon(Minecraft mc) {
+        var player = mc.player;
+        slotBeforeCombat = player.getInventory().selected;
+        chosenWeapon = BuiltInRegistries.ITEM.getKey(player.getMainHandItem().getItem()).toString();
+        if (player.isUsingItem() || player.swinging) return;
+        double[] damage = new double[9];
+        for (int i = 0; i < damage.length; i++) {
+            var modifiers = player.getInventory().getItem(i).getAttributeModifiers(EquipmentSlot.MAINHAND).get(Attributes.ATTACK_DAMAGE);
+            double base = player.getAttributeBaseValue(Attributes.ATTACK_DAMAGE);
+            for (AttributeModifier modifier : modifiers) if (modifier.getOperation() == AttributeModifier.Operation.ADDITION) base += modifier.getAmount();
+            double total = base;
+            for (AttributeModifier modifier : modifiers) if (modifier.getOperation() == AttributeModifier.Operation.MULTIPLY_BASE) total += base * modifier.getAmount();
+            for (AttributeModifier modifier : modifiers) if (modifier.getOperation() == AttributeModifier.Operation.MULTIPLY_TOTAL) total *= 1 + modifier.getAmount();
+            damage[i] = total;
+        }
+        player.getInventory().selected = WeaponChoice.best(damage, slotBeforeCombat);
+        chosenWeapon = BuiltInRegistries.ITEM.getKey(player.getMainHandItem().getItem()).toString();
+    }
+
+    private void restoreWeapon() {
+        Minecraft mc = Minecraft.getInstance();
+        if (slotBeforeCombat >= 0 && mc.player != null) mc.player.getInventory().selected = slotBeforeCombat;
+        slotBeforeCombat = -1;
+        chosenWeapon = "";
+    }
     private void targetLost(String reason) {
         targetId = -1;
         targetType = "";
@@ -581,6 +649,7 @@ public final class CombatGuard {
     private void standDown(String reason) {
         stopEating();
         releaseShield();
+        restoreWeapon();
         projectiles = 0;
         if (state == State.IDLE && !baritonePaused) return;
         boolean wasActive = state != State.IDLE;
@@ -588,6 +657,8 @@ public final class CombatGuard {
         targetId = -1;
         targetType = "";
         PlayerController.get().stopAll();
+        if (savedMovement != null) PlayerController.get().restoreMovement(savedMovement);
+        savedMovement = null;
         if (baritonePaused) {
             baritonePaused = false;
             BaritoneBridge.resumeTaskQuiet();
@@ -596,6 +667,12 @@ public final class CombatGuard {
     }
 
     private void reset() {
+        observedWorld = null;
+        observedPlayer = null;
+        slotBeforeEating = -1;
+        slotBeforeCombat = -1;
+        chosenWeapon = "";
+        savedMovement = null;
         stopEating();
         releaseShield();
         hurtStampKnown = false;
@@ -617,6 +694,8 @@ public final class CombatGuard {
     private void fail(Throwable failure) {
         lastError = failure.getClass().getSimpleName()
                 + (failure.getMessage() == null ? "" : ": " + failure.getMessage());
+        restoreWeapon();
+        savedMovement = null;
         LOGGER.error("Combat guard failed and released control", failure);
         state = State.ERROR;
         targetId = -1;
@@ -737,6 +816,7 @@ public final class CombatGuard {
         JsonObject out = new JsonObject();
         out.addProperty("mode", NeuroConfig.get().combatMode);
         out.addProperty("state", state.name().toLowerCase(Locale.ROOT));
+        if (!chosenWeapon.isEmpty()) out.addProperty("weapon", chosenWeapon);
         if (targetId >= 0) {
             out.addProperty("targetId", targetId);
             out.addProperty("targetType", targetType);
