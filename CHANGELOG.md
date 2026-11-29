@@ -14,7 +14,9 @@
 
 ### Changed
 
+- Expected read failures return `{ok:false, reason, detail}` instead of throwing; scripts should check the result before using it.
 - `baritone/goto` accepts `keepRunning` for a deliberate background path and reports whether a failed path stopped.
+
 ## 2.2.2
 
 A small release, mostly about saying things plainly. The documentation stops pretending Baritone is

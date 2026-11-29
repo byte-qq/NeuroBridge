@@ -381,7 +381,7 @@ public final class InventoryApi {
 
     private static void requirePlayer() {
         if (MC.player == null) {
-            throw new IllegalStateException("No player/world loaded (no_world)");
+            throw new ApiFailure("no_world", "No player or world loaded");
         }
     }
 
@@ -616,7 +616,7 @@ public final class InventoryApi {
         int minDur = args.length > 3 ? ((Number) args[3]).intValue() : 5;
         return ScriptEngine.submitToGameThread(() -> {
             if (MC.player == null || MC.level == null) {
-                throw new IllegalStateException("No world loaded (no_world)");
+                throw new ApiFailure("no_world", "No world loaded");
             }
             return selectBestToolInternal(new BlockPos(x, y, z), minDur);
         });
@@ -923,7 +923,7 @@ public final class InventoryApi {
 
     private static void requireNoCreativePicker(AbstractContainerMenu menu) {
         if (isCreativePicker(menu)) {
-            throw new IllegalStateException("Cannot click slots while creative picker is open; use creativeGive/creativeClear");
+            throw new ApiFailure("blocked", "Cannot click slots while creative picker is open; use creativeGive/creativeClear");
         }
     }
 

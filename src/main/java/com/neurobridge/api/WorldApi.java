@@ -85,48 +85,48 @@ public final class WorldApi {
 
     private static void requireWorld() {
         if (MC.level == null) {
-            throw new IllegalStateException("No world loaded (no_world)");
+            throw new ApiFailure("no_world", "No world loaded");
         }
     }
 
     private static void requirePlayerWorld() {
         if (MC.level == null || MC.player == null) {
-            throw new IllegalStateException("No world or player loaded (no_world)");
+            throw new ApiFailure("no_world", "No world or player loaded");
         }
     }
 
     private static void requireLoadedChunk(int x, int y, int z) {
         requireWorld();
         if (MC.level.getChunkSource().getChunk(x >> 4, z >> 4, ChunkStatus.FULL, false) == null) {
-            throw new IllegalStateException(String.format(Locale.ROOT,
-                    "Chunk not loaded at %d, %d, %d (chunk_not_loaded)", x, y, z));
+            throw new ApiFailure("chunk_not_loaded", String.format(Locale.ROOT,
+                    "Chunk not loaded at %d, %d, %d", x, y, z));
         }
     }
 
     private static Block resolveRegisteredBlock(String rawId) {
         if (rawId == null || rawId.isBlank()) {
-            throw new IllegalArgumentException("Unknown block id: <empty> (unknown_id)");
+            throw new ApiFailure("unknown_id", "Unknown block id: <empty>");
         }
         ResourceLocation id = ResourceLocation.tryParse(normalizeBlockFilter(rawId));
         Block block = id == null ? null : BuiltInRegistries.BLOCK.getOptional(id).orElse(null);
         if (block == null) {
-            throw new IllegalArgumentException("Unknown block id: " + rawId + " (unknown_id)");
+            throw new ApiFailure("unknown_id", "Unknown block id: " + rawId);
         }
         return block;
     }
 
     private static TagKey<Block> resolveBlockTag(String rawTag) {
         if (rawTag == null || rawTag.isBlank()) {
-            throw new IllegalArgumentException("Unknown block tag: <empty> (unknown_id)");
+            throw new ApiFailure("unknown_id", "Unknown block tag: <empty>");
         }
         String tagStr = rawTag.replace("#", "").trim().toLowerCase(Locale.ROOT);
         ResourceLocation rl = ResourceLocation.tryParse(tagStr.contains(":") ? tagStr : ("minecraft:" + tagStr));
         if (rl == null) {
-            throw new IllegalArgumentException("Invalid block tag: " + rawTag + " (unknown_id)");
+            throw new ApiFailure("unknown_id", "Invalid block tag: " + rawTag);
         }
         TagKey<Block> tag = TagKey.create(net.minecraft.core.registries.Registries.BLOCK, rl);
         if (BuiltInRegistries.BLOCK.getTag(tag).map(set -> set.size() == 0).orElse(true)) {
-            throw new IllegalArgumentException("Unknown block tag: " + rawTag + " (unknown_id)");
+            throw new ApiFailure("unknown_id", "Unknown block tag: " + rawTag);
         }
         return tag;
     }
@@ -350,7 +350,7 @@ public final class WorldApi {
 
     /**
      * Finds blocks matching {@code blockId} within {@code radius} (clamped to {@value #MAX_RADIUS}).
-     * Throws on unknown block id ({@code unknown_id}) or missing world ({@code no_world}).
+     * Returns an error result for an unknown block id or missing world.
      * Returns {@code {blocks, truncated, effectiveRadius, radiusTruncated, scanLimitHit, unloadedChunks}}.
      */
     public static Scriptable findBlocks(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
@@ -359,7 +359,7 @@ public final class WorldApi {
             for (int i = 0; i < array.getLength(); i++) rawIds.add(cx.toString(array.get(i, cx)));
         } else rawIds.add(cx.toString(args[0]));
         List<String> ids = BlockIds.parse(rawIds);
-        if (ids.isEmpty()) throw new IllegalArgumentException("Expected a block id");
+        if (ids.isEmpty()) throw new ApiFailure("invalid_argument", "Expected a block id");
         List<Block> blocks = ids.stream().map(WorldApi::resolveRegisteredBlock).toList();
         int radius = args.length > 1 ? ((Number) args[1]).intValue() : 16;
         int maxCount = args.length > 2 ? ((Number) args[2]).intValue() : 2000;
@@ -373,7 +373,7 @@ public final class WorldApi {
 
     /**
      * Finds blocks matching {@code blockTag} within {@code radius} (clamped to {@value #MAX_RADIUS}).
-     * Throws on unknown/invalid tag ({@code unknown_id}) or missing world ({@code no_world}).
+     * Returns an error result for an unknown/invalid tag or missing world.
      * Returns {@code {blocks, truncated, effectiveRadius, radiusTruncated, scanLimitHit, unloadedChunks}}.
      */
     public static Scriptable findBlocksByTag(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
@@ -455,7 +455,7 @@ public final class WorldApi {
         long dz = (long) z2 - (long) z1 + 1L;
         if (dx > MAX_BOX_VOLUME || dy > MAX_BOX_VOLUME || dz > MAX_BOX_VOLUME
                 || dx * dy > MAX_BOX_VOLUME || (dx * dy) * dz > MAX_BOX_VOLUME) {
-            throw new IllegalArgumentException(String.format(Locale.ROOT,
+            throw new ApiFailure("invalid_argument", String.format(Locale.ROOT,
                     "Box too large (%dx%dx%d): exceeds max volume of %d blocks",
                     dx, dy, dz, MAX_BOX_VOLUME));
         }
@@ -663,14 +663,14 @@ public final class WorldApi {
 
     public static boolean isSleepTime(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         return ApiRead.read(cx, () -> {
-            if (MC.level == null) throw new ApiRead.Unavailable("No world loaded (no_world)");
+            if (MC.level == null) throw new ApiFailure("no_world", "No world loaded");
             return DayCycle.isSleepTime(MC.level.getDayTime(), MC.level.isThundering());
         });
     }
 
     public static String getTimePhase(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         return ApiRead.read(cx, () -> {
-            if (MC.level == null) throw new ApiRead.Unavailable("No world loaded (no_world)");
+            if (MC.level == null) throw new ApiFailure("no_world", "No world loaded");
             return DayCycle.phase(MC.level.getDayTime());
         });
     }
@@ -729,7 +729,7 @@ public final class WorldApi {
     public static Scriptable getSnapshot(Context cx, Scriptable scope, Object[] args, Function fn) {
         return ApiRead.read(cx, () -> {
             if (MC.level == null || MC.player == null) {
-                throw new ApiRead.Unavailable("No world or player loaded (no_world)");
+                throw new ApiFailure("no_world", "No world or player loaded");
             }
             var player = MC.player;
             var level = MC.level;

@@ -103,7 +103,7 @@ public final class PlayerApi {
     }
 
     private static LocalPlayer requirePlayer() {
-        if (MC.player == null || MC.level == null) throw new ApiRead.Unavailable("No world loaded");
+        if (MC.player == null || MC.level == null) throw new ApiFailure("no_world", "No world loaded");
         return MC.player;
     }
 
@@ -490,7 +490,7 @@ public final class PlayerApi {
 
     private static void requireChunk(BlockPos pos) {
         requirePlayer();
-        if (!chunkLoaded(pos)) throw new ApiRead.Unavailable("Chunk not loaded at " + pos.toShortString());
+        if (!chunkLoaded(pos)) throw new ApiFailure("chunk_not_loaded", "Chunk not loaded at " + pos.toShortString());
     }
 
     private static BlockHitResult trace(Vec3 eye, Vec3 target) {

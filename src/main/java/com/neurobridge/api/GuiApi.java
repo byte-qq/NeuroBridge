@@ -61,7 +61,7 @@ public final class GuiApi {
     }
 
     private static Screen requireScreen() {
-        if (MC.screen == null) throw new ApiRead.Unavailable("No GUI screen open");
+        if (MC.screen == null) throw new ApiFailure("blocked", "No GUI screen open");
         return MC.screen;
     }
 

@@ -661,7 +661,15 @@ public final class McpServer {
             content.add(text(GSON.toJson(invalid)));
         } catch (Exception e) {
             isError = true;
-            content.add(text("Error: " + (e.getMessage() != null ? e.getMessage() : e.toString())));
+            var failure = com.neurobridge.api.ApiFailure.find(e);
+            if (failure == null) content.add(text("Error: " + (e.getMessage() != null ? e.getMessage() : e.toString())));
+            else {
+                JsonObject result = new JsonObject();
+                result.addProperty("ok", false);
+                result.addProperty("reason", failure.reason());
+                result.addProperty("detail", failure.getMessage());
+                content.add(text(GSON.toJson(result)));
+            }
         }
 
         res.add("content", content);
