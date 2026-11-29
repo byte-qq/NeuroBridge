@@ -1078,6 +1078,7 @@ public final class PlayerApi {
 
 
     public static Scriptable breakBlock(Context cx, Scriptable self, Object[] args, Function fn) {
+        if (args.length > 0) return result(cx, self, INVALID_ARGUMENT, "detail", "Use breakBlockAt(x, y, z) for coordinates");
         return breakTarget(cx, self, () -> MC.hitResult instanceof BlockHitResult hit && hit.getType() == HitResult.Type.BLOCK
                 ? hit.getBlockPos() : null, -1);
     }
@@ -1115,6 +1116,14 @@ public final class PlayerApi {
                 return BreakAttempt.rejected(BLOCKED);
             }
             BlockHitResult hit = hitOnBlock(pos);
+            if (hit == null && state.getCollisionShape(MC.level, pos).isEmpty()) {
+                Vec3 center = Vec3.atCenterOf(pos);
+                BlockHitResult sight = trace(MC.player.getEyePosition(), center);
+                if (sight.getType() == HitResult.Type.MISS && withinReach(center)) {
+                    aimAt(MC.player, center);
+                    hit = new BlockHitResult(center, sight.getDirection(), pos, false);
+                }
+            }
             if (hit == null) return BreakAttempt.rejected(withinReach(Vec3.atCenterOf(pos)) ? BLOCKED : OUT_OF_REACH);
             if (!withinReach(hit.getLocation())) return BreakAttempt.rejected(OUT_OF_REACH);
             if (minDur >= 0) InventoryApi.selectBestToolInternal(pos, minDur);
@@ -1130,7 +1139,7 @@ public final class PlayerApi {
                     if (!attempt.session.current()) return NO_WORLD;
                     if (!chunkLoaded(attempt.pos)) return CHUNK_NOT_LOADED;
                     if (!NeuroConfig.get().allowBreak) return CONFIG_DISABLED;
-                    if (!MC.level.getBlockState(attempt.pos).is(attempt.block) && !pendingBlockUpdate(attempt.pos)) return OK;
+                    if (MC.level.getBlockState(attempt.pos).isAir() && !pendingBlockUpdate(attempt.pos)) return OK;
                     return MC.player.canReach(attempt.pos, 0) ? NOT_VERIFIED : OUT_OF_REACH;
                 });
                 if (!NOT_VERIFIED.equals(observed)) return result(cx, scope, observed);
