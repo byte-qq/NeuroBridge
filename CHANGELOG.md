@@ -1,42 +1,45 @@
 # Changelog
 
-## Unreleased
+## 2.1.1
+
+A reporting release. `baritone/command` used to answer "accepted" for any command Baritone
+recognised, which is also what it answered when nothing started. It now waits five ticks,
+checks whether that command's process actually took control, and names the reason when it did
+not.
 
 ### Added
 
-- MCP `baritone/command` for every Baritone verb that has no verifiable end state (`mine`,
-  `farm`, `explore`, `build`, `tunnel`, `follow`, ...), plus `baritone/pause` and
-  `baritone/resume`.
-- MCP `baritone/watch`, which blocks until the running task stops, fails, pauses itself or the
-  timeout expires. `ended` is the honest answer to "it stopped": none of the open-ended verbs
-  can report success.
-- `br.commandReport(cmd)` and `br.statusReport()` expose the same reports to scripts as JSON
-  strings, and `br.watchReport(seconds)` is the blocking counterpart.
-- `br.mineReport`, `br.buildReport`, `br.farmReport`, `br.exploreReport`, `br.followReport` and
-  `br.tunnelReport` take the same arguments as the boolean task methods and return the report,
-  so a script no longer has to treat `true` as "maybe it worked".
+- `baritone/watch` waits for whatever is running (`mine`, `farm`, `explore`, `build`, `tunnel`,
+  `follow`) to stop, fail, pause itself or time out, and answers
+  `{ok, reason, detail, elapsedMs}`. `ended` means the process stopped, not that it succeeded:
+  these tasks have no success signal.
+- Scripts get the same reports without leaving JavaScript: `br.commandReport(cmd)`,
+  `br.statusReport()`, `br.watchReport(seconds)`, and `br.mineReport`, `br.buildReport`,
+  `br.farmReport`, `br.exploreReport`, `br.followReport`, `br.tunnelReport`, which take the
+  same arguments as the boolean task methods.
 
 ### Changed
 
-- `baritone/command` no longer stops at "accepted". It waits five ticks and reports whether a
-  process actually took control: `{ok, reason, detail, accepted, active, etaSeconds,
-  elapsedMs}`, with `unknown_command`, `not_started`, `baritone_error`,
-  `baritone_unavailable`, `baritone_reflection_error` or `not_verified` as failure codes.
-  `ok` still means "running", never "finished". Cancellation verbs succeed when Baritone ends
-  up idle.
+- `baritone/command` returns `{ok, reason, detail, accepted, active, processPaused,
+  etaSeconds, elapsedMs}`. `reason` is empty on success, otherwise `unknown_command`,
+  `not_started`, `baritone_error`, `baritone_paused`, `baritone_unavailable`,
+  `baritone_reflection_error` or `not_verified`. Cancellation verbs succeed when Baritone ends
+  up idle; verbs with no process (`set`, `help`, `waypoints`) succeed once accepted.
 - `baritone/status` reports `state`, `process`, `processPaused`, `lastWarning` and `lastError`
-  next to mode, activity and ETA, so an open-ended task can be watched instead of guessed at.
-- A task that pauses itself (the builder, when it runs out of materials) answers
-  `baritone_paused` instead of a false success; `baritone/command("resume")` restarts it.
-- Baritone warning detection now covers the give-up line of every open-ended verb, not only
-  pathing: `mine` ("No locations for ... known, cancelling", "Unable to find any path ..."),
-  `farm` ("Farm failed"), `explore` ("Failed"), and `build` ("Cannot find <file>",
-  "No schematic currently open", "Missing materials for at least:", "Unable to do it.
-  Pausing...", "Skipping layer that I cannot construct"). Success lines such as
-  "Done building" and "Explored all chunks" stay non-warnings.
-- `baritoneFailureTimeoutMs` (default 1000, `0` disables) writes NeuroBridge's value into
-  Baritone's `failureTimeoutMS` on startup and `/nb reload`. Baritone's two-second default
-  made a refusal take longer than a caller wants to wait; it remains configurable.
+  next to mode, activity and ETA.
+- A task that pauses itself is no longer reported as healthy. The builder says
+  `Unable to do it. Pausing...` when it cannot place the next block, and that now returns
+  `baritone_paused`; `baritone/command("resume")` restarts it.
+- Baritone's give-up lines are recognised for every open-ended verb, not only pathing:
+  `No locations ... known, cancelling` and `Unable to find any path ... canceling mine` for
+  mine, `Farm failed` for farm, `Failed` for explore, and `Cannot find <file>`,
+  `No schematic currently open`, `Missing materials for at least:`, `Skipping layer that I
+  cannot construct` for build. Success lines such as "Done building" and "Explored all chunks"
+  stay non-warnings.
+- Baritone's `failureTimeoutMS` is lowered from 2000 ms to 1000 ms, so an impossible request is
+  refused sooner instead of pathing on. `baritoneFailureTimeoutMs` in
+  `config/neurobridge.json` changes it, and `0` leaves Baritone's value alone; it is applied on
+  startup and on `/nb reload`.
 
 ## 2.1.0
 
