@@ -855,31 +855,44 @@ public final class PlayerApi {
 
 
     private record SleepOutcome(String reason, BlockPos bedPos, boolean slept, boolean day) {}
+    private record SleepStart(String reason, long dayTime) {
+        static SleepStart rejected(String reason) {
+            return new SleepStart(reason, 0);
+        }
+    }
+
+    private record SleepObservation(String reason, boolean sleeping, long dayTime) {}
 
     private static SleepOutcome sleepAtInternal(PlayerSession session, BlockPos bed) {
-        String started = ScriptEngine.submitToGameThread(() -> {
-            if (!session.current()) return NO_WORLD;
-            if (!chunkLoaded(bed)) return CHUNK_NOT_LOADED;
-            if (!(MC.level.getBlockState(bed).getBlock() instanceof BedBlock)) return BLOCKED;
+        SleepStart started = ScriptEngine.submitToGameThread(() -> {
+            if (!session.current()) return SleepStart.rejected(NO_WORLD);
+            if (!chunkLoaded(bed)) return SleepStart.rejected(CHUNK_NOT_LOADED);
+            if (!(MC.level.getBlockState(bed).getBlock() instanceof BedBlock)) return SleepStart.rejected(BLOCKED);
             BlockHitResult hit = hitOnBlock(bed);
-            if (hit == null) return MC.player.canReach(bed, 0) ? BLOCKED : OUT_OF_REACH;
-            if (!withinReach(hit.getLocation())) return OUT_OF_REACH;
-            return MC.gameMode.useItemOn(MC.player, InteractionHand.MAIN_HAND, hit) == InteractionResult.FAIL ? BLOCKED : OK;
+            if (hit == null) return SleepStart.rejected(MC.player.canReach(bed, 0) ? BLOCKED : OUT_OF_REACH);
+            if (!withinReach(hit.getLocation())) return SleepStart.rejected(OUT_OF_REACH);
+            long before = MC.level.getDayTime();
+            if (MC.gameMode.useItemOn(MC.player, InteractionHand.MAIN_HAND, hit) == InteractionResult.FAIL) {
+                return SleepStart.rejected(BLOCKED);
+            }
+            return new SleepStart(OK, before);
         });
-        if (!started.isEmpty()) return new SleepOutcome(started, bed, false, false);
+        if (!started.reason().isEmpty()) return new SleepOutcome(started.reason(), bed, false, false);
 
         boolean slept = false;
         for (int tick = 0; tick < 320; tick++) {
             ScriptEngine.waitTicks(1);
-            SleepOutcome observed = ScriptEngine.submitToGameThread(() -> {
-                if (!session.current()) return new SleepOutcome(NO_WORLD, bed, false, false);
-                if (!chunkLoaded(bed)) return new SleepOutcome(CHUNK_NOT_LOADED, bed, false, false);
-                return new SleepOutcome(OK, bed, MC.player.isSleeping(), MC.level.isDay() && !MC.level.isThundering());
+            SleepObservation observed = ScriptEngine.submitToGameThread(() -> {
+                if (!session.current()) return new SleepObservation(NO_WORLD, false, 0);
+                if (!chunkLoaded(bed)) return new SleepObservation(CHUNK_NOT_LOADED, false, 0);
+                return new SleepObservation(OK, MC.player.isSleeping(), MC.level.getDayTime());
             });
             if (!observed.reason.isEmpty()) return new SleepOutcome(observed.reason, bed, slept, false);
-            if (slept && !observed.slept) return new SleepOutcome(verified(observed.day), bed, true, observed.day);
-            slept |= observed.slept;
-            if (!slept && tick >= 29) return new SleepOutcome(NOT_VERIFIED, bed, false, observed.day);
+            if (slept && !observed.sleeping() && DayCycle.reachedMorning(started.dayTime(), observed.dayTime())) {
+                return new SleepOutcome(OK, bed, true, true);
+            }
+            slept |= observed.sleeping();
+            if (!slept && tick >= 29) return new SleepOutcome(NOT_VERIFIED, bed, false, false);
         }
         return new SleepOutcome(TIMEOUT, bed, slept, false);
     }

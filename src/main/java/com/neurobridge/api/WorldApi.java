@@ -64,7 +64,7 @@ public final class WorldApi {
             "isSafeStand",
             "rayTrace", "facingBlock", "facingEntity",
             "getNearbyEntities", "getNearbyPlayers", "getHostileMobs", "getDroppedItems",
-            "getDayTime", "getGameTime", "isDay", "isNight",
+            "getDayTime", "getGameTime", "isDay", "isNight", "isSleepTime", "getTimePhase",
             "isRaining", "isThundering", "getDimension", "getBiome", "getBiomeAt",
             "getLightLevel", "getDifficulty"
     );
@@ -649,6 +649,20 @@ public final class WorldApi {
         return ScriptEngine.submitToGameThread(() -> {
             requireWorld();
             return MC.level.isNight();
+        });
+    }
+
+    public static boolean isSleepTime(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+        return ApiRead.read(cx, () -> {
+            if (MC.level == null) throw new ApiRead.Unavailable("No world loaded (no_world)");
+            return DayCycle.isSleepTime(MC.level.getDayTime(), MC.level.isThundering());
+        });
+    }
+
+    public static String getTimePhase(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+        return ApiRead.read(cx, () -> {
+            if (MC.level == null) throw new ApiRead.Unavailable("No world loaded (no_world)");
+            return DayCycle.phase(MC.level.getDayTime());
         });
     }
 
