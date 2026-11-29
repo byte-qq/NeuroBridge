@@ -1,7 +1,11 @@
 # Changelog
 
-## Unreleased
+## 2.1.2
 
+A plumbing release, mostly about being interrupted politely. The MCP status and control tools no
+longer queue behind the script engine, so they answer while a `baritone/watch` is running; a tool
+call with a missing argument answers `invalid_argument` instead of a stack trace; and screenshots
+come back as MCP image blocks that clients render directly.
 ### Changed
 
 - `baritone/status`, `baritone/stop`, `baritone/pause` and `baritone/resume` answer straight from
