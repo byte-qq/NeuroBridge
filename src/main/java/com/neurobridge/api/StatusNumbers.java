@@ -8,6 +8,8 @@ public final class StatusNumbers {
 
     public static Number oneDecimal(double value) {
         if (!Double.isFinite(value)) return null;
-        return BigDecimal.valueOf(Math.round(value * 10), 1).stripTrailingZeros();
+        long tenths = Math.round(value * 10);
+        if (tenths % 10 == 0) return tenths / 10;
+        return BigDecimal.valueOf(tenths, 1);
     }
 }

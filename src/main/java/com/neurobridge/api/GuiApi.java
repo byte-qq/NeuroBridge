@@ -249,29 +249,7 @@ public final class GuiApi {
             requireScreen();
             return describeElements();
         });
-        return (Scriptable) toJs(cx, thisObj, elements);
-    }
-
-    private static Object toJs(Context cx, Scriptable scope, JsonElement entry) {
-        if (entry.isJsonNull()) return null;
-        if (entry.isJsonArray()) {
-            NativeArray array = (NativeArray) cx.newArray(scope, 0);
-            int index = 0;
-            for (JsonElement element : entry.getAsJsonArray()) {
-                array.put(cx, index++, array, toJs(cx, scope, element));
-            }
-            return array;
-        }
-        if (entry.isJsonObject()) {
-            Scriptable obj = cx.newObject(scope);
-            entry.getAsJsonObject().entrySet().forEach(property ->
-                    obj.put(cx, property.getKey(), obj, toJs(cx, scope, property.getValue())));
-            return obj;
-        }
-        var value = entry.getAsJsonPrimitive();
-        if (value.isBoolean()) return value.getAsBoolean();
-        if (value.isNumber()) return value.getAsDouble();
-        return value.getAsString();
+        return (Scriptable) ApiRead.toJs(cx, thisObj, elements);
     }
 
     public static Scriptable clickElement(Context cx, Scriptable self, Object[] args, Function fn) {

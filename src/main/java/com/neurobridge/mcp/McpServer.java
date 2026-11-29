@@ -1,6 +1,7 @@
 package com.neurobridge.mcp;
 
 import com.neurobridge.api.StatusNumbers;
+import com.neurobridge.api.WorldApi;
 
 import com.google.gson.*;
 import com.mojang.logging.LogUtils;
@@ -601,7 +602,7 @@ public final class McpServer {
                     content.add(text(GSON.toJson(report)));
                 }
                 case "world/snapshot" -> content.add(text(
-                        ScriptEngine.get().evalMcpSync("JSON.stringify(mc.world.getSnapshot())")));
+                        GSON.toJson(WorldApi.snapshotForMcp())));
                 case "inv/craftRecipe" -> {
                     String itemJson = GSON.toJson(required(args, "item"));
                     String countJs = args.has("count") ? String.valueOf(args.get("count").getAsInt()) : "null";
