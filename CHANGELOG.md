@@ -1,19 +1,37 @@
 # Changelog
 
-## Unreleased
+## 2.4.0
+
+This release is about what the agent pays before it does anything. A tool catalog arrives with every
+request, so its size is a tax on every turn: it is now 8 422 characters instead of 12 115, and a
+routine status read is 1 460 instead of 3 200. Nothing was taken away from the caller - the detail
+moved to the tools that ask for it, and the old tool names still answer.
+
+Measured on a live client with four hostiles and thirteen item types nearby.
 
 ### Changed
 
-- MCP tool definitions are smaller, so clients spend less context discovering tools.
-- Health reports a short guard summary. Detailed combat status keeps the latest three events.
-- World snapshots group passive mobs and inventory counts, show the closest hostiles, and round display positions and distances.
+- MCP tool definitions are smaller, so clients spend less context discovering tools. Defaults moved
+  into the schema instead of the prose, empty property lists are gone, and the placeholder "unused"
+  parameter disappeared from seventeen tools.
+- `health` reports a short guard summary (`mode`, `state`, `kills`, `threatCount`, `lastEvent`) and
+  leaves threat details to `combat/status`, which keeps the latest three events. Omitted boolean and
+  counter fields mean false or zero.
+- World snapshots group passive mobs by type, combine inventory stacks, show the five nearest
+  hostiles, and round display positions and distances. Empty arrays are omitted.
+- `baritone/status` rounds its ETA to one decimal.
 
 ### Added
 
-- Use `status` for a quick read on the player, nearby threats, inventory totals, and guard state.
-- GUI widget lists have an optional compact form for reading labels without coordinates.
-- Combat, Baritone, mouse and keyboard, and GUI controls have grouped tools. The previous tool names still work as aliases.
-- Unknown tool calls suggest up to three available names.
+- `status` is the quick read an agent asks for most: position, health, hunger, light, time, the three
+  nearest hostiles, inventory totals and the guard line, in about 300 characters.
+- GUI widget lists have an optional compact form (`compact: true`) that returns text, type and index
+  without coordinates; the full form still carries them.
+- Combat, Baritone, mouse and keyboard, and GUI controls are grouped into `combat`, `baritone/control`,
+  `simulate` and `gui` with an action or mode argument. The previous sixteen names still work as
+  aliases and return the same results.
+- A call to a tool that does not exist now answers `unknown_tool` with up to three suggested names
+  instead of a bare error.
 
 ## 2.3.0
 
