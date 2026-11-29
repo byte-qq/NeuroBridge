@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 2.2.2
+
+A small release, mostly about saying things plainly. The documentation stops pretending Baritone is
+optional, the guard can be switched from the chat line instead of a hand-edited JSON file, and the
+build no longer runs on deprecated GitHub Actions.
 
 ### Added
 
