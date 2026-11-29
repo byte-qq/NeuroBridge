@@ -35,7 +35,7 @@ public final class BaritoneBridge {
             "goal", "gotoNear", "waitUntil", "path", "mine", "follow", "farm", "explore",
             "build", "tunnel", "come", "axis", "thisWay", "surface",
             "stop", "cancel", "forceCancel", "pause", "resume",
-            "isActive", "isPaused", "paused",
+            "isActive", "isIdle", "isPaused", "paused",
             "command", "commandReport", "statusReport", "watchReport",
             "mineReport", "buildReport", "farmReport", "exploreReport", "followReport", "tunnelReport",
             "setting", "eta", "version"
@@ -633,6 +633,10 @@ public final class BaritoneBridge {
 
     public static boolean isActiveInternal() {
         return queryBaritoneState().state() == BaritoneState.ACTIVE;
+    }
+
+    public static boolean isIdle(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+        return queryBaritoneState().state() == BaritoneState.IDLE;
     }
 
     public static boolean isActive(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
