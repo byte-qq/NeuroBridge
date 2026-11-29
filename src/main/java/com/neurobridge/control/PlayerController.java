@@ -57,6 +57,25 @@ public final class PlayerController {
         }
     }
 
+    public record MovementSnapshot(boolean forward, boolean backward, boolean left, boolean right,
+                                   boolean jumpHold, boolean sneak, boolean sprinting, Float yaw, Float pitch) {}
+
+    public MovementSnapshot snapshotMovement() {
+        return new MovementSnapshot(forward, backward, left, right, jumpHold, sneakHold, sprinting, targetYaw, targetPitch);
+    }
+
+    public void restoreMovement(MovementSnapshot state) {
+        forward = state.forward();
+        backward = state.backward();
+        left = state.left();
+        right = state.right();
+        jumpHold = state.jumpHold();
+        sneakHold = state.sneak();
+        sprinting = state.sprinting();
+        targetYaw = state.yaw();
+        targetPitch = state.pitch();
+    }
+
     public boolean isForward() { return forward; }
     public boolean isBackward() { return backward; }
     public boolean isLeft() { return left; }

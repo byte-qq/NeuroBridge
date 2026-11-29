@@ -83,6 +83,7 @@ public final class CombatGuard {
     private long lastThreatMs = 0L;
     private long cooldownUntilMs = 0L;
     private boolean baritonePaused = false;
+    private PlayerController.MovementSnapshot savedMovement;
     private volatile int kills = 0;
     private volatile int dodges = 0;
     private volatile int projectiles = 0;
@@ -562,6 +563,7 @@ public final class CombatGuard {
     }
 
     private void begin(State next, CombatPolicy.Threat threat, long now, String message) {
+        if (state == State.IDLE) savedMovement = PlayerController.get().snapshotMovement();
         state = next;
         targetId = threat.id();
         targetType = threat.type();
@@ -598,6 +600,8 @@ public final class CombatGuard {
         targetId = -1;
         targetType = "";
         PlayerController.get().stopAll();
+        if (savedMovement != null) PlayerController.get().restoreMovement(savedMovement);
+        savedMovement = null;
         if (baritonePaused) {
             baritonePaused = false;
             BaritoneBridge.resumeTaskQuiet();
@@ -606,6 +610,7 @@ public final class CombatGuard {
     }
 
     private void reset() {
+        savedMovement = null;
         stopEating();
         releaseShield();
         hurtStampKnown = false;
@@ -627,6 +632,7 @@ public final class CombatGuard {
     private void fail(Throwable failure) {
         lastError = failure.getClass().getSimpleName()
                 + (failure.getMessage() == null ? "" : ": " + failure.getMessage());
+        savedMovement = null;
         LOGGER.error("Combat guard failed and released control", failure);
         state = State.ERROR;
         targetId = -1;
