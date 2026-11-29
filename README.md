@@ -73,9 +73,11 @@ Reads return their usual value on success. Expected failures return `{ok:false, 
 | MCP tool | Returns |
 | --- | --- |
 | `status` | Rounded player position and health, hunger, light, time, three nearest hostiles, inventory totals and guard mode/state/target. |
-| `world/snapshot` | Rounded player position and health, hunger, armor, light and time, nearby mobs, stations and combined inventory counts. |
+| `world/snapshot` | Rounded player position and health, hunger, armor, light and time, nearby mobs, stations and combined inventory counts. `lightLevel` already folds in sky and block light; the raw layers are not sent. |
 
 Use `status` for routine polling. `inventory.types` counts distinct item IDs and `inventory.count` counts individual items. `more` counts hostiles beyond the three shown.
+
+`script/status` returns `lastResult` cut to 400 characters: `lastResultTruncated` and `lastResultLength` say so, and `fullResult: true` returns it whole. Polling a script that logs a large object is otherwise the most expensive read in the toolset.
 
 | MCP tool | Arguments | Example arguments |
 | --- | --- | --- |
@@ -100,7 +102,7 @@ In MCP snapshots, `hostile` lists up to five nearest mobs within 16 blocks. `mor
     - `mc.inv.craftGrid(recipe, repeat?)` (and `craft`) returns `{ok, reason, crafted, detail?}`.
     - `mc.inv.depositItem()`, `mc.inv.withdrawItem()`, and `mc.inv.storeAllExcept()` return `{ok, moved, reason, detail?}`. Use `mc.inv.dropCarried()` instead of slot `-999`.
 - In creative mode, `mc.inv.creativeGive(id, count?, slot?)` sets up to `count` items in a slot. With no slot, it uses the first matching stack in the hotbar or main inventory, or the first empty slot if there is no match. `mc.inv.creativeClear(slot?)` clears one slot or the entire inventory. Player slot indices start at 0. `mc.gui.creativeSearch(query)` searches the open creative picker by name or registry ID.
-- JS exposes `mc.gui.screenshotBase64(maxWidth?, grid?)` for local capture. MCP tool `gui/screenshot` returns the PNG as a standard MCP `image` content block, plus a text block with image dimensions, source dimensions and horizontal `scale = sourceWidth / width`; pass `format: "base64"` for the pre-2.1.2 single JSON block. The image is sized to `maxWidth` (default 960, range 1–1920). Pass `grid: false` to hide the grid. Grid labels are framebuffer coordinates. For clicks, map image coordinates using `floor((x + 0.5) * inputWidth / width)` and `floor((y + 0.5) * inputHeight / height)`.
+- JS exposes `mc.gui.screenshotBase64(maxWidth?, grid?)` for local capture. MCP tool `gui/screenshot` returns the image as a standard MCP `image` content block, plus a text block with image dimensions, source dimensions and horizontal `scale = sourceWidth / width`; pass `format: "base64"` for the pre-2.1.2 single JSON block, or `format: "jpeg"` for a smaller payload. The image is the whole screen scaled to fit `maxWidth` × `maxHeight` (defaults 640 × 360, ranges 1–1920 and 1–1080) with the aspect ratio kept. A model pays for pixels, not bytes: 640×360 costs about a quarter of 960×540, and JPEG changes nothing in context. Pass `grid: false` to hide the grid. Grid labels are framebuffer coordinates. For clicks, map image coordinates using `floor((x + 0.5) * inputWidth / width)` and `floor((y + 0.5) * inputHeight / height)`.
 - Click, drag, and scroll use framebuffer pixels. Widget bounds include GUI coordinates (`guiX`, `guiY`, `width`, `height`) and framebuffer coordinates (`pxX`, `pxY`, `pxWidth`, `pxHeight`). Legacy `x` and `y` are GUI coordinates. In JS, `mc.gui.clickElement(index, button?)` clicks an entry from the current `mc.gui.getElements()` list.
 - Each script starts in a fresh Rhino scope. MCP `script/eval` uses `mcpEvalTimeoutSeconds` (default 120) from `config/neurobridge.json` and automatically aborts the run on timeout.
 - Only one script runs at a time, and a second call does not queue. It returns `{ok: false, reason: "engine_busy", running: {source, script, startedAtMs, elapsedMs, progress}, hint}`. Retry only after re-reading the world: a plan made before the previous script finished is usually stale, which is why the engine refuses instead of deferring it.

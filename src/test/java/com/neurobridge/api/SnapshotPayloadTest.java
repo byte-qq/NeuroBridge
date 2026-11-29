@@ -51,4 +51,18 @@ class SnapshotPayloadTest {
         assertEquals("bread", out.getAsJsonArray("inventory").get(0).getAsJsonObject().get("id").getAsString());
         assertEquals("food:bread", out.getAsJsonArray("inventory").get(1).getAsJsonObject().get("id").getAsString());
     }
+
+    @Test void rawLightLayersStayOutOfTheMcpSnapshot() {
+        JsonObject snapshot = JsonParser.parseString("""
+                {"pos":{"x":0,"y":64,"z":0},"hp":20,"lightLevel":4,
+                 "skyLight":15,"blockLight":0,"skyDarkening":11,
+                 "blocks":[],"passive":[],"hostile":[],"inventory":[]}
+                """).getAsJsonObject();
+
+        JsonObject out = SnapshotPayload.world(snapshot);
+        assertEquals(4, out.get("lightLevel").getAsInt());
+        assertFalse(out.has("skyLight"));
+        assertFalse(out.has("blockLight"));
+        assertFalse(out.has("skyDarkening"));
+    }
 }

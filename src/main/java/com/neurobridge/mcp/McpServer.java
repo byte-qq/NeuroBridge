@@ -13,6 +13,7 @@ import com.neurobridge.config.NeuroConfig;
 import com.neurobridge.control.InputInjector;
 import com.neurobridge.script.BaritoneBridge;
 import com.neurobridge.script.ScriptEngine;
+import com.neurobridge.script.ScriptPreview;
 import com.neurobridge.script.TelemetryTracker;
 import net.minecraft.client.Minecraft;
 import net.minecraftforge.fml.ModList;
@@ -305,7 +306,8 @@ public final class McpServer {
                     content.add(text(GSON.toJson(o)));
                 }
                 case "script/status" -> {
-                    content.add(text(GSON.toJson(buildStatusJson())));
+                    boolean fullResult = args.has("fullResult") && args.get("fullResult").getAsBoolean();
+                    content.add(text(GSON.toJson(buildStatusJson(fullResult))));
                 }
                 case "script/watch" -> {
                     double timeoutSec = args.has("timeoutSeconds") ? args.get("timeoutSeconds").getAsDouble() : 30.0;
@@ -318,7 +320,7 @@ public final class McpServer {
                             watchWarn,
                             watchDmg
                     );
-                    JsonObject o = buildStatusJson();
+                    JsonObject o = buildStatusJson(false);
                     o.addProperty("event", ev);
                     content.add(text(GSON.toJson(o)));
                 }
@@ -339,20 +341,29 @@ public final class McpServer {
                     }
                     boolean grid = !args.has("grid") || args.get("grid").getAsBoolean();
                     int maxWidth = ScreenshotCapture.DEFAULT_MAX_WIDTH;
+                    int maxHeight = ScreenshotCapture.DEFAULT_MAX_HEIGHT;
                     if (args.has("maxWidth")) {
                         maxWidth = args.get("maxWidth").getAsBigDecimal().intValueExact();
                         if (maxWidth < 1 || maxWidth > ScreenshotCapture.MAX_WIDTH) {
                             throw new IllegalArgumentException("maxWidth must be between 1 and 1920.");
                         }
                     }
-                    String format = args.has("format") ? required(args, "format") : "image";
-                    if (!format.equals("image") && !format.equals("base64")) {
-                        throw new IllegalArgumentException("format must be 'image' or 'base64'.");
+                    if (args.has("maxHeight")) {
+                        maxHeight = args.get("maxHeight").getAsBigDecimal().intValueExact();
+                        if (maxHeight < 1 || maxHeight > ScreenshotCapture.MAX_HEIGHT) {
+                            throw new IllegalArgumentException("maxHeight must be between 1 and 1080.");
+                        }
                     }
-                    ScreenshotCapture.Screenshot capture = screenshots.capture(maxWidth, grid);
-                    String encoded = Base64.getEncoder().encodeToString(capture.png());
+                    String format = args.has("format") ? required(args, "format") : "image";
+                    boolean jpeg = format.equals("jpeg");
+                    if (!format.equals("image") && !format.equals("base64") && !jpeg) {
+                        throw new IllegalArgumentException("format must be 'image', 'base64' or 'jpeg'.");
+                    }
+                    ScreenshotCapture.Screenshot capture = screenshots.capture(maxWidth, maxHeight, grid);
+                    byte[] picture = jpeg ? toJpeg(capture.png()) : capture.png();
+                    String encoded = Base64.getEncoder().encodeToString(picture);
                     JsonObject meta = new JsonObject();
-                    meta.addProperty("bytes", capture.png().length);
+                    meta.addProperty("bytes", picture.length);
                     meta.addProperty("width", capture.width());
                     meta.addProperty("height", capture.height());
                     meta.addProperty("sourceWidth", capture.sourceWidth());
@@ -366,7 +377,7 @@ public final class McpServer {
                         content.add(text(GSON.toJson(meta)));
                     } else {
                         // Standard MCP content blocks: clients render the image natively.
-                        content.add(image(encoded, "image/png"));
+                        content.add(image(encoded, jpeg ? "image/jpeg" : "image/png"));
                         content.add(text(GSON.toJson(meta)));
                     }
                 }
@@ -615,11 +626,17 @@ public final class McpServer {
         return res;
     }
 
-    private JsonObject buildStatusJson() {
+    private JsonObject buildStatusJson(boolean fullResult) {
         ScriptEngine eng = ScriptEngine.get();
         JsonObject o = new JsonObject();
         o.addProperty("running", eng.isRunning());
-        o.addProperty("lastResult", eng.getLastResult());
+        String result = eng.getLastResult();
+        o.addProperty("lastResult", fullResult ? result : ScriptPreview.of(result, ScriptPreview.RESULT_MAX_CHARS));
+        if (!fullResult && result.length() > ScriptPreview.RESULT_MAX_CHARS) {
+            // The agent can tell a preview from a truncated payload and ask for the rest.
+            o.addProperty("lastResultLength", result.length());
+            o.addProperty("lastResultTruncated", true);
+        }
         o.addProperty("lastError", eng.getLastError());
         o.addProperty("startedAtMs", eng.getStartedAtMs());
         o.addProperty("finishedAtMs", eng.getFinishedAtMs());
@@ -676,6 +693,21 @@ public final class McpServer {
     }
 
     /** An MCP image content block, which clients render natively instead of parsing base64. */
+    /**
+     * Re-encodes a PNG screenshot as JPEG. This only shrinks the bytes on the wire: a model pays for
+     * pixels, so the format changes nothing in context - the size limit does.
+     */
+    private static byte[] toJpeg(byte[] png) {
+        try {
+            var source = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(png));
+            if (source == null) return png;
+            var out = new java.io.ByteArrayOutputStream();
+            return javax.imageio.ImageIO.write(source, "jpg", out) ? out.toByteArray() : png;
+        } catch (java.io.IOException e) {
+            return png;
+        }
+    }
+
     private static JsonObject image(String base64, String mimeType) {
         JsonObject o = new JsonObject();
         o.addProperty("type", "image");

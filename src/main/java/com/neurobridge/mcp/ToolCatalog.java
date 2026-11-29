@@ -79,7 +79,8 @@ final class ToolCatalog {
         JsonArray t = new JsonArray();
         t.add(tool("script/eval", "Run JS (mc.*, br.*).", schema(prop("code", "string", true))));
         t.add(tool("script/evalAsync", "Start async JS.", schema(prop("code", "string", true))));
-        t.add(tool("script/status", "Result, logs, telemetry.", schema()));
+        t.add(tool("script/status", "Result, logs, telemetry.", schema(
+                prop("fullResult", "boolean", false, "Untruncated result", false))));
         t.add(tool("script/watch", "Wait for script or trigger.", schema(
                 prop("timeoutSeconds", "number", false, "", 30),
                 prop("stallSeconds", "number", false, "0 disables", 5),
@@ -88,10 +89,11 @@ final class ToolCatalog {
         t.add(tool("script/abort", "Abort script.", schema()));
         t.add(tool("status", "Player, threats, items, guard.", schema()));
         t.add(tool("health", "Client and guard.", schema()));
-        t.add(tool("gui/screenshot", "PNG and dimensions; base64 is legacy.", schema(
+        t.add(tool("gui/screenshot", "Whole screen, scaled. Cost is pixels, not bytes.", schema(
                 prop("grid", "boolean", false, "Framebuffer grid", true),
-                prop("maxWidth", "integer", false, "1-1920 px", 960),
-                prop("format", "string", false, "image|base64", "image"))));
+                prop("maxWidth", "integer", false, "1-1920 px", 640),
+                prop("maxHeight", "integer", false, "1-1080 px", 360),
+                prop("format", "string", false, "image|base64|jpeg", "image"))));
         t.add(tool("wait", "Sleep.", schema(prop("seconds", "number", false))));
         t.add(tool("player/eat", "Eat; restore slot.", schema(
                 prop("item", "string", false, "ID/name/slot 0-35"),
@@ -140,19 +142,19 @@ final class ToolCatalog {
         t.add(ToolGroup.COMBAT.definition("Set guard mode."));
         t.add(ToolGroup.BARITONE.definition("Control pathing."));
         t.add(ToolGroup.SIMULATE.definition("Mouse and keyboard.",
-                prop("x", "integer", false, "Click/scroll X, px"),
-                prop("y", "integer", false, "Click/scroll Y, px"),
-                prop("xStart", "integer", false, "Drag start X, px"),
-                prop("yStart", "integer", false, "Drag start Y, px"),
-                prop("xEnd", "integer", false, "Drag end X, px"),
-                prop("yEnd", "integer", false, "Drag end Y, px"),
+                prop("x", "integer", false),
+                prop("y", "integer", false),
+                prop("xStart", "integer", false),
+                prop("yStart", "integer", false),
+                prop("xEnd", "integer", false),
+                prop("yEnd", "integer", false),
                 prop("button", "string", false, "left|right|middle", "left"),
                 prop("clicks", "number", false, "Scroll delta"),
-                prop("key", "string", false, "Key name"),
-                prop("holdSeconds", "number", false, "Hold seconds"),
-                prop("keys", "string", false, "Key combo"),
-                prop("text", "string", false, "Input text"),
-                prop("pressEnter", "boolean", false, "Submit text", false)));
+                prop("key", "string", false),
+                prop("holdSeconds", "number", false),
+                prop("keys", "string", false, "Comma separated"),
+                prop("text", "string", false),
+                prop("pressEnter", "boolean", false, "Submit", false)));
         t.add(ToolGroup.GUI.definition("Read or operate screen.",
                 prop("compact", "boolean", false, "Text, type, index", false),
                 prop("target", "string", false, "Button text/class"),

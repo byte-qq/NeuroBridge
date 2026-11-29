@@ -12,6 +12,10 @@ final class SnapshotPayload {
 
     static JsonObject world(JsonObject snapshot) {
         roundPlayer(snapshot);
+        // lightLevel already folds in sky and block light; the raw layers were diagnostics.
+        snapshot.remove("skyLight");
+        snapshot.remove("blockLight");
+        snapshot.remove("skyDarkening");
         snapshot.add("passive", groupPassive(snapshot.getAsJsonArray("passive")));
         capHostiles(snapshot, 5);
         shortenIds(snapshot.getAsJsonArray("inventory"));

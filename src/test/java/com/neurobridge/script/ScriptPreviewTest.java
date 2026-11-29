@@ -46,4 +46,12 @@ class ScriptPreviewTest {
         String preview = ScriptPreview.of(code);
         assertTrue(preview.contains("😀"));
     }
+
+    @Test
+    void aLongResultIsCutToTheResultBudget() {
+        String result = "y".repeat(2_000);
+        String preview = ScriptPreview.of(result, ScriptPreview.RESULT_MAX_CHARS);
+        assertEquals(ScriptPreview.RESULT_MAX_CHARS + 1, preview.length());
+        assertTrue(preview.endsWith("\u2026"));
+    }
 }

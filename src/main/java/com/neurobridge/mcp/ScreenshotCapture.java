@@ -25,8 +25,10 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 
 public final class ScreenshotCapture {
-    public static final int DEFAULT_MAX_WIDTH = 960;
+    public static final int DEFAULT_MAX_WIDTH = 640;
+    public static final int DEFAULT_MAX_HEIGHT = 360;
     static final int MAX_WIDTH = 1920;
+    static final int MAX_HEIGHT = 1080;
 
     private static final ScreenshotCapture INSTANCE = new ScreenshotCapture();
 
@@ -39,9 +41,14 @@ public final class ScreenshotCapture {
     }
 
     public String captureBase64(int maxWidth, boolean grid) {
+        return captureBase64(maxWidth, MAX_HEIGHT, grid);
+    }
+
+    public String captureBase64(int maxWidth, int maxHeight, boolean grid) {
         int width = maxWidth <= 0 ? MAX_WIDTH : Math.min(maxWidth, MAX_WIDTH);
+        int height = maxHeight <= 0 ? MAX_HEIGHT : Math.min(maxHeight, MAX_HEIGHT);
         try {
-            return Base64.getEncoder().encodeToString(capture(width, grid).png());
+            return Base64.getEncoder().encodeToString(capture(width, height, grid).png());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Screenshot capture interrupted.", e);
@@ -51,6 +58,10 @@ public final class ScreenshotCapture {
     }
 
     Screenshot capture(int maxWidth, boolean grid) throws IOException, InterruptedException {
+        return capture(maxWidth, MAX_HEIGHT, grid);
+    }
+
+    Screenshot capture(int maxWidth, int maxHeight, boolean grid) throws IOException, InterruptedException {
         if (RenderSystem.isOnRenderThread()) {
             throw new IOException("Cannot wait for a screenshot on the render thread.");
         }
@@ -68,7 +79,7 @@ public final class ScreenshotCapture {
         } finally {
             pending.compareAndSet(request, null);
         }
-        return encode(frame, maxWidth, grid);
+        return encode(frame, maxWidth, maxHeight, grid);
     }
 
     void onRenderFrame() {
@@ -126,7 +137,7 @@ public final class ScreenshotCapture {
         }
     }
 
-    private static Screenshot encode(Frame frame, int maxWidth, boolean grid) throws IOException {
+    private static Screenshot encode(Frame frame, int maxWidth, int maxHeight, boolean grid) throws IOException {
         int viewWidth = frame.viewWidth;
         int viewHeight = frame.viewHeight;
         BufferedImage source = new BufferedImage(viewWidth, viewHeight, BufferedImage.TYPE_INT_RGB);
@@ -141,10 +152,11 @@ public final class ScreenshotCapture {
             source.setRGB(0, y, viewWidth, 1, row, 0, viewWidth);
         }
 
-        int width = Math.min(maxWidth, viewWidth);
-        int height = Math.max(1, (int) Math.round((double) viewHeight * width / viewWidth));
+        int[] size = ScreenshotFit.fit(viewWidth, viewHeight, maxWidth, maxHeight);
+        int width = size[0];
+        int height = size[1];
         BufferedImage output = source;
-        if (width < viewWidth) {
+        if (width != viewWidth || height != viewHeight) {
             output = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
             Graphics2D graphics = output.createGraphics();
             try {
