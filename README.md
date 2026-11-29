@@ -170,6 +170,13 @@ it did not land - means the agent is fighting on its own, so the guard pauses fo
 instead of adding a second attacker to the same mob. `combat/status` and `health.combat` list the
 current threats with their distances.
 
+Baritone is paused during a fight, so its pathfinder cannot keep the player off a cliff while the
+guard runs the show. The guard therefore checks the cell it is about to walk into: a sprint away from
+a creeper tries the two diagonals and then the two sides when lava is straight behind, keeps backing
+off only while the block behind is safe, and refuses to close on a shooter across a ledge. It never
+looks further than one step and never path-finds; the limit for a drop it will still take is
+`combatSafeFall`, which defaults to vanilla's three-block fall-damage threshold.
+
 Against shooters the guard closes the distance up to `combatApproachRadius` instead of standing in
 the open, keeps a shield up for the whole melee exchange when one is equipped (`combatUseShield`),
 and side-steps arrows, tridents and fireballs (`combatDodgeProjectiles`). It still never chases a
