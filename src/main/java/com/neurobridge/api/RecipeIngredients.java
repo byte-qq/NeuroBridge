@@ -11,6 +11,10 @@ final class RecipeIngredients {
     record Ingredient(String reference, boolean tag, List<String> items) {}
     record Missing(String reference, boolean tag, int need, int have) {}
     record Match(String[] grid, List<Missing> missing) {}
+    record Recipe(String output, int count, Ingredient[] grid) {}
+    record Step(String output, String[] grid) {}
+
+    private record Simulation(Map<String, Integer> supplies, List<Step> steps) {}
 
     private RecipeIngredients() {}
 
@@ -62,5 +66,59 @@ final class RecipeIngredients {
             }
         }
         return false;
+    }
+
+    static List<Step> plan(List<Recipe> targets, Map<String, Integer> available,
+                           Map<String, List<Recipe>> intermediates) {
+        PlanSearch search = new PlanSearch(intermediates);
+        for (Recipe target : targets) {
+            Simulation feasible = search.complete(target, available, Set.of(target.output()), 16);
+            if (feasible != null) return feasible.steps();
+        }
+        return List.of();
+    }
+
+    private static final class PlanSearch {
+        private final Map<String, List<Recipe>> intermediates;
+        private int searchesRemaining = 256;
+
+        PlanSearch(Map<String, List<Recipe>> intermediates) {
+            this.intermediates = intermediates;
+        }
+
+        Simulation complete(Recipe recipe, Map<String, Integer> supplies, Set<String> active, int stepsLeft) {
+            if (stepsLeft < 1 || searchesRemaining-- <= 0) return null;
+            Match assignment = match(recipe.grid(), supplies);
+            if (assignment.missing().isEmpty()) {
+                Map<String, Integer> remaining = new java.util.HashMap<>(supplies);
+                for (String item : assignment.grid()) {
+                    if (!item.isEmpty()) remaining.computeIfPresent(item, (id, count) -> count == 1 ? null : count - 1);
+                }
+                remaining.merge(recipe.output(), recipe.count(), Integer::sum);
+                return new Simulation(remaining, List.of(new Step(recipe.output(), assignment.grid())));
+            }
+
+            Missing missing = assignment.missing().get(0);
+            for (Ingredient ingredient : recipe.grid()) {
+                if (ingredient == null || !ingredient.reference().equals(missing.reference()) || ingredient.tag() != missing.tag()) continue;
+                for (String item : ingredient.items()) {
+                    if (active.contains(item)) continue;
+                    for (Recipe source : intermediates.getOrDefault(item, List.of())) {
+                        Set<String> dependencyPath = new HashSet<>(active);
+                        dependencyPath.add(item);
+                        Simulation supplied = complete(source, supplies, dependencyPath, stepsLeft - 1);
+                        if (supplied == null) continue;
+                        Simulation finished = complete(recipe, supplied.supplies(), active, stepsLeft - supplied.steps().size());
+                        if (finished != null) {
+                            List<Step> order = new ArrayList<>(supplied.steps());
+                            order.addAll(finished.steps());
+                            return new Simulation(finished.supplies(), order);
+                        }
+                    }
+                }
+                break;
+            }
+            return null;
+        }
     }
 }
