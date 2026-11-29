@@ -1,5 +1,26 @@
 # Changelog
 
+## 2.4.1
+
+2.4.0 shrank the catalog; this release removes the second name for everything in it. The sixteen
+alias names are gone, so the catalog is 6 691 characters across 30 tools - 45% below where the
+measurement started and 21% below 2.4.0. Nothing an agent could do disappeared, only the duplicate
+name for it: a call to an old name now answers `unknown_tool` and suggests the grouped tool.
+
+### Removed
+
+- The sixteen legacy tool names are gone: `combat/on`, `combat/off`, `baritone/stop`, `baritone/pause`,
+  `baritone/resume`, `simulate/*` and `gui/*` now only exist as the grouped `combat`,
+  `baritone/control`, `simulate` and `gui` calls. They were advertised and documented since 2.4.0 as
+  aliases, which made the catalog 1 762 characters heavier and taught two names for the same action.
+  A call to an old name now answers `unknown_tool` and suggests the grouped tool.
+
+### Changed
+
+- The MCP tool catalog is built by `ToolCatalog`, which keeps it static, free of Minecraft types, and
+  testable: a unit test fails the build if the catalog grows past 7 000 characters or duplicates a
+  name. It is 6 691 characters across 30 tools, down from 12 115 and 42.
+
 ## 2.4.0
 
 This release is about what the agent pays before it does anything. A tool catalog arrives with every
