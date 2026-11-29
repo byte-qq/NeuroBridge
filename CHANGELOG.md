@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- The combat guard chooses a stronger hotbar weapon, can bring food up from the main inventory, and restores the selected slot after eating or combat.
+- The guard leaves active scripts alone during recovery and restores borrowed movement after a normal stand-down.
+- Day status and snapshot lighting now follow the world clock, including sky light, block light, and weather darkening.
+- Closing the pause menu and clicking buttons no longer report success when the window is unfocused.
+- Failed Baritone goto requests stop their path, and block breaking handles coordinate mistakes and blocks without collision.
+- Bucket interactions can target fluid sources, and furnace status reports a missing furnace as a normal error result.
+- Block searches accept several IDs and return nearby matches in distance order.
+
+### Changed
+
+- `baritone/goto` accepts `keepRunning` for a deliberate background path and reports whether a failed path stopped.
 ## 2.2.2
 
 A small release, mostly about saying things plainly. The documentation stops pretending Baritone is
