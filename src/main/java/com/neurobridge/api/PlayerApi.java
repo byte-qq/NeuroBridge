@@ -34,6 +34,8 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.BucketItem;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.ClipContext;
@@ -691,6 +693,7 @@ public final class PlayerApi {
         BlockPos pos = position(args);
         if (pos == null) return result(cx, self, INVALID_ARGUMENT);
         return finishInteraction(cx, self, ScriptEngine.submitToGameThread(() -> {
+            if (inWorld() && MC.player.getMainHandItem().getItem() instanceof BucketItem) return useBucketAt(pos);
             BlockAccess access = blockAccess(pos);
             if (!access.reason().isEmpty()) {
                 return new InteractionAttempt(null, null, null, access.reason(), access.obstruction());
@@ -706,7 +709,30 @@ public final class PlayerApi {
         }));
     }
 
+    private static InteractionAttempt useBucketAt(BlockPos target) {
+        if (!chunkLoaded(target)) return InteractionAttempt.rejected(CHUNK_NOT_LOADED);
+        Vec3 eye = MC.player.getEyePosition();
+        Vec3 center = Vec3.atCenterOf(target);
+        if (!withinReach(center)) return InteractionAttempt.rejected(OUT_OF_REACH);
+        boolean empty = MC.player.getMainHandItem().is(Items.BUCKET);
+        BlockHitResult hit = MC.level.clip(new ClipContext(eye, center, ClipContext.Block.OUTLINE,
+                empty ? ClipContext.Fluid.SOURCE_ONLY : ClipContext.Fluid.NONE, MC.player));
+        if (hit.getType() != HitResult.Type.BLOCK || !hit.getBlockPos().equals(target)) return InteractionAttempt.rejected(BLOCKED);
+        aimAt(MC.player, center);
+        return useBucketHit(hit);
+    }
+
+    private static InteractionAttempt useBucketHit(BlockHitResult hit) {
+        BlockPos pos = hit.getBlockPos();
+        BlockPos next = pos.relative(hit.getDirection());
+        if (!chunkLoaded(pos) || !chunkLoaded(next)) return InteractionAttempt.rejected(CHUNK_NOT_LOADED);
+        InteractionState before = InteractionState.capture(pos, next);
+        InteractionResult interaction = MC.gameMode.useItem(MC.player, InteractionHand.MAIN_HAND);
+        if (interaction == InteractionResult.FAIL || interaction == InteractionResult.PASS) return InteractionAttempt.rejected(BLOCKED);
+        return new InteractionAttempt(before, hit, next, OK);
+    }
     private static Scriptable finishInteraction(Context cx, Scriptable scope, InteractionAttempt attempt) {
+        if ("bucket_aim".equals(attempt.reason)) return result(cx, scope, BLOCKED, "detail", "Aim at a fluid source or a block");
         if (attempt.obstruction() != null) {
             Scriptable detail = cx.newObject(scope);
             detail.put(cx, "obstructedBy", detail, serializeObstruction(cx, scope, attempt.obstruction()));
@@ -758,6 +784,15 @@ public final class PlayerApi {
                 if (sneak) {
                     PlayerController.get().setSneak(true);
                     MC.player.setShiftKeyDown(true);
+                }
+                if (MC.player.getMainHandItem().getItem() instanceof BucketItem) {
+                    Vec3 eye = MC.player.getEyePosition();
+                    Vec3 end = eye.add(MC.player.getViewVector(1.0f).scale(MC.gameMode.getPickRange()));
+                    boolean empty = MC.player.getMainHandItem().is(Items.BUCKET);
+                    BlockHitResult hit = MC.level.clip(new ClipContext(eye, end, ClipContext.Block.OUTLINE,
+                            empty ? ClipContext.Fluid.SOURCE_ONLY : ClipContext.Fluid.NONE, MC.player));
+                    if (hit.getType() != HitResult.Type.BLOCK) return InteractionAttempt.rejected("bucket_aim");
+                    return useBucketHit(hit);
                 }
                 InteractionState before = InteractionState.capture(null, null);
                 var interaction = MC.gameMode.useItem(MC.player, InteractionHand.MAIN_HAND);
