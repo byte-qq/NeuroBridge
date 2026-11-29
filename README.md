@@ -145,6 +145,29 @@ Its `timeoutSeconds` must stay below `mcpEvalTimeoutSeconds`, same as `baritone/
 
 NeuroBridge also lowers Baritone's `failureTimeoutMS` from its two-second default to **1000 ms**, so an impossible request is refused instead of pathing on. Set `baritoneFailureTimeoutMs` in `config/neurobridge.json` to change it (`0` leaves Baritone alone); the value is applied on startup and on `/nb reload`. Scripts get the same reports as JSON strings: `JSON.parse(br.commandReport("mine diamond_ore"))` and `JSON.parse(br.statusReport())`.
 
+### Auto-defence
+
+`combatMode` in `config/neurobridge.json` controls a client-tick guard that fights for the
+player while a script or an agent is busy elsewhere:
+
+| Value | Behaviour |
+| --- | --- |
+| `auto` (default) | fight mobs that target the player and are within reach |
+| `advisory` | report threats in `combat/status` and `health.combat`, never take the controls |
+| `off` | do nothing |
+
+The guard never chases: a mob further than `combatEngageRadius` is recorded, never pursued, so
+it cannot walk into a wall after something it cannot hit. It pauses Baritone instead of
+cancelling, so `mine`, `build` and `farm` resume where they stopped; backs away from creepers
+inside `combatCreeperRadius`; retreats at `combatFleeHealth`, or when a crowd outnumbers the
+player below `combatOutnumberedHealth`; closes an open screen, because rotation and attacks are
+impossible otherwise; and gives up after `combatMaxSeconds` so one fight cannot loop forever.
+
+While it is fighting, `PlayerController` refuses to start breaking or item use, so a script call
+that lands mid-fight reports `blocked`/`timeout` instead of fighting the guard for the same
+controls. Everything the guard did is visible afterwards in `health.combat` (state, target,
+kills, last five events) and in `combat/status`; `combat/on` and `combat/off` switch the mode and
+save the config.
 ### Player and GUI action results
 
 `mc.player` and `mc.gui` actions return `{ok, reason}` with optional fields listed below. The reason is empty on success. Failure codes are listed in [Result objects](#result-objects). Check `result.ok` in scripts. `not_verified` means the requested effect could not be confirmed and may still have happened.

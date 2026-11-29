@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Automatic self-defence (`combatMode`: `auto`/`advisory`/`off`, default `auto`). It fights mobs
+  that target the player within `combatEngageRadius`, backs away from creepers, retreats at low
+  health or when outnumbered, closes an open screen, pauses Baritone instead of cancelling so the
+  task resumes, and gives up after `combatMaxSeconds`. It never chases a mob it cannot reach.
+- `combat/status`, `combat/on` and `combat/off` MCP tools, plus a `combat` block in `health`
+  with the state, target, kill count and the last five events.
+
 ## 2.1.2
 
 A plumbing release, mostly about being interrupted politely. The MCP status and control tools no
