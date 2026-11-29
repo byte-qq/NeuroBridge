@@ -96,6 +96,7 @@ const SCENARIO = [
     ['script/status', {}],
     ['world/snapshot', {}],
     ['gui/enumerateWidgets', {}],
+    ['gui/screenshot', { maxWidth: 960 }],
     ['inv/furnaceStatus', {}]
 ];
 
