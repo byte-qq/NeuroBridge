@@ -1770,16 +1770,23 @@ public final class InventoryApi {
             return new RecipeChoice(null, null, ActionResult.NO_WORLD, "No world loaded");
         }
         AbstractContainerMenu menu = activeMenu();
-        if (!(menu instanceof InventoryMenu) || isCreativePicker(menu)) {
-            return new RecipeChoice(menu, null, ActionResult.BLOCKED, "Open the player inventory");
-        }
-        String unsafe = craftingGridProblem(menu, 4);
-        if (unsafe != null) return new RecipeChoice(menu, null, ActionResult.BLOCKED, unsafe);
-
+        int size = menu instanceof CraftingMenu ? 3 : 2;
         Map<String, Integer> available = recipeSupplies(menu);
         var recipes = recipesFor(item);
-        RecipeIngredients.Match best = bestRecipe(recipes, 2, available);
-        if (best == null) return new RecipeChoice(menu, null, ActionResult.BLOCKED, "No 2x2 recipe for " + item);
+        RecipeIngredients.Match best = bestRecipe(recipes, size, available);
+        if (size == 2 && (best == null || !best.missing().isEmpty())) {
+            var tableOnly = recipes.stream().filter(recipe -> !recipe.canCraftInDimensions(2, 2)).toList();
+            var tableRecipe = bestRecipe(tableOnly, 3, available);
+            if (tableRecipe != null && (best == null || tableRecipe.missing().isEmpty())) {
+                return new RecipeChoice(menu, tableRecipe, ActionResult.BLOCKED, "need 3x3 crafting table");
+            }
+        }
+        if (best == null) return new RecipeChoice(menu, null, ActionResult.BLOCKED, "No supported crafting recipe for " + item);
+        if (!(menu instanceof InventoryMenu || menu instanceof CraftingMenu) || isCreativePicker(menu)) {
+            return new RecipeChoice(menu, best, ActionResult.BLOCKED, "Open the player inventory or crafting table");
+        }
+        String unsafe = craftingGridProblem(menu, size * size);
+        if (unsafe != null) return new RecipeChoice(menu, best, ActionResult.BLOCKED, unsafe);
         if (!best.missing().isEmpty()) return new RecipeChoice(menu, best, ActionResult.BLOCKED, "Missing ingredients");
         return new RecipeChoice(menu, best, ActionResult.OK, null);
     }
@@ -1820,7 +1827,7 @@ public final class InventoryApi {
             var grid = new RecipeIngredients.Ingredient[size * size];
             for (int i = 0; i < ingredients.size(); i++) {
                 Ingredient ingredient = ingredients.get(i);
-                if (!ingredient.isEmpty()) grid[(i / width) * size + i % width] = describeIngredient(ingredient);
+                if (!ingredient.isEmpty()) grid[RecipeIngredients.gridIndex(i, width, size)] = describeIngredient(ingredient);
             }
             var match = RecipeIngredients.match(grid, supplies);
             int missing = match.missing().stream().mapToInt(entry -> entry.need() - entry.have()).sum();

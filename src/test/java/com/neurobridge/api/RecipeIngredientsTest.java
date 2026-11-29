@@ -29,4 +29,11 @@ class RecipeIngredientsTest {
                 Map.of(OAK, 1, SPRUCE, 2));
         assertEquals(List.of(new RecipeIngredients.Missing("minecraft:planks", true, 4, 3)), result.missing());
     }
+
+    @Test
+    void placesTheSecondRecipeRowAfterTheWholeTableRow() {
+        assertEquals(3, RecipeIngredients.gridIndex(2, 2, 3));
+        assertEquals(4, RecipeIngredients.gridIndex(3, 2, 3));
+        assertEquals(6, RecipeIngredients.gridIndex(2, 1, 3));
+    }
 }

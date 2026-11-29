@@ -14,6 +14,10 @@ final class RecipeIngredients {
 
     private RecipeIngredients() {}
 
+    static int gridIndex(int index, int recipeWidth, int gridWidth) {
+        return (index / recipeWidth) * gridWidth + index % recipeWidth;
+    }
+
     static Match match(Ingredient[] ingredients, Map<String, Integer> available) {
         String[] assigned = new String[ingredients.length];
         for (int i = 0; i < ingredients.length; i++) {
