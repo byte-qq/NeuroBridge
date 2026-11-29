@@ -542,7 +542,10 @@ public final class CombatGuard {
         if (mc.player.isUsingItem()) return;
         if (now - lastEatMs < 4000L) return;
         int slot = foodSlot(mc);
-        if (slot < 0) return;
+        if (slot < 0) {
+            refillFood(mc);
+            return;
+        }
         slotBeforeEating = mc.player.getInventory().selected;
         mc.player.getInventory().selected = slot;
         PlayerController.get().startUseItem();
@@ -556,6 +559,24 @@ public final class CombatGuard {
             if (!stack.isEmpty() && stack.isEdible() && mc.player.canEat(false)) return slot;
         }
         return -1;
+    }
+
+    private static void refillFood(Minecraft mc) {
+        if (mc.gameMode == null || mc.player.containerMenu != mc.player.inventoryMenu || !mc.player.canEat(false)) return;
+        var inventory = mc.player.getInventory();
+        int destination = -1;
+        for (int slot = 0; slot < 9; slot++) {
+            if (inventory.getItem(slot).isEmpty()) { destination = slot; break; }
+        }
+        if (destination < 0) destination = (inventory.selected + 1) % 9;
+        for (int slot = 9; slot < 36; slot++) {
+            var stack = inventory.getItem(slot);
+            if (!stack.isEmpty() && stack.isEdible()) {
+                mc.gameMode.handleInventoryMouseClick(mc.player.inventoryMenu.containerId, slot, destination,
+                        net.minecraft.world.inventory.ClickType.SWAP, mc.player);
+                return;
+            }
+        }
     }
 
     private void stopEating() {
