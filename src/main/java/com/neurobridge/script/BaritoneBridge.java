@@ -821,6 +821,11 @@ public final class BaritoneBridge {
         return paused(cx, thisObj, args, funObj);
     }
 
+    /** Pause state for the MCP control tools, which answer without entering the script engine. */
+    public static boolean isPausedNow() {
+        return paused(null, null, null, null);
+    }
+
     public static boolean paused(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         Object br = getPrimaryBaritone();
         if (br == null) return false;

@@ -262,7 +262,7 @@ public final class ScriptEngine {
             ScriptableObject scope = createScope(cx, mcp);
             Object res = cx.evaluateString(scope, code, mcp ? "<mcp>" : "<nb eval>", 1, null);
             checkCancelled(run);
-            String result = (res == null || res == Undefined.instance) ? "undefined" : cx.toString(res);
+            String result = (res == null || res == Undefined.instance) ? "" : cx.toString(res);
             output = drainLogs() + result;
         } catch (Throwable t) {
             error = (t instanceof WrappedException we) ? we.getWrappedException()
@@ -429,6 +429,13 @@ public final class ScriptEngine {
         synchronized (tickMonitor) {
             clientTicks++;
             tickMonitor.notifyAll();
+        }
+    }
+
+    /** Monotonic client tick counter, exposed so health can prove when a sample was taken. */
+    public long getClientTicks() {
+        synchronized (tickMonitor) {
+            return clientTicks;
         }
     }
 

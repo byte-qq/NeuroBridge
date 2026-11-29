@@ -273,9 +273,10 @@ public final class McpServer {
                 prop("watchDamage", "boolean", "Return early on >=2 HP unexpected damage (default false)", false))));
         t.add(tool("script/abort", "Abort running JS script.", schema(prop("_", "string", "Unused", false))));
         t.add(tool("health", "Report game, player, screen, and Baritone status.", schema(prop("_", "string", "Unused", false))));
-        t.add(tool("gui/screenshot", "Capture a PNG screenshot as base64.", schema(
+        t.add(tool("gui/screenshot", "Capture a PNG screenshot. Returns an image content block plus a text block with width, height and scale; format \"base64\" returns the legacy single JSON block instead.", schema(
                 prop("grid", "boolean", "Label a 100-image-pixel grid in framebuffer pixels (default true)", false),
-                prop("maxWidth", "integer", "Maximum image width, 1 to 1920 (default 960)", false))));
+                prop("maxWidth", "integer", "Maximum image width, 1 to 1920 (default 960)", false),
+                prop("format", "string", "\"image\" (default) or \"base64\" for the pre-2.1.2 shape", false))));
         t.add(tool("gui/openInventory", "Open the player's inventory screen.", schema(prop("_", "string", "Unused", false))));
         t.add(tool("gui/close", "Close current GUI screen/container.", schema(prop("_", "string", "Unused", false))));
         t.add(tool("gui/enumerateWidgets", "List visible GUI widgets recursively.", schema(prop("_", "string", "Unused", false))));
@@ -343,12 +344,12 @@ public final class McpServer {
         try {
             switch (name) {
                 case "script/eval" -> {
-                    String code = args.get("code").getAsString();
+                    String code = required(args, "code");
                     String out = ScriptEngine.get().evalMcpSync(code);
                     content.add(text(out));
                 }
                 case "script/evalAsync" -> {
-                    String code = args.get("code").getAsString();
+                    String code = required(args, "code");
                     ScriptEngine.get().startMcpScript(code);
                     JsonObject o = new JsonObject();
                     o.addProperty("started", true);
@@ -393,25 +394,37 @@ public final class McpServer {
                             throw new IllegalArgumentException("maxWidth must be between 1 and 1920.");
                         }
                     }
+                    String format = args.has("format") ? required(args, "format") : "image";
+                    if (!format.equals("image") && !format.equals("base64")) {
+                        throw new IllegalArgumentException("format must be 'image' or 'base64'.");
+                    }
                     ScreenshotCapture.Screenshot capture = screenshots.capture(maxWidth, grid);
-                    JsonObject screenshot = new JsonObject();
-                    screenshot.addProperty("bytes", capture.png().length);
-                    screenshot.addProperty("base64", Base64.getEncoder().encodeToString(capture.png()));
-                    screenshot.addProperty("width", capture.width());
-                    screenshot.addProperty("height", capture.height());
-                    screenshot.addProperty("sourceWidth", capture.sourceWidth());
-                    screenshot.addProperty("sourceHeight", capture.sourceHeight());
-                    screenshot.addProperty("scale", (double) capture.sourceWidth() / capture.width());
-                    screenshot.addProperty("inputWidth", capture.inputWidth());
-                    screenshot.addProperty("inputHeight", capture.inputHeight());
-                    content.add(text(GSON.toJson(screenshot)));
+                    String encoded = Base64.getEncoder().encodeToString(capture.png());
+                    JsonObject meta = new JsonObject();
+                    meta.addProperty("bytes", capture.png().length);
+                    meta.addProperty("width", capture.width());
+                    meta.addProperty("height", capture.height());
+                    meta.addProperty("sourceWidth", capture.sourceWidth());
+                    meta.addProperty("sourceHeight", capture.sourceHeight());
+                    meta.addProperty("scale", (double) capture.sourceWidth() / capture.width());
+                    meta.addProperty("inputWidth", capture.inputWidth());
+                    meta.addProperty("inputHeight", capture.inputHeight());
+                    if (format.equals("base64")) {
+                        // Legacy shape: the image travels inside the JSON text block.
+                        meta.addProperty("base64", encoded);
+                        content.add(text(GSON.toJson(meta)));
+                    } else {
+                        // Standard MCP content blocks: clients render the image natively.
+                        content.add(image(encoded, "image/png"));
+                        content.add(text(GSON.toJson(meta)));
+                    }
                 }
                 case "gui/openInventory", "gui/close", "gui/clickButton", "gui/selectListItem" -> {
                     JsonObject outcome = switch (name) {
                         case "gui/openInventory" -> GuiApi.openPlayerInventory();
                         case "gui/close" -> GuiApi.closeScreen();
-                        case "gui/clickButton" -> GuiApi.clickButtonByMatch(args.get("target").getAsString());
-                        default -> GuiApi.selectListItemByMatch(args.get("text").getAsString());
+                        case "gui/clickButton" -> GuiApi.clickButtonByMatch(required(args, "target"));
+                        default -> GuiApi.selectListItemByMatch(required(args, "text"));
                     };
                     isError = !outcome.get("ok").getAsBoolean();
                     content.add(text(GSON.toJson(outcome)));
@@ -441,18 +454,18 @@ public final class McpServer {
                     content.add(text("{\"scrolled\":" + clicks + "}"));
                 }
                 case "simulate/pressKey" -> {
-                    String key = args.get("key").getAsString();
+                    String key = required(args, "key");
                     double hold = args.has("holdSeconds") ? args.get("holdSeconds").getAsDouble() : 0.0;
                     InputInjector.pressKey(key, hold);
                     content.add(text("{\"key\":\"" + key + "\"}"));
                 }
                 case "simulate/hotkey" -> {
-                    String keys = args.get("keys").getAsString();
+                    String keys = required(args, "keys");
                     InputInjector.hotkey(keys);
                     content.add(text("{\"hotkey\":\"" + keys + "\"}"));
                 }
                 case "simulate/typeText", "simulate/pasteText" -> {
-                    String txt = args.get("text").getAsString();
+                    String txt = required(args, "text");
                     boolean enter = args.has("pressEnter") && args.get("pressEnter").getAsBoolean();
                     InputInjector.typeText(txt, enter);
                     content.add(text("{\"typed\":" + txt.length() + "}"));
@@ -522,17 +535,14 @@ public final class McpServer {
                                     + "})())");
                     content.add(text(out));
                 }
-                case "baritone/status" -> content.add(text(
-                        ScriptEngine.get().evalMcpSync("br.statusReport()")));
+                case "baritone/status" -> content.add(text(GSON.toJson(BaritoneBridge.buildStatusReport())));
                 case "baritone/stop" -> {
-                    String out = ScriptEngine.get().evalMcpSync("JSON.stringify({stopped: br.stop()})");
-                    content.add(text(out));
+                    JsonObject report = BaritoneBridge.runCommandReport("stop");
+                    report.addProperty("stopped", report.has("ok") && report.get("ok").getAsBoolean());
+                    content.add(text(GSON.toJson(report)));
                 }
                 case "baritone/command" -> {
-                    if (!args.has("command") || args.get("command").getAsString().isBlank()) {
-                        throw new IllegalArgumentException("baritone/command requires a non-empty command.");
-                    }
-                    String argJs = GSON.toJson(args.get("command").getAsString());
+                    String argJs = GSON.toJson(required(args, "command"));
                     content.add(text(ScriptEngine.get().evalMcpSync("br.commandReport(" + argJs + ")")));
                 }
                 case "baritone/watch" -> {
@@ -548,10 +558,16 @@ public final class McpServer {
                     }
                     content.add(text(ScriptEngine.get().evalMcpSync("br.watchReport(" + timeoutSec + ")")));
                 }
-                case "baritone/pause" -> content.add(text(ScriptEngine.get().evalMcpSync(
-                        "JSON.stringify({accepted: br.pause(), paused: br.isPaused()})")));
-                case "baritone/resume" -> content.add(text(ScriptEngine.get().evalMcpSync(
-                        "JSON.stringify({accepted: br.resume(), paused: br.isPaused()})")));
+                case "baritone/pause" -> {
+                    JsonObject report = BaritoneBridge.runCommandReport("pause");
+                    report.addProperty("paused", BaritoneBridge.isPausedNow());
+                    content.add(text(GSON.toJson(report)));
+                }
+                case "baritone/resume" -> {
+                    JsonObject report = BaritoneBridge.runCommandReport("resume");
+                    report.addProperty("paused", BaritoneBridge.isPausedNow());
+                    content.add(text(GSON.toJson(report)));
+                }
                 default -> {
                     isError = true;
                     content.add(text("Unknown tool: " + name));
@@ -561,6 +577,15 @@ public final class McpServer {
             // A busy engine is a normal condition, not a broken call: answer in the same shape as
             // every other action so the caller can decide between waiting and aborting.
             content.add(text(GSON.toJson(busyPayload(busy))));
+        } catch (IllegalArgumentException e) {
+            // Missing or malformed tool arguments are the caller's mistake, so name the problem
+            // in the same {ok, reason, detail} shape instead of a bare stack-trace message.
+            isError = true;
+            JsonObject invalid = new JsonObject();
+            invalid.addProperty("ok", false);
+            invalid.addProperty("reason", "invalid_argument");
+            invalid.addProperty("detail", e.getMessage() != null ? e.getMessage() : e.toString());
+            content.add(text(GSON.toJson(invalid)));
         } catch (Exception e) {
             isError = true;
             content.add(text("Error: " + (e.getMessage() != null ? e.getMessage() : e.toString())));
@@ -608,6 +633,9 @@ public final class McpServer {
             h.addProperty("port", activePort);
             h.addProperty("inWorld", mc.level != null && mc.player != null);
             h.addProperty("screen", mc.screen != null ? mc.screen.getClass().getSimpleName() : "none");
+            h.addProperty("screenPaused", mc.screen != null && mc.screen.isPauseScreen());
+            h.addProperty("windowFocused", mc.isWindowActive());
+            h.addProperty("clientTicks", ScriptEngine.get().getClientTicks());
             h.addProperty("baritoneNative", BaritoneBridge.isNativeAvailable());
             h.addProperty("baritoneAvailable", BaritoneBridge.isAnyAvailable());
             h.addProperty("scriptRunning", ScriptEngine.get().isRunning());
@@ -625,6 +653,29 @@ public final class McpServer {
         o.addProperty("type", "text");
         o.addProperty("text", s);
         return o;
+    }
+
+    /** An MCP image content block, which clients render natively instead of parsing base64. */
+    private static JsonObject image(String base64, String mimeType) {
+        JsonObject o = new JsonObject();
+        o.addProperty("type", "image");
+        o.addProperty("data", base64);
+        o.addProperty("mimeType", mimeType);
+        return o;
+    }
+
+    /**
+     * Reads a required string argument, or explains which one is missing. Without this a call
+     * that forgot {@code code} reached {@code JsonElement.getAsString()} and answered with a
+     * raw NullPointerException.
+     */
+    private static String required(JsonObject args, String name) {
+        JsonElement value = args.get(name);
+        if (value == null || value.isJsonNull() || !value.isJsonPrimitive()
+                || value.getAsString().isBlank()) {
+            throw new IllegalArgumentException("missing required parameter '" + name + "'");
+        }
+        return value.getAsString();
     }
 
     private static JsonObject tool(String name, String desc, JsonObject inputSchema) {
