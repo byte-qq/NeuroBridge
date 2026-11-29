@@ -10,7 +10,8 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
-import net.minecraft.world.entity.monster.Monster;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.entity.monster.Creeper;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
@@ -274,10 +275,11 @@ public final class CombatGuard {
         double radius = Math.max(NeuroConfig.get().combatCreeperRadius,
                 NeuroConfig.get().combatEngageRadius) + SCAN_PADDING;
         AABB box = mc.player.getBoundingBox().inflate(radius);
-        List<Monster> mobs = mc.level.getEntitiesOfClass(Monster.class, box,
-                mob -> mob.isAlive() && !mob.isSpectator());
+        // Mob + Enemy, not Monster: slimes and phantoms are hostile but do not extend Monster.
+        List<Mob> mobs = mc.level.getEntitiesOfClass(Mob.class, box,
+                mob -> mob.isAlive() && !mob.isSpectator() && mob instanceof Enemy);
         List<CombatPolicy.Threat> threats = new ArrayList<>(mobs.size());
-        for (Monster mob : mobs) {
+        for (Mob mob : mobs) {
             double distance = mc.player.distanceTo(mob) - mob.getBbWidth() * 0.5D;
             threats.add(new CombatPolicy.Threat(
                     mob.getId(),
@@ -290,7 +292,7 @@ public final class CombatGuard {
         return threats;
     }
 
-    private static String typeName(Monster mob) {
+    private static String typeName(Mob mob) {
         try {
             return BuiltInRegistries.ENTITY_TYPE.getKey(mob.getType()).getPath();
         } catch (RuntimeException ignored) {
