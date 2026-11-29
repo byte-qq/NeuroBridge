@@ -87,7 +87,7 @@ public final class GuiApi {
     }
 
     public static Scriptable openInventory(Context cx, Scriptable self, Object[] args, Function fn) {
-        return (Scriptable) toJs(cx, self, openPlayerInventory());
+        return (Scriptable) ApiRead.toJs(cx, self, openPlayerInventory());
     }
 
     public static JsonObject openPlayerInventory() {
@@ -139,7 +139,7 @@ public final class GuiApi {
     }
 
     public static Scriptable close(Context cx, Scriptable self, Object[] args, Function fn) {
-        return (Scriptable) toJs(cx, self, closeScreen());
+        return (Scriptable) ApiRead.toJs(cx, self, closeScreen());
     }
 
     public static JsonObject closeScreen() {
@@ -340,7 +340,7 @@ public final class GuiApi {
 
     public static Scriptable clickButton(Context cx, Scriptable self, Object[] args, Function fn) {
         if (args.length == 0 || !(args[0] instanceof CharSequence)) return result(cx, self, INVALID_ARGUMENT);
-        return (Scriptable) toJs(cx, self, clickButtonByMatch(cx.toString(args[0])));
+        return (Scriptable) ApiRead.toJs(cx, self, clickButtonByMatch(cx.toString(args[0])));
     }
 
     public static JsonObject clickButtonByMatch(String target) {
@@ -381,7 +381,7 @@ public final class GuiApi {
 
     public static Scriptable selectListItem(Context cx, Scriptable self, Object[] args, Function fn) {
         if (args.length == 0 || !(args[0] instanceof CharSequence)) return result(cx, self, INVALID_ARGUMENT);
-        return (Scriptable) toJs(cx, self, selectListItemByMatch(cx.toString(args[0])));
+        return (Scriptable) ApiRead.toJs(cx, self, selectListItemByMatch(cx.toString(args[0])));
     }
 
     private record ListMatch(AbstractSelectionList<?> list, GuiEventListener entry, int index, String text) {}
