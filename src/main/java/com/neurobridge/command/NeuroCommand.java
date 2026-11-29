@@ -3,6 +3,8 @@ package com.neurobridge.command;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
+import com.neurobridge.combat.CombatGuard;
+import com.neurobridge.combat.CombatMode;
 import com.neurobridge.config.NeuroConfig;
 import com.neurobridge.mcp.McpServer;
 import com.neurobridge.script.BaritoneBridge;
@@ -11,6 +13,7 @@ import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.network.chat.Component;
 
+import java.util.Locale;
 import java.util.function.Consumer;
 
 public final class NeuroCommand {
@@ -55,6 +58,19 @@ public final class NeuroCommand {
                     return 1;
                 }))
                 .then(Commands.literal("reload").executes(ctx -> reload(ctx.getSource())))
+                .then(Commands.literal("combat")
+                        .executes(ctx -> sendCombat(ctx.getSource()))
+                        .then(Commands.literal("on").executes(ctx -> setCombat(ctx.getSource(), CombatMode.AUTO)))
+                        .then(Commands.literal("auto").executes(ctx -> setCombat(ctx.getSource(), CombatMode.AUTO)))
+                        .then(Commands.literal("off").executes(ctx -> setCombat(ctx.getSource(), CombatMode.OFF)))
+                        .then(Commands.literal("advisory").executes(ctx -> setCombat(ctx.getSource(), CombatMode.ADVISORY)))
+                        .then(Commands.argument("mode", StringArgumentType.word())
+                                .executes(ctx -> {
+                                    String mode = CombatMode.parse(StringArgumentType.getString(ctx, "mode"));
+                                    return mode == null
+                                            ? mcpFailure(ctx.getSource(), "Unknown combat mode; use on, off or advisory")
+                                            : setCombat(ctx.getSource(), mode);
+                                })))
                 .then(Commands.literal("eat").executes(ctx -> runQuickScript(ctx.getSource(), "eatSmart", "mc.log(JSON.stringify(mc.player.eatSmart()))")))
                 .then(Commands.literal("sleep").executes(ctx -> runQuickScript(ctx.getSource(), "sleepNearestBed", "mc.log(JSON.stringify(mc.player.sleepNearestBed(32, true)))")))
                 .then(Commands.literal("eval")
@@ -148,8 +164,32 @@ public final class NeuroCommand {
         return 1;
     }
 
-    private static int sendStatus(CommandSourceStack src) {
-        McpServer srv = McpServer.get();
+    /** Reports the combat mode and what the guard is doing right now. */
+    private static int sendCombat(CommandSourceStack src) {
+        String mode = NeuroConfig.get().combatMode;
+        src.sendSuccess(() -> Component.literal("§b[NeuroBridge]§r Combat: §e" + mode
+                + "§r (guard " + guardState() + ")"), false);
+        return 1;
+    }
+
+    /**
+     * Sets {@code combatMode} from the command line. The mode lives in the config file, so the
+     * change is saved immediately instead of being lost at the next restart.
+     */
+    private static int setCombat(CommandSourceStack src, String mode) {
+        NeuroConfig config = NeuroConfig.get();
+        config.combatMode = mode;
+        boolean saved = NeuroConfig.save();
+        src.sendSuccess(() -> Component.literal("§a[NeuroBridge] Combat: " + mode + ", guard "
+                + guardState() + (saved ? " (saved)" : " (could not save neurobridge.json)")), false);
+        return 1;
+    }
+
+    private static String guardState() {
+        return CombatGuard.get().state().name().toLowerCase(Locale.ROOT);
+    }
+
+    private static int sendStatus(CommandSourceStack src) {        McpServer srv = McpServer.get();
         String msg = String.format(
                 "§b[NeuroBridge]§r MCP: %s (%s:%d) | Baritone: native=%s any=%s | Script: %s",
                 srv.isRunning() ? "§aON§r" : "§cOFF§r",

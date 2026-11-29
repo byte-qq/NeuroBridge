@@ -45,6 +45,8 @@ npx --yes @modelcontextprotocol/inspector --cli node scripts/mcp-stdio.mjs --met
 | `/nb port <port>` | Start MCP on the requested port and save it after the listener binds |
 | `/nb eval <js>` | Run trusted local JavaScript. Load a Java class with `Java.type("java.util.UUID")` |
 | `/nb abort` | Cancel the script and script navigation |
+| `/nb combat` | Report the combat mode and what the guard is doing |
+| `/nb combat on\|off\|advisory` | Switch the guard and save it to `config/neurobridge.json` |
 
 ## Scripting
 

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Added
+
+- `/nb combat` reports the mode and what the guard is doing, and `/nb combat on|off|advisory`
+  switches it and saves the config, so the guard no longer needs a hand-edited JSON file in the
+  middle of a session. The words are normalised in one place, so `on`, `fight` and `enable` all mean
+  `auto`.
+
 ### Changed
 
 - Baritone is now stated as a requirement instead of an optional extra. It is the navigation engine
@@ -11,6 +18,9 @@
   when it is missing. It is not a mandatory dependency because some Baritone distributions ship as a
   plain library jar that Forge does not see as a mod, and a mandatory entry would stop the game from
   loading for those users.
+- GitHub Actions moved to `checkout@v7`, `setup-java@v6`, `upload-artifact@v7`,
+  `wrapper-validation@v6` and `action-gh-release@v3`. The Node 20 deprecation warnings are gone from
+  every build and release run.
 
 ## 2.2.1
 
