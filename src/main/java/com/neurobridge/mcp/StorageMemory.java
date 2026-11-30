@@ -47,9 +47,12 @@ final class StorageMemory {
     record Scan(boolean ok, int indexed, int found, int refreshed, int unloadedChunks, boolean full) {}
     record Match(String dimension, int x, int y, int z, int count, boolean fresh, long checkedAt) {}
     record Search(boolean ok, String item, int indexed, int refreshed, int unverified, int more, List<Match> matches) {}
+    record ItemMatches(String item, String reason, int more, List<Match> matches) {}
+    record BatchSearch(boolean ok, int indexed, int refreshed, int unverified, List<ItemMatches> results) {}
 
     private record Chunk(int x, int z) {}
     private record Discovery(List<Spot> spots, int unloaded, boolean truncated) {}
+    private record ItemQuery(String id, boolean known) {}
 
     static Scan scan(JsonObject args) {
         int radius = radius(args);
@@ -83,16 +86,27 @@ final class StorageMemory {
         }
     }
 
-    static Search find(JsonObject args) {
-        String requested = LocalWorldMemory.field(args, "item", 160, true);
-        ResourceLocation item = ResourceLocation.tryParse(requested);
-        if (item == null || item.toString().equals("minecraft:air") || !BuiltInRegistries.ITEM.containsKey(item)) {
-            throw new ApiFailure("unknown_id", "Unknown item ID: " + requested);
+    static Object find(JsonObject args) {
+        StorageQuery requested = StorageQuery.parse(args);
+        List<ItemQuery> queries = requested.items().stream().map(StorageMemory::resolveItem).distinct().toList();
+        if (!requested.batch() && !queries.get(0).known()) {
+            throw new ApiFailure("unknown_id", "Unknown item ID: " + requested.items().get(0));
         }
-        return find(LocalWorldMemory.current(), item.toString());
+        BatchSearch found = find(LocalWorldMemory.current(), queries);
+        if (requested.batch()) return found;
+        ItemMatches only = found.results().get(0);
+        return new Search(true, only.item(), found.indexed(), found.refreshed(), found.unverified(),
+                only.more(), only.matches());
     }
 
-    private static synchronized Search find(LocalWorldMemory world, String item) {
+    private static ItemQuery resolveItem(String requested) {
+        ResourceLocation item = ResourceLocation.tryParse(requested);
+        if (item == null) return new ItemQuery(requested, false);
+        String id = item.toString();
+        return new ItemQuery(id, !id.equals("minecraft:air") && BuiltInRegistries.ITEM.containsKey(item));
+    }
+
+    private static synchronized BatchSearch find(LocalWorldMemory world, List<ItemQuery> queries) {
         Path file = world.root().resolve(FILE);
         try {
             Map<Spot, Entry> previous = StorageIndex.read(file);
@@ -111,24 +125,43 @@ final class StorageMemory {
             if (!next.equals(previous)) StorageIndex.write(file, next);
 
             String dimension = world.dimension().location().toString();
-            List<Match> matches = next.values().stream()
-                    .filter(entry -> entry.checkedAt() != null && entry.items().containsKey(item))
-                    .map(entry -> {
-                        Spot spot = entry.spot();
-                        return new Match(spot.dimension(), spot.x(), spot.y(), spot.z(),
-                                entry.items().get(item), fresh.contains(spot), entry.checkedAt());
-                    })
-                    .sorted(Comparator.comparing(Match::fresh).reversed()
-                            .thenComparing(match -> !match.dimension().equals(dimension))
-                            .thenComparingDouble(match -> match.dimension().equals(dimension)
-                                    ? world.position().distSqr(new BlockPos(match.x(), match.y(), match.z())) : 0))
+            Set<String> ids = new HashSet<>();
+            for (ItemQuery query : queries) {
+                if (query.known()) ids.add(query.id());
+            }
+            List<Entry> ordered = next.values().stream()
+                    .filter(entry -> entry.checkedAt() != null && ids.stream().anyMatch(entry.items()::containsKey))
+                    .sorted(Comparator.comparing((Entry entry) -> !fresh.contains(entry.spot()))
+                            .thenComparing(entry -> !entry.spot().dimension().equals(dimension))
+                            .thenComparingDouble(entry -> {
+                                Spot spot = entry.spot();
+                                return spot.dimension().equals(dimension)
+                                        ? world.position().distSqr(new BlockPos(spot.x(), spot.y(), spot.z())) : 0;
+                            }))
                     .toList();
-            int more = Math.max(0, matches.size() - MATCH_LIMIT);
-            return new Search(true, item, next.size(), fresh.size(), next.size() - fresh.size(), more,
-                    matches.subList(0, Math.min(matches.size(), MATCH_LIMIT)));
+            List<ItemMatches> results = queries.stream().map(query -> matches(query, ordered, fresh)).toList();
+            return new BatchSearch(true, next.size(), fresh.size(), next.size() - fresh.size(), results);
         } catch (IOException e) {
             throw LocalWorldMemory.failure(FILE, e);
         }
+    }
+
+    private static ItemMatches matches(ItemQuery query, List<Entry> ordered, Set<Spot> fresh) {
+        if (!query.known()) return new ItemMatches(query.id(), "unknown_id", 0, List.of());
+        List<Match> matches = new ArrayList<>(MATCH_LIMIT);
+        int more = 0;
+        for (Entry entry : ordered) {
+            Integer count = entry.items().get(query.id());
+            if (count == null) continue;
+            if (matches.size() == MATCH_LIMIT) {
+                more++;
+                continue;
+            }
+            Spot spot = entry.spot();
+            matches.add(new Match(spot.dimension(), spot.x(), spot.y(), spot.z(),
+                    count, fresh.contains(spot), entry.checkedAt()));
+        }
+        return new ItemMatches(query.id(), null, more, matches);
     }
 
     private static boolean fits(Map<Spot, Entry> index, Entry entry) {
