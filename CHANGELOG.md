@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.7.0
+
+**The world remembers where you left off.**
+
+Agents can resume work across chats and Minecraft restarts with saved checkpoints, one active task per world, and a searchable stockroom index.
+
+- Use `world/checkpoint/save` and `world/checkpoints` to save and retrieve named positions, including their dimensions and optional notes.
+- Use `task` in a private single-player world to save the goal, progress, next step, and an optional checkpoint.
+- Use `storage` to register nearby chests and barrels, then look up a materials list in one call. Searches refresh known containers in loaded chunks and mark older counts when a container is unavailable. Batch searches return one location per item by default.
+- Use `container/countItem` and `container/takeItem` to verify or take an exact item from an open chest or barrel. Partial stacks use a short sequence of inventory clicks.
+- The README includes the agent workflow for resuming a task and collecting its materials.
+
 ## 2.6.1
 
 - `mc.build` returns JavaScript objects on both success and failure. Remove `JSON.parse` around build calls in existing scripts.
