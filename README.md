@@ -107,6 +107,23 @@ In MCP snapshots, `hostile` lists up to five nearest mobs within 16 blocks. `mor
 - Each script starts in a fresh Rhino scope. MCP `script/eval` uses `mcpEvalTimeoutSeconds` (default 120) from `config/neurobridge.json` and automatically aborts the run on timeout.
 - Only one script runs at a time, and a second call does not queue. It returns `{ok: false, reason: "engine_busy", running: {source, script, startedAtMs, elapsedMs, progress}, hint}`. Retry only after re-reading the world: a plan made before the previous script finished is usually stale, which is why the engine refuses instead of deferring it.
 
+### Build plans
+
+Use `mc.build` through `script/eval`. Each call returns a JSON string. The current plan stays in the client across script calls. Creating another plan replaces its ID, and changing worlds invalidates it.
+
+```js
+// Replace the waypoints with positions from your world. Y is the approximate road surface.
+mc.build.road([[100, 64, 100], [111, 64, 100], [115, 65, 104]], 3, 2)
+
+// Or design a structure at an origin. Each entry is [dx, dy, dz, blockId].
+mc.build.create([100, 64, 100], [[0, 0, 0, "cobblestone"], [1, 0, 0, "oak_planks"]])
+```
+
+- `road(points, width?, maxFill?)` uses gravel and fills low spots with cobblestone. Use width 1, 3, or 5 and at most 4 fill blocks per column. It looks for exposed ground near each waypoint's height and raises low columns to limit height changes between neighbors to one block.
+- `create(origin, blocks)` supports up to 2,048 full placeable blocks using their default block states, with a bounding box of at most 131,072 cells. Only the listed cells are part of the plan.
+- `preview(planId)` lists matching and missing blocks, occupied targets, unsupported falling blocks, unverified cells, and inventory shortages. `start(planId)` rechecks those conditions before launching. Use native Baritone with `allowBreak` set to false and keep `allowBreakAnyway` empty. Put the required materials on the hotbar or enable Baritone's `allowInventory` for access to the main inventory.
+- `verify(planId)` repeats the world comparison. Use its `complete` field to confirm completion. If the task stopped partway through, fix the reported issues and call `start` again with the same ID. Use `baritone/control` to stop a running build before restarting it.
+
 ### Baritone
 
 Baritone is a requirement of this mod, not an optional extra. It is the navigation engine: `mine`, `build`, `farm`, `explore`, `follow` and every `goto` are its processes, it keeps routes off lava and cliffs, and the combat guard hands routeing back to it as soon as a fight ends. Without it the mod still loads, because a Baritone distribution can be a plain library jar that Forge does not see as a mod, but navigation answers `baritone_unavailable`, startup logs the reason, and `health` reports `baritoneAvailable: false`.

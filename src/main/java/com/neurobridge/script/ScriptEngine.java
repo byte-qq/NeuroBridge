@@ -1,6 +1,7 @@
 package com.neurobridge.script;
 
 import com.mojang.logging.LogUtils;
+import com.neurobridge.api.BuildApi;
 import com.neurobridge.api.GuiApi;
 import com.neurobridge.api.InventoryApi;
 import com.neurobridge.api.McRootApi;
@@ -93,6 +94,10 @@ public final class ScriptEngine {
         ScriptableObject guiObj = (ScriptableObject) cx.newObject(scope);
         bindFunctions(cx, guiObj, GuiApi.FUNCTIONS, GuiApi.class);
         ScriptableObject.putProperty(mcObj, "gui", guiObj, cx);
+
+        ScriptableObject buildObj = (ScriptableObject) cx.newObject(scope);
+        bindFunctions(cx, buildObj, BuildApi.FUNCTIONS, BuildApi.class);
+        ScriptableObject.putProperty(mcObj, "build", buildObj, cx);
 
         ScriptableObject brObj = (ScriptableObject) cx.newObject(scope);
         bindFunctions(cx, brObj, BaritoneBridge.FUNCTIONS, BaritoneBridge.class);

@@ -77,7 +77,7 @@ final class ToolCatalog {
 
     static JsonArray build() {
         JsonArray t = new JsonArray();
-        t.add(tool("script/eval", "Run JS (mc.*, br.*).", schema(prop("code", "string", true))));
+        t.add(tool("script/eval", "Run JS (mc.*, mc.build.*, br.*).", schema(prop("code", "string", true))));
         t.add(tool("script/evalAsync", "Start async JS.", schema(prop("code", "string", true))));
         t.add(tool("script/status", "Result, logs, telemetry.", schema(
                 prop("fullResult", "boolean", false, "Untruncated result", false))));

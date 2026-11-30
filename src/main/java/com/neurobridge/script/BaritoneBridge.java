@@ -8,16 +8,21 @@ import dev.latvian.mods.rhino.Function;
 import dev.latvian.mods.rhino.Scriptable;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Vec3i;
 import net.minecraft.network.chat.Component;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.fml.ModList;
 import org.slf4j.Logger;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
@@ -479,6 +484,100 @@ public final class BaritoneBridge {
                 ? "build " + file + " " + ((Number) args[1]).intValue() + " "
                         + ((Number) args[2]).intValue() + " " + ((Number) args[3]).intValue()
                 : "build " + file).toString();
+    }
+
+    /** Called on the game thread after the plan has been checked against the world. */
+    public static JsonObject startBuildPlan(String name, BlockPos origin, Vec3i size, Map<BlockPos, BlockState> cells) {
+        Class<?> api = resolveBaritoneApiClass();
+        if (api == null) return buildPlanResult("baritone_native_required", "The Baritone API is required for in-memory plans");
+        Object br = getPrimaryBaritone();
+        if (br == null) return buildPlanResult("baritone_reflection_error", getLastBaritoneError());
+
+        try {
+            ClassLoader loader = api.getClassLoader();
+            Class<?> baritoneType = Class.forName("baritone.api.IBaritone", true, loader);
+            Class<?> builderType = Class.forName("baritone.api.process.IBuilderProcess", true, loader);
+            Class<?> schematicType = Class.forName("baritone.api.schematic.ISchematic", true, loader);
+            Object builder = baritoneType.getMethod("getBuilderProcess").invoke(br);
+            StateCheck state = queryBaritoneState();
+            if (state.state() == BaritoneState.ERROR || state.state() == BaritoneState.UNAVAILABLE) {
+                return buildPlanResult("baritone_reflection_error", state.detail());
+            }
+            if (state.state() == BaritoneState.ACTIVE || Boolean.TRUE.equals(builderType.getMethod("isActive").invoke(builder))) {
+                return buildPlanResult("baritone_busy", "Stop the current Baritone task before starting a plan");
+            }
+
+            Object settings = api.getMethod("getSettings").invoke(null);
+            String incompatible = incompatibleBuildSetting(settings);
+            if (incompatible != null) return buildPlanResult("baritone_build_settings", incompatible);
+
+            Object schematic = Proxy.newProxyInstance(loader, new Class<?>[]{schematicType}, (proxy, method, args) -> {
+                return switch (method.getName()) {
+                    case "widthX" -> size.getX();
+                    case "heightY" -> size.getY();
+                    case "lengthZ" -> size.getZ();
+                    case "desiredState", "inSchematic" -> {
+                        BlockState desired = cells.get(origin.offset((int) args[0], (int) args[1], (int) args[2]));
+                        BlockState current = (BlockState) args[3];
+                        // A masked cell never requests air or replacement of a conflicting block.
+                        yield method.getName().equals("desiredState") ? desired
+                                : desired != null && (current == null || current.isAir() || current.equals(desired));
+                    }
+                    case "toString" -> name;
+                    case "hashCode" -> System.identityHashCode(proxy);
+                    case "equals" -> proxy == args[0];
+                    default -> InvocationHandler.invokeDefault(proxy, method, args == null ? new Object[0] : args);
+                };
+            });
+            builderType.getMethod("build", String.class, schematicType, Vec3i.class).invoke(builder, name, schematic, origin);
+            clearKnownGoal(true);
+            ScriptEngine.claimNavigation();
+            return buildPlanResult("started", "");
+        } catch (Exception | LinkageError error) {
+            lastBaritoneError = describeException(error);
+            LOGGER.warn("Cannot start Baritone build plan: {}", lastBaritoneError);
+            return buildPlanResult("baritone_reflection_error", lastBaritoneError);
+        }
+    }
+
+    private static String incompatibleBuildSetting(Object settings) throws ReflectiveOperationException {
+        if (!Boolean.FALSE.equals(settingValue(settings, "allowBreak"))
+                || !List.of().equals(settingValue(settings, "allowBreakAnyway"))) {
+            return "Set Baritone allowBreak to false and keep allowBreakAnyway empty";
+        }
+        if (!Boolean.TRUE.equals(settingValue(settings, "allowPlace"))) return "Set Baritone allowPlace to true";
+        Map<String, Object> expected = Map.ofEntries(
+                Map.entry("schematicOrientationX", false), Map.entry("schematicOrientationY", false),
+                Map.entry("schematicOrientationZ", false), Map.entry("buildRepeat", Vec3i.ZERO),
+                Map.entry("buildSubstitutes", Map.of()), Map.entry("buildValidSubstitutes", Map.of()),
+                Map.entry("startAtLayer", 0), Map.entry("buildSchematicMirror", "NONE"),
+                Map.entry("buildSchematicRotation", "NONE"));
+        for (var entry : expected.entrySet()) {
+            Object actual;
+            try {
+                actual = settingValue(settings, entry.getKey());
+            } catch (NoSuchFieldException missing) {
+                // Mirror and rotation settings are absent in some 1.10.x releases.
+                if (entry.getKey().startsWith("buildSchematic")) continue;
+                throw missing;
+            }
+            if (actual instanceof Enum<?> option) actual = option.name();
+            if (!entry.getValue().equals(actual)) return "Reset Baritone " + entry.getKey() + " before starting a plan";
+        }
+        return null;
+    }
+
+    private static Object settingValue(Object settings, String name) throws ReflectiveOperationException {
+        Object setting = settings.getClass().getField(name).get(settings);
+        return setting.getClass().getField("value").get(setting);
+    }
+
+    private static JsonObject buildPlanResult(String reason, String detail) {
+        JsonObject result = new JsonObject();
+        result.addProperty("ok", "started".equals(reason));
+        result.addProperty("reason", reason);
+        if (!detail.isBlank()) result.addProperty("detail", detail);
+        return result;
     }
 
     public static String farmReport(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
