@@ -6,12 +6,15 @@ import com.google.gson.JsonObject;
 import java.util.ArrayList;
 import java.util.List;
 
-record StorageQuery(boolean batch, List<String> items) {
+record StorageQuery(boolean batch, List<String> items, int limit) {
     static final int MAX_ITEMS = 32;
+    private static final int MAX_MATCHES = 5;
 
     static StorageQuery parse(JsonObject args) {
-        if (!args.has("items")) {
-            return new StorageQuery(false, List.of(LocalWorldMemory.field(args, "item", 160, true)));
+        boolean batch = args.has("items");
+        int limit = limit(args, batch ? 1 : MAX_MATCHES);
+        if (!batch) {
+            return new StorageQuery(false, List.of(LocalWorldMemory.field(args, "item", 160, true)), limit);
         }
         if (args.has("item")) throw new IllegalArgumentException("Provide either item or items");
         JsonElement values = args.get("items");
@@ -25,6 +28,20 @@ record StorageQuery(boolean batch, List<String> items) {
             }
             items.add(LocalWorldMemory.text(value.getAsString().strip(), "item ID", 160, true));
         }
-        return new StorageQuery(true, List.copyOf(items));
+        return new StorageQuery(true, List.copyOf(items), limit);
+    }
+
+    private static int limit(JsonObject args, int fallback) {
+        if (!args.has("limit")) return fallback;
+        JsonElement value = args.get("limit");
+        if (value.isJsonPrimitive() && value.getAsJsonPrimitive().isNumber()) {
+            try {
+                int count = value.getAsBigDecimal().intValueExact();
+                if (count >= 1 && count <= MAX_MATCHES) return count;
+            } catch (ArithmeticException | NumberFormatException ignored) {
+                // Use the same error for fractional, out-of-range and nonnumeric limits.
+            }
+        }
+        throw new IllegalArgumentException("limit must be an integer from 1 to " + MAX_MATCHES);
     }
 }

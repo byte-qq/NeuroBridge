@@ -133,15 +133,16 @@ final class ToolCatalog {
                 prop("item", "string", true))));
         t.add(tool("container/takeItem", "Take item ID from open chest.", schema(
                 prop("item", "string", true), prop("count", "integer", true))));
-        JsonObject storage = ToolGroup.STORAGE.definition("Index or find stored items.",
-                prop("radius", "integer", false), prop("item", "string", false), prop("items", "array", false));
+        JsonObject storage = ToolGroup.STORAGE.definition("Scan/find supplies.",
+                prop("radius", "integer", false), prop("item", "string", false),
+                prop("items", "array", false), prop("limit", "integer", false));
         JsonObject itemList = storage.getAsJsonObject("inputSchema").getAsJsonObject("properties").getAsJsonObject("items");
         JsonObject itemType = new JsonObject();
         itemType.addProperty("type", "string");
         itemList.add("items", itemType);
         itemList.addProperty("maxItems", StorageQuery.MAX_ITEMS);
         t.add(storage);
-        t.add(ToolGroup.TASK.definition("Read, save or clear active task.",
+        t.add(ToolGroup.TASK.definition("Task memory.",
                 prop("goal", "string", false), prop("done", "string", false),
                 prop("next", "string", false), prop("checkpoint", "string", false)));
         t.add(tool("inv/craftRecipe", "Craft via book or grid.", schema(

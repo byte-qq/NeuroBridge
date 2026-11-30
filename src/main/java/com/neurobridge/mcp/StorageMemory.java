@@ -37,7 +37,6 @@ import java.util.Set;
 
 final class StorageMemory {
     private static final String FILE = "neurobridge-storage.json";
-    private static final int MATCH_LIMIT = 5;
     private static final int CHUNK_BATCH = 8;
     private static final int CONTAINER_BATCH = 24;
     private static final int MAX_SCAN_SPOTS = StorageIndex.MAX_CONTAINERS * 2;
@@ -92,7 +91,7 @@ final class StorageMemory {
         if (!requested.batch() && !queries.get(0).known()) {
             throw new ApiFailure("unknown_id", "Unknown item ID: " + requested.items().get(0));
         }
-        BatchSearch found = find(LocalWorldMemory.current(), queries);
+        BatchSearch found = find(LocalWorldMemory.current(), queries, requested.limit());
         if (requested.batch()) return found;
         ItemMatches only = found.results().get(0);
         return new Search(true, only.item(), found.indexed(), found.refreshed(), found.unverified(),
@@ -106,7 +105,7 @@ final class StorageMemory {
         return new ItemQuery(id, !id.equals("minecraft:air") && BuiltInRegistries.ITEM.containsKey(item));
     }
 
-    private static synchronized BatchSearch find(LocalWorldMemory world, List<ItemQuery> queries) {
+    private static synchronized BatchSearch find(LocalWorldMemory world, List<ItemQuery> queries, int limit) {
         Path file = world.root().resolve(FILE);
         try {
             Map<Spot, Entry> previous = StorageIndex.read(file);
@@ -139,21 +138,21 @@ final class StorageMemory {
                                         ? world.position().distSqr(new BlockPos(spot.x(), spot.y(), spot.z())) : 0;
                             }))
                     .toList();
-            List<ItemMatches> results = queries.stream().map(query -> matches(query, ordered, fresh)).toList();
+            List<ItemMatches> results = queries.stream().map(query -> matches(query, ordered, fresh, limit)).toList();
             return new BatchSearch(true, next.size(), fresh.size(), next.size() - fresh.size(), results);
         } catch (IOException e) {
             throw LocalWorldMemory.failure(FILE, e);
         }
     }
 
-    private static ItemMatches matches(ItemQuery query, List<Entry> ordered, Set<Spot> fresh) {
+    private static ItemMatches matches(ItemQuery query, List<Entry> ordered, Set<Spot> fresh, int limit) {
         if (!query.known()) return new ItemMatches(query.id(), "unknown_id", 0, List.of());
-        List<Match> matches = new ArrayList<>(MATCH_LIMIT);
+        List<Match> matches = new ArrayList<>(limit);
         int more = 0;
         for (Entry entry : ordered) {
             Integer count = entry.items().get(query.id());
             if (count == null) continue;
-            if (matches.size() == MATCH_LIMIT) {
+            if (matches.size() == limit) {
                 more++;
                 continue;
             }
