@@ -76,8 +76,12 @@ Reads return their usual value on success. Expected failures return `{ok:false, 
 | `world/snapshot` | Rounded player position and health, hunger, armor, light and time, nearby mobs, stations and combined inventory counts. `lightLevel` already folds in sky and block light; the raw layers are not sent. |
 | `world/checkpoints` | Saved checkpoints for the current world across all dimensions, most recently saved first, plus the player's current dimension. Takes no arguments. |
 | `world/checkpoint/save` | Saves or updates a named checkpoint and returns it. Use `{"name":"road_resume","note":"Continue east from the bridge"}` to save the block the player occupies. Pass all of `x`, `y`, and `z` to save an explicit block in the current dimension. |
+| `container/countItem` | Counts one item ID in the open chest or barrel. Example arguments `{"item":"minecraft:iron_ingot"}`. Returns `{"count":48}` for a chest holding 48 ingots. |
+| `container/takeItem` | Moves up to the requested count from the open chest or barrel into the player's inventory and reports `moved`. Example arguments `{"item":"minecraft:iron_ingot","count":32}`. |
 
 Use `status` for routine polling. `inventory.types` counts distinct item IDs and `inventory.count` counts individual items. `more` counts hostiles beyond the three shown.
+
+Container calls use exact item IDs. Bare IDs resolve in the `minecraft` namespace. The count includes both halves of a double chest and excludes the player's slots. Pass a positive integer to `container/takeItem` and always check `moved`: available stock or inventory space can be lower than the request. Both calls require the container screen to be open.
 
 To resume in a new agent session, load the same world and call `world/checkpoints`. Each entry contains `name`, `dimension`, `x`, `y`, `z`, and an optional `note`. Match the entry's dimension to the top-level `dimension` before passing its coordinates to `baritone/goto`. Names are case-sensitive and unique within a world, including across dimensions. Saving the same name replaces the point and its note. Names are limited to 64 characters and notes to 240.
 

@@ -22,12 +22,14 @@ import net.minecraft.world.entity.player.StackedContents;
 import net.minecraft.world.food.FoodProperties;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.AbstractFurnaceMenu;
+import net.minecraft.world.inventory.ChestMenu;
 import net.minecraft.world.inventory.ClickType;
 import net.minecraft.world.inventory.CraftingMenu;
 import net.minecraft.world.inventory.InventoryMenu;
 import net.minecraft.world.inventory.RecipeBookMenu;
 import net.minecraft.world.inventory.ResultSlot;
 import net.minecraft.world.inventory.Slot;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.crafting.CraftingRecipe;
@@ -90,7 +92,7 @@ public final class InventoryApi {
             "getContainerType", "getContainerSize", "getMenuSize", "getContainerItem", "getContainerAllItems",
             "clickMenuSlot", "clickSlot", "clickSlotRight", "quickMove", "quickMoveItem",
             "moveMenuSlot", "moveItem", "moveSlot", "swapSlots", "dropSlot", "dropCarried",
-            "depositItem", "withdrawItem", "storeAllExcept", "furnaceLoad", "furnaceTake", "furnaceStatus",
+            "depositItem", "withdrawItem", "takeContainerItem", "storeAllExcept", "furnaceLoad", "furnaceTake", "furnaceStatus",
             // Crafting in 2x2 inventory or 3x3 crafting table
             "craft", "craftGrid", "craftRecipe"
     );
@@ -949,9 +951,19 @@ public final class InventoryApi {
     }
 
     private static boolean clickAndWait(AbstractContainerMenu menu, int slot, int button, ClickType type) {
+        return clickAndWait(menu, slot, button, type, source -> true);
+    }
+
+    private static boolean clickTransferSource(AbstractContainerMenu menu, int slot, ItemStack expected, ClickType type) {
+        return clickAndWait(menu, slot, 0, type, source -> menu.getCarried().isEmpty()
+                && source.isActive() && source.mayPickup(MC.player) && ItemStack.matches(expected, source.getItem()));
+    }
+
+    private static boolean clickAndWait(AbstractContainerMenu menu, int slot, int button, ClickType type,
+                                        Predicate<Slot> canClick) {
         boolean sent = ScriptEngine.submitToGameThread(() -> {
             if (activeMenu() != menu || MC.gameMode == null || MC.player == null || isCreativePicker(menu)) return false;
-            if (slot < 0 || slot >= menu.slots.size()) return false;
+            if (slot < 0 || slot >= menu.slots.size() || !canClick.test(menu.getSlot(slot))) return false;
             clickMenu(menu, slot, button, type);
             return true;
         });
@@ -1268,6 +1280,53 @@ public final class InventoryApi {
         return transferItems(cx, thisObj, stack -> matchesItem(stack, query), false, false, limit);
     }
 
+    public static int countOpenContainerItem(String itemId) {
+        Item item = exactStoredItem(itemId);
+        return ScriptEngine.submitToGameThread(() -> {
+            var container = requireChestMenu().getContainer();
+            int count = 0;
+            for (int i = 0; i < container.getContainerSize(); i++) {
+                ItemStack stack = container.getItem(i);
+                if (stack.is(item)) count += stack.getCount();
+            }
+            return count;
+        });
+    }
+
+    public static Scriptable takeContainerItem(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+        if (args.length < 2 || !(args[0] instanceof CharSequence itemId)
+                || !ActionResult.integer(args[1]) || ((Number) args[1]).intValue() <= 0) {
+            return serializeTransferResult(cx, thisObj, false, 0, ActionResult.INVALID_ARGUMENT,
+                    "Expected an item ID and a positive integer count");
+        }
+        Item item;
+        ChestMenu menu;
+        try {
+            item = exactStoredItem(itemId.toString());
+            menu = ScriptEngine.submitToGameThread(InventoryApi::requireChestMenu);
+        } catch (RuntimeException e) {
+            ApiFailure failure = ApiFailure.find(e);
+            if (failure == null) throw e;
+            return serializeTransferResult(cx, thisObj, false, 0, failure.reason(), failure.getMessage());
+        }
+        return transferItems(cx, thisObj, menu, stack -> stack.is(item), false, false, ((Number) args[1]).intValue());
+    }
+
+    private static Item exactStoredItem(String itemId) {
+        ResourceLocation id = ResourceLocation.tryParse(itemId.strip());
+        Item item = id == null ? null : BuiltInRegistries.ITEM.getOptional(id).orElse(null);
+        if (item == null || item == Items.AIR) {
+            throw new ApiFailure(ActionResult.UNKNOWN_ID, "Unknown item ID: " + itemId);
+        }
+        return item;
+    }
+
+    private static ChestMenu requireChestMenu() {
+        requirePlayer();
+        if (activeMenu() instanceof ChestMenu menu) return menu;
+        throw new ApiFailure(ActionResult.BLOCKED, "Open a chest or barrel first");
+    }
+
     private static Scriptable serializeTransferResult(Context cx, Scriptable scope, boolean ok, int moved, String reason, String detail) {
         Scriptable res = cx.newObject(scope);
         res.put(cx, "ok", res, ok);
@@ -1286,12 +1345,17 @@ public final class InventoryApi {
         if (limit <= 0) {
             return serializeTransferResult(cx, scope, false, 0, ActionResult.INVALID_ARGUMENT, "Transfer limit must be positive");
         }
-        AbstractContainerMenu menu = ScriptEngine.submitToGameThread(InventoryApi::activeMenu);
+        return transferItems(cx, scope, ScriptEngine.submitToGameThread(InventoryApi::activeMenu),
+                matches, deposit, skipHotbar, limit);
+    }
+
+    private static Scriptable transferItems(Context cx, Scriptable scope, AbstractContainerMenu menu,
+                                            Predicate<ItemStack> matches, boolean deposit, boolean skipHotbar, int limit) {
         String[] initCheck = ScriptEngine.submitToGameThread(() -> {
             if (MC.player == null || MC.gameMode == null) {
                 return new String[]{ActionResult.NO_WORLD, "No world loaded"};
             }
-            if (menu == null || menu == MC.player.inventoryMenu || isCreativePicker(menu)) {
+            if (menu == null || activeMenu() != menu || menu == MC.player.inventoryMenu || isCreativePicker(menu)) {
                 return new String[]{ActionResult.BLOCKED, "No external container open"};
             }
             if (!menu.getCarried().isEmpty()) {
@@ -1355,7 +1419,7 @@ public final class InventoryApi {
             if (candidate.isResultSlot()) {
                 takeOneResultTicks(menu, candidate.slotIndex());
             } else if (candidate.stack().getCount() <= remaining && candidate.roomAvailable() >= candidate.stack().getCount()) {
-                clickAndWait(menu, candidate.slotIndex(), 0, ClickType.QUICK_MOVE);
+                clickTransferSource(menu, candidate.slotIndex(), candidate.stack(), ClickType.QUICK_MOVE);
             } else {
                 transferPartialTicks(menu, candidate.slotIndex(), candidate.stack(), deposit, remaining);
             }
@@ -1413,7 +1477,7 @@ public final class InventoryApi {
                 if (amount <= 0) continue;
 
                 if (!pickedUp) {
-                    if (!clickAndWait(menu, sourceIndex, 0, ClickType.PICKUP)) return;
+                    if (!clickTransferSource(menu, sourceIndex, stack, ClickType.PICKUP)) return;
                     pickedUp = ScriptEngine.submitToGameThread(() -> activeMenu() == menu && !menu.getCarried().isEmpty());
                     if (!pickedUp) return;
                 }

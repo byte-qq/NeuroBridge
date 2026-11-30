@@ -80,7 +80,7 @@ final class ToolCatalog {
         t.add(tool("script/eval", "Run JS (mc.*, mc.build.*, br.*).", schema(prop("code", "string", true))));
         t.add(tool("script/evalAsync", "Start async JS.", schema(prop("code", "string", true))));
         t.add(tool("script/status", "Result, logs, telemetry.", schema(
-                prop("fullResult", "boolean", false, "Untruncated result", false))));
+                prop("fullResult", "boolean", false, "", false))));
         t.add(tool("script/watch", "Wait for script or trigger.", schema(
                 prop("timeoutSeconds", "number", false, "", 30),
                 prop("stallSeconds", "number", false, "0 disables", 5),
@@ -89,31 +89,31 @@ final class ToolCatalog {
         t.add(tool("script/abort", "Abort script.", schema()));
         t.add(tool("status", "Player, threats, items, guard.", schema()));
         t.add(tool("health", "Client and guard.", schema()));
-        t.add(tool("gui/screenshot", "Whole screen, scaled. Cost is pixels, not bytes.", schema(
-                prop("grid", "boolean", false, "Framebuffer grid", true),
+        t.add(tool("gui/screenshot", "Scaled screen capture.", schema(
+                prop("grid", "boolean", false, "", true),
                 prop("maxWidth", "integer", false, "1-1920 px", 640),
                 prop("maxHeight", "integer", false, "1-1080 px", 360),
                 prop("format", "string", false, "image|base64|jpeg", "image"))));
         t.add(tool("wait", "Sleep.", schema(prop("seconds", "number", false))));
         t.add(tool("player/eat", "Eat; restore slot.", schema(
                 prop("item", "string", false, "ID/name/slot 0-35"),
-                prop("allowPullFromInv", "boolean", false, "Pull food", true))));
+                prop("allowPullFromInv", "boolean", false, "", true))));
         t.add(tool("player/sleep", "Sleep in bed.", schema(
-                prop("radius", "integer", false, "Blocks", 32),
-                prop("walk", "boolean", false, "Auto-walk", true))));
+                prop("radius", "integer", false, "", 32),
+                prop("walk", "boolean", false, "", true))));
         t.add(tool("player/attackHostile", "Melee hostile.", schema(
-                prop("range", "number", false, "Blocks", 4.2))));
+                prop("range", "number", false, "", 4.2))));
         t.add(tool("inv/refill", "Refill hotbar.", schema(
                 prop("slot", "integer", true, "0-8"),
                 prop("item", "string", false, "ID or current"))));
-        t.add(tool("baritone/goto", "Walk to block; wait for arrival, timeout or stall.", schema(
+        t.add(tool("baritone/goto", "Walk to block and report arrival.", schema(
                 prop("x", "integer", true),
                 prop("y", "integer", true),
                 prop("z", "integer", true),
-                prop("radius", "integer", false, "Blocks", 2),
+                prop("radius", "integer", false, "", 2),
                 prop("timeoutSeconds", "number", false, "Below eval timeout", 60),
                 prop("stallSeconds", "number", false, "0 disables", 5),
-                prop("keepRunning", "boolean", false, "Detach", false))));
+                prop("keepRunning", "boolean", false, "", false))));
         t.add(tool("baritone/status", "Process, state, ETA, warnings.", schema()));
         t.add(tool("baritone/command", "Dispatch; report acceptance.", schema(
                 prop("command", "string", true, "Omit #"))));
@@ -127,14 +127,18 @@ final class ToolCatalog {
                 prop("z", "integer", false),
                 prop("note", "string", false))));
         t.add(tool("world/checkpoints", "List saved points in this world.", schema()));
+        t.add(tool("container/countItem", "Count item ID in open chest.", schema(
+                prop("item", "string", true))));
+        t.add(tool("container/takeItem", "Take item ID from open chest.", schema(
+                prop("item", "string", true), prop("count", "integer", true))));
         t.add(tool("inv/craftRecipe", "Craft via book or grid.", schema(
-                prop("item", "string", true, "Item ID"),
+                prop("item", "string", true),
                 prop("count", "integer", false, "", 1),
                 prop("autoIntermediate", "boolean", false, "Craft planks/sticks", false))));
         t.add(tool("inv/furnaceLoad", "Load open furnace.", schema(
                 prop("input", "string", true),
                 prop("count", "integer", false, "", 1),
-                prop("fuel", "string", false, "Fuel item ID"))));
+                prop("fuel", "string", false))));
         t.add(tool("inv/furnaceTake", "Collect output.", schema()));
         t.add(tool("inv/furnaceStatus", "Slots and progress.", schema()));
         t.add(tool("player/placeNear", "Place item nearby.", schema(
@@ -161,11 +165,11 @@ final class ToolCatalog {
                 prop("holdSeconds", "number", false),
                 prop("keys", "string", false, "Comma separated"),
                 prop("text", "string", false),
-                prop("pressEnter", "boolean", false, "Submit", false)));
+                prop("pressEnter", "boolean", false, "", false)));
         t.add(ToolGroup.GUI.definition("Read or operate screen.",
-                prop("compact", "boolean", false, "Text, type, index", false),
+                prop("compact", "boolean", false, "", false),
                 prop("target", "string", false, "Button text/class"),
-                prop("text", "string", false, "List entry substring")));
+                prop("text", "string", false, "Entry substring")));
         return t;
     }
 

@@ -7,6 +7,7 @@ import com.google.gson.*;
 import com.mojang.logging.LogUtils;
 import com.neurobridge.NeuroBridgeMod;
 import com.neurobridge.api.GuiApi;
+import com.neurobridge.api.InventoryApi;
 import com.neurobridge.api.DayCycle;
 import com.neurobridge.combat.CombatGuard;
 import com.neurobridge.config.NeuroConfig;
@@ -551,6 +552,18 @@ public final class McpServer {
                 }
                 case "world/checkpoint/save" -> content.add(text(GSON.toJson(CheckpointTools.save(args))));
                 case "world/checkpoints" -> content.add(text(GSON.toJson(CheckpointTools.list())));
+                case "container/countItem" -> {
+                    int count = InventoryApi.countOpenContainerItem(containerItemId(args));
+                    JsonObject result = new JsonObject();
+                    result.addProperty("count", count);
+                    content.add(text(GSON.toJson(result)));
+                }
+                case "container/takeItem" -> {
+                    String item = GSON.toJson(containerItemId(args));
+                    int count = positiveCount(args);
+                    content.add(text(ScriptEngine.get().evalMcpSync(
+                            "JSON.stringify(mc.inv.takeContainerItem(" + item + ", " + count + "))")));
+                }
                 case "inv/craftRecipe" -> {
                     String itemJson = GSON.toJson(required(args, "item"));
                     String countJs = args.has("count") ? String.valueOf(args.get("count").getAsInt()) : "null";
@@ -730,5 +743,26 @@ public final class McpServer {
             throw new IllegalArgumentException("missing required parameter '" + name + "'");
         }
         return value.getAsString();
+    }
+
+    private static String containerItemId(JsonObject args) {
+        JsonElement item = args.get("item");
+        if (item == null || !item.isJsonPrimitive() || !item.getAsJsonPrimitive().isString()) {
+            throw new IllegalArgumentException("item must be a string ID");
+        }
+        return required(args, "item");
+    }
+
+    private static int positiveCount(JsonObject args) {
+        JsonElement count = args.get("count");
+        if (count != null && count.isJsonPrimitive() && count.getAsJsonPrimitive().isNumber()) {
+            try {
+                int value = count.getAsBigDecimal().intValueExact();
+                if (value > 0) return value;
+            } catch (ArithmeticException | NumberFormatException ignored) {
+                // Reject fractional or out-of-range values before any inventory action.
+            }
+        }
+        throw new IllegalArgumentException("count must be a positive 32-bit integer");
     }
 }
