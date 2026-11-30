@@ -51,7 +51,7 @@ public final class BuildApi {
     private BuildApi() {}
 
     private record Cell(BlockPos pos, ResourceLocation id) {}
-    private record Plan(int id, BlockPos min, Vec3i size, Map<BlockPos, BlockState> cells) {}
+    private record Plan(int id, BlockPos min, Vec3i size, Map<BlockPos, BlockState> cells, boolean road) {}
     private record Height(BlockPos column, int y) {}
 
     /** create([x,y,z], [[dx,dy,dz,blockId], ...]); block IDs use default states. */
@@ -83,7 +83,7 @@ public final class BuildApi {
                     throw failure("invalid_argument", "Duplicate target at " + coordinates(cell.pos()));
                 }
             }
-            return store(level, blocks);
+            return store(level, blocks, false);
         }).toString();
     }
 
@@ -109,14 +109,14 @@ public final class BuildApi {
                 int base = entry.getValue();
                 int top = profile.get(column);
                 boolean hasGravel = level.getBlockState(column.atY(base)).is(Blocks.GRAVEL);
-                int start = hasGravel && top == base ? base : base + 1;
+                int start = hasGravel && top > base ? base + 1 : base;
                 if (top - start > maxFill) {
                     throw failure("too_much_fill", "Road needs more than " + maxFill + " fill blocks at " + coordinates(column.atY(top)));
                 }
                 for (int y = start; y < top; y++) blocks.put(column.atY(y), Blocks.COBBLESTONE.defaultBlockState());
                 blocks.put(column.atY(top), Blocks.GRAVEL.defaultBlockState());
             }
-            return store(level, blocks);
+            return store(level, blocks, true);
         }).toString();
     }
 
@@ -139,7 +139,8 @@ public final class BuildApi {
             if (plan == null || planLevel.get() != level || plan.id() != id) {
                 throw failure("unknown_plan", "Create a plan in this world first");
             }
-            JsonObject report = compare(level, plan);
+            Plan current = plan;
+            JsonObject report = compare(level, current);
             if (!start) return report;
             if (report.get("complete").getAsBoolean()) {
                 report.addProperty("reason", "already_complete");
@@ -150,14 +151,15 @@ public final class BuildApi {
                 report.addProperty("ok", false);
                 report.addProperty("reason", "plan_blocked");
             } else {
-                JsonObject started = BaritoneBridge.startBuildPlan("NeuroBridge plan " + id, plan.min(), plan.size(), plan.cells());
+                JsonObject started = BaritoneBridge.startBuildPlan("NeuroBridge plan " + id, current.min(), current.size(),
+                        current.cells(), state -> current.road() && isRoadVegetation(state));
                 started.entrySet().forEach(entry -> report.add(entry.getKey(), entry.getValue()));
             }
             return report;
         }).toString();
     }
 
-    private static JsonObject store(ClientLevel level, Map<BlockPos, BlockState> blocks) {
+    private static JsonObject store(ClientLevel level, Map<BlockPos, BlockState> blocks, boolean road) {
         if (blocks.size() > MAX_BLOCKS) throw failure("plan_too_large", "The plan exceeds " + MAX_BLOCKS + " blocks");
         int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE;
         int maxX = Integer.MIN_VALUE, maxY = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
@@ -178,7 +180,7 @@ public final class BuildApi {
         }
         int id = sequence == Integer.MAX_VALUE ? 1 : sequence + 1;
         Plan next = new Plan(id, new BlockPos(minX, minY, minZ), size,
-                Collections.unmodifiableMap(new LinkedHashMap<>(blocks)));
+                Collections.unmodifiableMap(new LinkedHashMap<>(blocks)), road);
         JsonObject report = compare(level, next);
         planLevel = new WeakReference<>(level);
         plan = next;
@@ -187,7 +189,7 @@ public final class BuildApi {
     }
 
     private static JsonObject compare(ClientLevel level, Plan plan) {
-        int matched = 0, missing = 0, conflicts = 0, unread = 0, unsupported = 0;
+        int matched = 0, missing = 0, conflicts = 0, unread = 0, unsupported = 0, vegetation = 0;
         JsonArray examples = new JsonArray();
         JsonArray missingExamples = new JsonArray();
         Map<Block, Integer> required = new LinkedHashMap<>();
@@ -204,11 +206,13 @@ public final class BuildApi {
                 matched++;
                 continue;
             }
-            if (!actual.isAir()) {
+            boolean clearVegetation = plan.road() && isRoadVegetation(actual);
+            if (!actual.isAir() && !clearVegetation) {
                 conflicts++;
                 sample(examples, pos, "occupied");
                 continue;
             }
+            if (clearVegetation) vegetation++;
             missing++;
             required.merge(desired.getBlock(), 1, Integer::sum);
             if (desired.getBlock() instanceof FallingBlock && !hasSupport(level, plan, pos.below())) {
@@ -245,6 +249,7 @@ public final class BuildApi {
         result.addProperty("conflicts", conflicts);
         result.addProperty("unverified", unread);
         result.addProperty("unsupported", unsupported);
+        if (vegetation > 0) result.addProperty("vegetation", vegetation);
         result.addProperty("ready", conflicts == 0 && unread == 0 && unsupported == 0 && shortageTypes == 0);
         result.addProperty("complete", matched == plan.cells().size());
         result.add("shortage", shortage);
@@ -302,12 +307,18 @@ public final class BuildApi {
             if (pending(level, pos) || pending(level, pos.above())) {
                 throw failure("not_verified", "Wait for the block update at " + coordinates(pos));
             }
+            BlockState above = level.getBlockState(pos.above());
             if (state.getFluidState().isEmpty() && state.isFaceSturdy(level, pos, Direction.UP)
-                    && level.getBlockState(pos.above()).isAir()) {
+                    && (above.isAir() || isRoadVegetation(above))) {
                 return state.is(Blocks.GRAVEL) ? y : y + 1;
             }
         }
         throw failure("no_road_surface", "No exposed solid ground near " + coordinates(column.atY(hint)));
+    }
+
+    private static boolean isRoadVegetation(BlockState state) {
+        return state.is(Blocks.GRASS) || state.is(Blocks.TALL_GRASS)
+                || state.is(Blocks.FERN) || state.is(Blocks.LARGE_FERN);
     }
 
     /** Raise low columns until adjacent road heights differ by at most one. */

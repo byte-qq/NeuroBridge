@@ -487,7 +487,8 @@ public final class BaritoneBridge {
     }
 
     /** Called on the game thread after the plan has been checked against the world. */
-    public static JsonObject startBuildPlan(String name, BlockPos origin, Vec3i size, Map<BlockPos, BlockState> cells) {
+    public static JsonObject startBuildPlan(String name, BlockPos origin, Vec3i size, Map<BlockPos, BlockState> cells,
+                                            Predicate<BlockState> replaceable) {
         Class<?> api = resolveBaritoneApiClass();
         if (api == null) return buildPlanResult("baritone_native_required", "The Baritone API is required for in-memory plans");
         Object br = getPrimaryBaritone();
@@ -519,9 +520,9 @@ public final class BaritoneBridge {
                     case "desiredState", "inSchematic" -> {
                         BlockState desired = cells.get(origin.offset((int) args[0], (int) args[1], (int) args[2]));
                         BlockState current = (BlockState) args[3];
-                        // A masked cell never requests air or replacement of a conflicting block.
                         yield method.getName().equals("desiredState") ? desired
-                                : desired != null && (current == null || current.isAir() || current.equals(desired));
+                                : desired != null && (current == null || current.isAir()
+                                || current.equals(desired) || replaceable.test(current));
                     }
                     case "toString" -> name;
                     case "hashCode" -> System.identityHashCode(proxy);
