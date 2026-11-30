@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.6.0
+
+Agents can design and verify builds in JavaScript, including openings and temporary supports.
+
+### Added
+
+- `mc.build.create` turns a list of coordinates and block IDs into a Baritone build plan. `mc.build.road` generates gravel roads with cobblestone fill based on the terrain.
+- Plans can mark doors and other openings with `keepClear`. Agents can preview material shortages and obstructions, verify the result in the world, and use `mc.build.cleanup` to remove reachable scaffolds tracked during the build.
+- The README explains how agents can build, explore for unknown targets, approach and hunt animals, and verify each task.
+
+### Fixed
+
+- The combat guard can jump over a one-block step with enough headroom while approaching a ranged attacker or sprinting away from a threat.
+- `baritone/watch` keeps waiting through a combat guard pause within its original timeout. The guard checks that its pause clears after combat and retries the resume command when needed.
+- A mining message about skipping one unreachable block no longer ends the watch with an error. A failure that cancels mining is still reported.
+
 ## 2.5.0
 
 Two things were still unbounded: the catalog a client reads before it does anything, and the images

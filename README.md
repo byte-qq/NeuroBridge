@@ -107,6 +107,8 @@ In MCP snapshots, `hostile` lists up to five nearest mobs within 16 blocks. `mor
 - Each script starts in a fresh Rhino scope. MCP `script/eval` uses `mcpEvalTimeoutSeconds` (default 120) from `config/neurobridge.json` and automatically aborts the run on timeout.
 - Only one script runs at a time, and a second call does not queue. It returns `{ok: false, reason: "engine_busy", running: {source, script, startedAtMs, elapsedMs, progress}, hint}`. Retry only after re-reading the world: a plan made before the previous script finished is usually stale, which is why the engine refuses instead of deferring it.
 
+To let an agent keep working while you switch to chat or another app, press **F3 + P** in Minecraft until the game reports that pause on lost focus is disabled. Minecraft saves this option per instance. Explicitly opening the pause menu can still pause a single-player world.
+
 ### Build plans
 
 Use `mc.build` through `script/eval`. Each call returns a JSON string. The current plan stays in the client across script calls. Creating another plan replaces its ID, and changing worlds invalidates it.
@@ -115,79 +117,84 @@ Use `mc.build` through `script/eval`. Each call returns a JSON string. The curre
 // Replace the waypoints with positions from your world. Y is the approximate road surface.
 mc.build.road([[100, 64, 100], [111, 64, 100], [115, 65, 104]], 3, 2)
 
-// Or design a structure at an origin. Each entry is [dx, dy, dz, blockId].
-mc.build.create([100, 64, 100], [[0, 0, 0, "cobblestone"], [1, 0, 0, "oak_planks"]])
+// Design a gate with a two-block-high opening. Coordinates are relative to the origin.
+mc.build.create([100, 64, 100], [
+  [0, 0, 0, "oak_planks"], [2, 0, 0, "oak_planks"],
+  [0, 1, 0, "oak_planks"], [2, 1, 0, "oak_planks"],
+  [0, 2, 0, "cobblestone"], [1, 2, 0, "cobblestone"], [2, 2, 0, "cobblestone"]
+], [[1, 0, 0], [1, 1, 0]])
 ```
 
 - `road(points, width?, maxFill?)` uses gravel and fills low spots with cobblestone. Use width 1, 3, or 5 and at most 4 fill blocks per column. It looks for ground near each waypoint's height, raises low columns to limit height changes between neighbors to one block, and allows replacing grass and ferns in road cells.
 - `create(origin, blocks)` supports up to 2,048 full placeable blocks using their default block states, with a bounding box of at most 131,072 cells. Only the listed cells are part of the plan.
 - `create(origin, blocks, keepClear)` also accepts a list of relative coordinates that must remain air. For a doorway, pass positions such as `[[1, 0, 0], [1, 1, 0]]`. Existing blocks in these cells prevent starting the build. Temporary obstructions and unchecked cells prevent `verify` from reporting completion.
-- `preview(planId)` lists matching and missing blocks, occupied targets, unsupported falling blocks, unverified cells, and inventory shortages. `start(planId)` rechecks those conditions before launching. Use native Baritone with `allowBreak` set to false and keep `allowBreakAnyway` empty. Put the required materials on the hotbar or enable Baritone's `allowInventory` for access to the main inventory.
-- `verify(planId)` repeats the world comparison. Use its `complete` field to confirm completion. If the task stopped partway through, fix the reported issues and call `start` again with the same ID. Use `baritone/control` to stop a running build before restarting it.
-- After the builder stops, call `cleanup(planId)` to break reachable scaffolding attributed to this Baritone build and confirmed by the server. `verify` reports these blocks as `scaffolds`, and `cleanup` reports how many were removed and how many remain. Move within reach of the reported cells and call it again if needed. Attribution lasts while the relevant chunks stay loaded in the same world session.
+
+#### Agent build workflow
+
+1. **Survey the site.** Read the ground and the space above it before choosing coordinates. Design structures with `create` and mark every cell that needs to stay open for doors, paths, or headroom in `keepClear`. Use `road` for gravel routes over uneven ground.
+2. **Preview the plan.** Save the returned `planId` for later calls. Read `preview(planId)` and resolve `conflicts`, `obstructed`, `unsupported`, `unverified`, and `shortage` before starting. Reposition to load unchecked cells, gather missing blocks, and adjust the plan or site if existing blocks are in the way. Get permission before removing existing blocks outside the requested work.
+3. **Set up Baritone and build.** Use native mode. Save any settings you change with `br.setting(name)`. The builder requires `allowBreak=false`, an empty `allowBreakAnyway` list, and `allowPlace=true`. Put materials on the hotbar or temporarily enable `allowInventory`. For gravel over new fill, use bottom-up layers (`buildInLayers=true`, `layerOrder=false`, `layerHeight=1`) so the fill is placed first. Call `start(planId)` when `ready` is true, then wait for Baritone to go idle with `baritone/watch` or `baritone/status`.
+4. **Check the world.** Call `verify(planId)` after Baritone stops. If blocks are missing, use the reported positions to diagnose the issue and fix it before restarting with the same `planId`. If the build is still running and needs to be restarted, stop it with `baritone/control` first.
+5. **Remove temporary supports.** With Baritone idle, call `cleanup(planId)`. It removes reachable blocks attributed to this build and reports `removed`, `remaining`, and example positions. For `out_of_reach`, temporarily set Baritone's `allowPlace=false` and keep its `allowBreak=false` while approaching, so navigation leaves no new scaffolding. Retry cleanup from within reach and recheck `remaining`. For a blocked support, move off it if you're standing on it. If it still can't be removed safely, report the position and reason. Cleanup uses NeuroBridge's `allowBreak` permission, and attribution depends on the chunks staying loaded in the same world session.
+6. **Finish and report.** Run `verify(planId)` again. Report the build as complete only when `complete` is `true`, which confirms the planned blocks match, `keepClear` cells are empty, and `scaffolds` is zero. Restore the original Baritone settings even if the task stops early.
 
 ### Baritone
 
-Baritone is a requirement of this mod, not an optional extra. It is the navigation engine: `mine`, `build`, `farm`, `explore`, `follow` and every `goto` are its processes, it keeps routes off lava and cliffs, and the combat guard hands routeing back to it as soon as a fight ends. Without it the mod still loads, because a Baritone distribution can be a plain library jar that Forge does not see as a mod, but navigation answers `baritone_unavailable`, startup logs the reason, and `health` reports `baritoneAvailable: false`.
+Baritone 1.10.x handles pathfinding and movement. Use `script/eval` for world queries and player actions such as attacking a specific animal. Check `health.baritoneAvailable` before starting. In scripts, `br.mode()` reports `native` (API available), `chat_fallback` (chat commands only), or `none`.
 
-`br.mode()` reports how NeuroBridge reached it: `"native"` (API present), `"chat_fallback"` (chat commands only), or `"none"`. Most calls report whether the request was accepted, not whether it succeeded, so navigation is verified with `br.waitUntil()`.
+#### Pick the action
 
-| Group | Methods |
+Send commands through `baritone/command` as `{"command":"..."}` without the chat prefix `#`. Use the tools in the first two rows for coordinates and in-memory plans.
+
+| Goal | Tool or command | How to verify it |
+| --- | --- | --- |
+| Reach known coordinates | `baritone/goto` with `x`, `y`, `z`, and optionally `radius` (default 2). | Wait for `completed`. Read the position again if exact placement or interaction range matters. For a crossing, aim for an accessible landing point. |
+| Build an agent-designed structure or road | Use [`mc.build`](#build-plans) through `script/eval`. | Run `verify(planId)` and clean up tracked scaffolds. |
+| Search terrain for an unknown location | `explore` starts around the current position. `explore 500 -200` sets the center by X and Z. These coordinates set the search center, with no radius limit. | Use the [search workflow](#search-unknown-locations-with-explore) to detect the target and stop. |
+| Follow a moving entity | `follow entity cow` follows loaded entities by type. Use `follow player <name>` for a named player. | Re-read the intended target's distance. If the task is to reach one specific animal in a herd, track its entity ID and navigate to its updated position. |
+| Mine blocks | `mine iron_ore` or `mine 16 iron_ore` to request a quantity. Use the relevant block IDs. | Compare the requested item's inventory count before and after. Blocks can drop a different item, and drops may still be on the ground. |
+| Harvest and replant crops | `farm` or `farm 16` to restrict the farm to a radius of 16 blocks from the start. | Check the inventory change or the crop state, depending on the requested outcome. |
+| Build from a schematic file | `build <file>` or `build <file> <x> <y> <z>` to specify the origin. | Inspect the placed blocks against the schematic and check the intended openings. |
+| Dig a tunnel | Set the heading, then run `tunnel <height> <width> <depth>` for explicit dimensions. Plain `tunnel` digs a one-block-wide, two-block-high passage. | Check position and inspect the tunnel when the requested distance is reached. |
+
+#### Start, monitor, and stop a task
+
+1. **Set a stopping condition.** Record the starting inventory, position, or target ID as needed. Give open-ended tasks a time or distance limit.
+2. **Check that it started.** `baritone/command` returns `{ok, reason, detail, accepted, active, etaSeconds, elapsedMs}`. It checks the process after five ticks. `ok: true` confirms that Baritone took control. On `not_started`, check whether a valid target is loaded. On `unknown_command` or `baritone_error`, read `detail` before retrying. `not_verified` means chat fallback sent the command without an observable result.
+3. **Monitor the process and the objective.** `baritone/status` reports the current process, state, ETA, and warnings. Use it with world or inventory queries when you need to detect success while the process is running. When you only need to wait for the process to exit, use `baritone/watch`. It keeps waiting through a CombatGuard pause within the original timeout. Its `ended` reason confirms the process stopped. Verify the requested outcome in the world. After a watch timeout, the process may still be running. A `baritone_paused` result calls for checking the cause before resuming. During mining, a message about blacklisting one unreachable block means Baritone can still try other targets.
+4. **Stop when done.** Send `baritone/control` with `{"action":"stop"}` and check that Baritone is idle before switching tasks. The same tool accepts `pause` and `resume`. Set `timeoutSeconds` for `baritone/goto` and `baritone/watch` below `mcpEvalTimeoutSeconds` in `config/neurobridge.json`. By default, `baritone/goto` cancels the route on timeout. With `keepRunning: true`, it returns `started` immediately and leaves the route running for you to monitor.
+
+#### Search unknown locations with `explore`
+
+1. **Scan the loaded area first.** Use the registry ID or a combination of clues that can identify the target.
+
+   | Target | What to query through `script/eval` |
+   | --- | --- |
+   | Structure | Use `mc.world.findBlocks(ids, radius, maxCount)` for characteristic blocks. For a village, look for bells or beds alongside villagers. Confirm a candidate with nearby blocks, entities, or a local screenshot. |
+   | Animal or mob | Filter `mc.world.getNearbyEntities(24)` by exact `type` and `health > 0`. Keep the entity ID and current coordinates. |
+   | Item | Filter `mc.world.getDroppedItems(24)` by exact `itemId` for loose drops. For stored items, use `mc.world.findContainers(radius, maxCount)` to find candidates, then open them and inspect their contents. |
+
+2. **Reveal new terrain if the first scan misses.** Run `explore`. Baritone moves toward chunks missing from its cache and updates its route as chunks load. Repeat the chosen query every few seconds while moving. If a block query reports truncation or unloaded chunks, scan again from another position. Use waypoints if you need systematic coverage of terrain Baritone has already cached.
+3. **Stop on a confirmed match or at your limit.** Once idle, use `baritone/goto` to approach the confirmed coordinates. If the search found nothing, report the checked area or elapsed time.
+
+#### Hunt an animal and collect its drops
+
+1. Find a live animal with the [search workflow](#search-unknown-locations-with-explore). Record the starting inventory count if the goal is to collect a particular item.
+2. Approach the animal. Pass the floored coordinates from the latest scan to `baritone/goto` with a small radius, such as 1, then re-scan for the same ID. Stop any active follow task before taking over for the attack.
+3. Select a weapon and call `mc.player.attackEntity(id)` through `script/eval`. A successful reply confirms a hit. Read the target's health and position again, wait until `mc.player.getAttackCooldown()` is near 1 before another swing, and re-approach on `out_of_reach`. Confirm zero health or check for drops at the last position before counting a kill. An animal can leave the scan radius after a hit.
+4. Call `mc.player.collectNearbyDrops(6, 4)` once the drops are ready to pick up. Check `mc.inv.countItem(id)` for the requested item, since the pickup can include other nearby drops.
+
+#### JavaScript helpers
+
+| Need | Use |
 | --- | --- |
-| State | `isLoaded`, `mode`, `isActive`, `isPaused`, `paused`, `version`, `eta`, `setting` |
-| Navigation | `goto`, `gotoNear`, `goal`, `path`, `come`, `axis`, `thisWay`, `surface` |
-| Tasks | `mine`, `follow`, `farm`, `explore`, `build`, `tunnel` |
-| Control | `stop`, `cancel`, `forceCancel`, `pause`, `resume` |
-| Waiting | `waitUntil(timeoutSeconds?, stallSeconds?, failOnWarning?)`, `watchReport(timeoutSeconds?)` |
-| Reports | `commandReport(cmd)`, `statusReport()`, `mineReport`, `buildReport`, `farmReport`, `exploreReport`, `followReport`, `tunnelReport` |
-| Escape hatch | `command("goto 100 64 -20")` |
+| Start moving and wait in one script | Call `br.goto(x, y, z)` or `br.gotoNear(x, y, z, radius)`, then `br.waitUntil(timeoutSeconds?, stallSeconds?, failOnWarning?)`. The start call returns a boolean. The wait returns `{ok, reason, detail, elapsedMs}` and checks arrival for a known coordinate goal. |
+| Set or start a route explicitly | Use `br.goal(...)` to set the goal and `br.path()` to start pathing. `come`, `axis`, `thisWay`, and `surface` dispatch the corresponding Baritone navigation commands. |
+| Run a task with start diagnostics | Use `JSON.parse(br.commandReport(cmd))` or the `mineReport`, `buildReport`, `farmReport`, `exploreReport`, `followReport`, and `tunnelReport` helpers. For `followReport`, pass the arguments after the command verb from the table above. `br.command(cmd)` returns a boolean for dispatch. |
+| Inspect or wait for a process | `JSON.parse(br.statusReport())` reads status. `JSON.parse(br.watchReport(timeoutSeconds))` waits for the same outcomes as `baritone/watch`. `isLoaded`, `isActive`, `isIdle`, `isPaused` (also `paused`), `version`, and `eta` provide focused reads. `eta()` returns seconds or `-1` when unavailable. |
+| Change control or a setting | `stop` (also `cancel`), `forceCancel`, `pause`, and `resume` control the current task. `br.setting(name)` reads a setting and `br.setting(name, value)` updates it. Save and restore settings you change for a task. |
 
-`goto(x, y, z)` and `gotoNear(x, y, z, radius)` return `true` when pathing started. `stop()` and `cancel()` are the same call. `eta()` returns seconds, or `-1` when no path is active. `setting(name)` reads a Baritone setting and `setting(name, value)` writes it.
-
-The plain task methods (`mine`, `build`, `farm`, `explore`, `follow`, `tunnel`) still answer the old question, "was the command accepted". Their `*Report` twins take the same arguments and return the JSON report described below, so a script never has to check `true` and guess why nothing happened:
-
-```js
-var r = JSON.parse(br.mineReport("diamond_ore"));
-if (!r.ok) log(r.reason + ": " + r.detail);
-```
-
-`waitUntil()` returns `{ok, reason, detail, elapsedMs}` and reports success only when the path really ended. `reason` is `completed`, `timeout`, `stalled`, `aborted`, `baritone_warning`, `baritone_unavailable`, `baritone_reflection_error`, `baritone_not_started`, or `goal_not_reached`. Baritone warnings such as "Unable to path" fail as `baritone_warning` instead of a false `completed`.
-
-Over MCP the same navigation is seven tools. `baritone/goto` blocks until the path ends and returns that same object, `baritone/status` reports mode, state, current process, ETA, whether the process paused itself, and the last warning or error, `baritone/control` with `action: "stop"`, `"pause"` or `"resume"` changes the path and, like `baritone/status`, answer without entering the script engine, so they keep working while a watch is running, `baritone/command` runs any other verb (`mine`, `farm`, `explore`, `build`, `tunnel`, `follow`, ...), and `baritone/watch` waits for whatever is running to stop.
-
-`baritone/command` returns `{ok, reason, detail, accepted, active, etaSeconds, elapsedMs}`. It waits five ticks after the call, then asks Baritone whether a process actually took control. `ok` means "the task is running", never "the task finished", because "mine until done", "farm" and "explore" have no terminal condition the mod could verify. `reason` is empty on success, otherwise one of:
-
-| `reason` | Meaning |
-| --- | --- |
-| `unknown_command` | Baritone did not accept the verb |
-| `not_started` | accepted, but no process took control within five ticks |
-| `baritone_error` | a Baritone warning arrived instead of a task (for example "No blocks found") |
-| `baritone_paused` | the task started and then paused itself, e.g. the builder ran out of materials |
-| `baritone_unavailable` | Baritone is not installed, or its API is gone |
-| `baritone_reflection_error` | the API is present but a reflective call failed |
-| `not_verified` | chat fallback: the line was sent, nothing can be observed |
-
-`baritone_error` covers what each task says when it gives up, not just pathing: `No locations for <filter> known, cancelling` and `Unable to find any path ... canceling mine` for `mine`, `Farm failed` for `farm`, `Failed` for `explore`, `Cannot find <file>`, `No schematic currently open`, `Missing materials for at least:` and `Unable to do it. Pausing...` for `build`. `follow` has no message of its own: it simply never becomes active when there is nothing to follow, which shows up as `not_started`. The builder is also the only process that pauses itself, which is what `baritone_paused` reports; resume it with `baritone/command("resume")`.
-
-A cancellation (`stop`, `cancel`, `forcecancel`) succeeds when Baritone ends up idle, since that is the point of the command.
-
-`baritone/watch` is the answer to "the task started, now what". It blocks until the running process stops, fails, pauses itself, or the timeout expires, and returns `{ok, reason, detail, elapsedMs}`:
-
-| `reason` | Meaning |
-| --- | --- |
-| `ended` | the process is no longer running - not a claim that it succeeded |
-| `baritone_error` | Baritone reported a failure while watching |
-| `baritone_paused` | the process paused itself; resume or cancel it |
-| `timeout` | still running when the deadline passed |
-| `aborted` | the script running the watch was aborted |
-| `not_started` | nothing was running to watch |
-| `baritone_unavailable`, `baritone_reflection_error` | Baritone is missing or its API failed |
-
-Its `timeoutSeconds` must stay below `mcpEvalTimeoutSeconds`, same as `baritone/goto`. Scripts get the same call as `JSON.parse(br.watchReport(60))`.
-
-`baritone/goto` additionally needs its `timeoutSeconds` to stay below `mcpEvalTimeoutSeconds`, otherwise the MCP eval aborts the path first.
-
-NeuroBridge also lowers Baritone's `failureTimeoutMS` from its two-second default to **1000 ms**, so an impossible request is refused instead of pathing on. Set `baritoneFailureTimeoutMs` in `config/neurobridge.json` to change it (`0` leaves Baritone alone); the value is applied on startup and on `/nb reload`. Scripts get the same reports as JSON strings: `JSON.parse(br.commandReport("mine diamond_ore"))` and `JSON.parse(br.statusReport())`.
+NeuroBridge sets Baritone's `failureTimeoutMS` to 1,000 ms by default. Change `baritoneFailureTimeoutMs` in `config/neurobridge.json` and run `/nb reload` to apply it. A value of `0` leaves Baritone's setting alone.
 
 ### Auto-defence
 
@@ -196,12 +203,12 @@ player while a script or an agent is busy elsewhere:
 
 | Value | Behaviour |
 | --- | --- |
-| `auto` (default) | fight mobs that target the player and are within reach |
+| `auto` (default) | fight nearby threats and close the distance to ranged attackers |
 | `advisory` | report threat details in `combat/status` and a count in `health.combat`, never take the controls |
 | `off` | do nothing |
 
-The guard never chases: a mob further than `combatEngageRadius` is recorded, never pursued, so
-it cannot walk into a wall after something it cannot hit. It pauses Baritone instead of
+The guard attacks nearby mobs and can approach ranged attackers within `combatApproachRadius`.
+It pauses Baritone instead of
 cancelling, so `mine`, `build` and `farm` resume where they stopped; runs from creepers
 inside `combatCreeperRadius`; retreats at `combatFleeHealth`, or when a crowd outnumbers the
 player below `combatOutnumberedHealth`; closes an open screen, because rotation and attacks are
@@ -220,8 +227,8 @@ off only while the block behind is safe, and refuses to close on a shooter acros
 looks further than one step and never path-finds; the limit for a drop it will still take is
 `combatSafeFall`, which defaults to vanilla's three-block fall-damage threshold.
 
-Against shooters the guard closes the distance up to `combatApproachRadius` instead of standing in
-the open, keeps a shield up for the whole melee exchange when one is equipped (`combatUseShield`),
+When approaching a shooter or sprinting away from a threat, the guard jumps over a one-block step
+if it hits the step and has enough headroom. It keeps a shield up for the whole melee exchange when one is equipped (`combatUseShield`),
 and side-steps arrows, tridents and fireballs (`combatDodgeProjectiles`). It still never chases a
 melee mob it cannot reach. An arrow fired from point-blank range crosses the gap in one tick and
 cannot be side-stepped; the dodging path needs a few blocks of flight time, and a raised shield is
