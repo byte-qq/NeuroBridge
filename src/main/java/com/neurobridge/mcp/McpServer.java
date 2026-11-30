@@ -549,6 +549,8 @@ public final class McpServer {
                         content.add(text(GSON.toJson(out)));
                     }
                 }
+                case "world/checkpoint/save" -> content.add(text(GSON.toJson(CheckpointTools.save(args))));
+                case "world/checkpoints" -> content.add(text(GSON.toJson(CheckpointTools.list())));
                 case "inv/craftRecipe" -> {
                     String itemJson = GSON.toJson(required(args, "item"));
                     String countJs = args.has("count") ? String.valueOf(args.get("count").getAsInt()) : "null";

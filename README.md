@@ -74,8 +74,14 @@ Reads return their usual value on success. Expected failures return `{ok:false, 
 | --- | --- |
 | `status` | Rounded player position and health, hunger, light, time, three nearest hostiles, inventory totals and guard mode/state/target. |
 | `world/snapshot` | Rounded player position and health, hunger, armor, light and time, nearby mobs, stations and combined inventory counts. `lightLevel` already folds in sky and block light; the raw layers are not sent. |
+| `world/checkpoints` | Saved checkpoints for the current world across all dimensions, most recently saved first, plus the player's current dimension. Takes no arguments. |
+| `world/checkpoint/save` | Saves or updates a named checkpoint and returns it. Use `{"name":"road_resume","note":"Continue east from the bridge"}` to save the block the player occupies. Pass all of `x`, `y`, and `z` to save an explicit block in the current dimension. |
 
 Use `status` for routine polling. `inventory.types` counts distinct item IDs and `inventory.count` counts individual items. `more` counts hostiles beyond the three shown.
+
+To resume in a new agent session, load the same world and call `world/checkpoints`. Each entry contains `name`, `dimension`, `x`, `y`, `z`, and an optional `note`. Match the entry's dimension to the top-level `dimension` before passing its coordinates to `baritone/goto`. Names are case-sensitive and unique within a world, including across dimensions. Saving the same name replaces the point and its note. Names are limited to 64 characters and notes to 240.
+
+Checkpoints persist across Minecraft restarts. Single-player checkpoints live in `neurobridge-checkpoints.json` inside the save folder. Multiplayer checkpoints live on the client under `config/neurobridge-checkpoints/` and use the server host and port. Reconnect through the same address to see those points. A server that hosts multiple worlds at one address shares the checkpoint list. Realms has no checkpoint storage in this version.
 
 `script/status` returns `lastResult` cut to 400 characters: `lastResultTruncated` and `lastResultLength` say so, and `fullResult: true` returns it whole. Polling a script that logs a large object is otherwise the most expensive read in the toolset.
 

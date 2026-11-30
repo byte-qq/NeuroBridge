@@ -120,6 +120,13 @@ final class ToolCatalog {
         t.add(tool("baritone/watch", "Wait for exit, failure, pause or timeout.", schema(
                 prop("timeoutSeconds", "number", false, "Below eval timeout", 60))));
         t.add(tool("world/snapshot", "Player, mobs, stations, items.", schema()));
+        t.add(tool("world/checkpoint/save", "Save point; XYZ together or player block.", schema(
+                prop("name", "string", true),
+                prop("x", "integer", false),
+                prop("y", "integer", false),
+                prop("z", "integer", false),
+                prop("note", "string", false))));
+        t.add(tool("world/checkpoints", "List saved points in this world.", schema()));
         t.add(tool("inv/craftRecipe", "Craft via book or grid.", schema(
                 prop("item", "string", true, "Item ID"),
                 prop("count", "integer", false, "", 1),
