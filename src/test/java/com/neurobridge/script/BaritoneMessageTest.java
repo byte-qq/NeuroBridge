@@ -86,6 +86,13 @@ class BaritoneMessageTest {
     }
 
     @Test
+    void skippingAnUnreachableMiningCandidateDoesNotEndTheWatch() {
+        assertFalse(BaritoneMessage.isWarning(
+                "Unable to find any path to oak_log, blacklisting presumably unreachable closest instance..."));
+        assertTrue(BaritoneMessage.isWarning("Unable to find any path to oak_log, canceling mine"));
+    }
+
+    @Test
     void successMessagesAreNotWarnings() {
         assertFalse(BaritoneMessage.isWarning("Done building"));
         assertFalse(BaritoneMessage.isWarning("Explored all chunks"));

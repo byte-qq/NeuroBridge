@@ -1,5 +1,7 @@
 package com.neurobridge.script;
 
+import com.neurobridge.combat.CombatGuard;
+
 import com.google.gson.JsonObject;
 import com.mojang.logging.LogUtils;
 import com.neurobridge.config.NeuroConfig;
@@ -1169,51 +1171,44 @@ public final class BaritoneBridge {
                     "Baritone is reachable only through chat, so no task can be observed.", startMs);
         }
 
-        StateCheck initial = queryBaritoneState();
-        if (initial.state() == BaritoneState.UNAVAILABLE) {
-            return watchResult(out, false, "baritone_unavailable", initial.detail(), startMs);
-        }
-        if (initial.state() == BaritoneState.ERROR) {
-            return watchResult(out, false, "baritone_reflection_error", initial.detail(), startMs);
-        }
-
-        boolean sawActive = initial.state() == BaritoneState.ACTIVE;
-        if (!sawActive) {
-            // The caller may have issued a command a moment ago; give it a chance to take control.
-            settleBeforeProbe();
-            StateCheck retry = queryBaritoneState();
-            if (retry.state() == BaritoneState.ERROR) {
-                return watchResult(out, false, "baritone_reflection_error", retry.detail(), startMs);
-            }
-            if (retry.state() != BaritoneState.ACTIVE) {
-                return watchResult(out, false, "not_started", "No Baritone task was running to watch.", startMs);
-            }
-        }
-
         long warnSequence = TelemetryTracker.get().getWarningSequence();
         long deadline = startMs + (long) (timeout * 1000.0);
+        boolean sawTask = false;
+        boolean waitedForStart = false;
         while (true) {
             String warning = TelemetryTracker.get().getWarningSince(warnSequence);
             if (warning != null) {
                 return watchResult(out, false, "baritone_error", warning, startMs);
             }
-            StateCheck state = queryBaritoneState();
+            WatchState observation = observeWatchState();
+            StateCheck state = observation.state();
             if (state.state() == BaritoneState.UNAVAILABLE) {
                 return watchResult(out, false, "baritone_unavailable", state.detail(), startMs);
             }
             if (state.state() == BaritoneState.ERROR) {
                 return watchResult(out, false, "baritone_reflection_error", state.detail(), startMs);
             }
-            if (state.state() == BaritoneState.IDLE) {
-                return watchResult(out, true, "ended",
-                        "Baritone stopped running the task; whether it finished is not observable.", startMs);
-            }
-            ProcessInfo process = currentProcess();
-            if ((process != null && process.paused()) || paused(null, null, null, null)) {
-                String detail = process != null && !process.name().isEmpty()
-                        ? "Baritone paused " + process.name() + "; resume with baritone/command(\"resume\")."
-                        : "Baritone paused the task; resume with baritone/command(\"resume\").";
-                return watchResult(out, false, "baritone_paused", detail, startMs);
+            if (observation.guardPaused()) {
+                sawTask = true;
+            } else {
+                ProcessInfo process = observation.process();
+                if (observation.explicitPause() || (process != null && process.paused())) {
+                    String name = process != null && !process.name().isEmpty() ? process.name() : "the task";
+                    return watchResult(out, false, "baritone_paused",
+                            "Baritone paused " + name + "; resume with baritone/control.", startMs);
+                }
+                if (state.state() == BaritoneState.ACTIVE) {
+                    sawTask = true;
+                } else if (sawTask) {
+                    return watchResult(out, true, "ended",
+                            "Baritone stopped running the task; whether it finished is not observable.", startMs);
+                } else if (waitedForStart) {
+                    return watchResult(out, false, "not_started", "No Baritone task was running to watch.", startMs);
+                } else {
+                    waitedForStart = true;
+                    settleBeforeProbe();
+                    continue;
+                }
             }
             if (System.currentTimeMillis() >= deadline) {
                 return watchResult(out, false, "timeout",
@@ -1228,6 +1223,18 @@ public final class BaritoneBridge {
                 throw e;
             }
         }
+    }
+
+    private record WatchState(StateCheck state, boolean guardPaused, boolean explicitPause, ProcessInfo process) {}
+
+    private static WatchState observeWatchState() {
+        return ScriptEngine.submitToGameThread(() -> {
+            StateCheck state = queryBaritoneState();
+            boolean guardPaused = CombatGuard.get().holdsBaritonePause();
+            boolean explicitPause = !guardPaused && isPausedNow();
+            ProcessInfo process = !guardPaused && state.state() == BaritoneState.ACTIVE ? currentProcess() : null;
+            return new WatchState(state, guardPaused, explicitPause, process);
+        });
     }
 
     private static JsonObject watchResult(JsonObject out, boolean ok, String reason, String detail, long startMs) {

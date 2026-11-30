@@ -64,6 +64,8 @@ public final class BaritoneMessage {
     public static boolean isWarning(String cleaned) {
         if (cleaned == null || cleaned.isEmpty()) return false;
         String lower = cleaned.toLowerCase(Locale.ROOT);
+        // MineProcess skips that candidate and continues the active task.
+        if (lower.contains(", blacklisting presumably unreachable closest instance")) return false;
         for (String marker : WARNING_MARKERS) {
             if (lower.contains(marker)) return true;
         }

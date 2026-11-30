@@ -52,8 +52,7 @@ import java.util.Locale;
  * <p>Invariants, in the order they matter:
  * <ul>
  *   <li>It never touches the script engine, so MCP calls keep working during a fight.</li>
- *   <li>It never chases: only mobs within reach are fought, which is what stops it walking into
- *       walls after something it cannot hit.</li>
+ *   <li>Only ranged targets can trigger a bounded approach outside attack range.</li>
  *   <li>Every engagement is bounded by {@code combatMaxSeconds}; after that it stands down.</li>
  *   <li>Any failure leaves no keys held and no Baritone task paused.</li>
  * </ul>
@@ -66,7 +65,10 @@ public final class CombatGuard {
     private static final int EVENT_LIMIT = 5;
     private static final long DISENGAGE_QUIET_MS = 2000L;
     private static final long ENGAGE_COOLDOWN_MS = 3000L;
+    private static final long BARITONE_RESUME_RETRY_MS = 500L;
     private static final double ATTACK_RANGE = 3.2;
+    private static final double STEP_JUMP_LOOKAHEAD = 0.65D;
+    private static final double STEP_JUMP_RISE = 1.25D;
     private static final double SCAN_PADDING = 3.0;
     private static final double PROJECTILE_SCAN = 6.0;
     private static final long DODGE_MS = 400L;
@@ -89,6 +91,7 @@ public final class CombatGuard {
     private long lastThreatMs = 0L;
     private long cooldownUntilMs = 0L;
     private boolean baritonePaused = false;
+    private long nextBaritoneResumeMs;
     private Object observedWorld;
     private Object observedPlayer;
     private MovementState.Snapshot savedMovement;
@@ -129,6 +132,11 @@ public final class CombatGuard {
         return current == State.ENGAGE || current == State.RETREAT;
     }
 
+    /** Read on the client thread while sampling Baritone's current process. */
+    public boolean holdsBaritonePause() {
+        return baritonePaused;
+    }
+
     public boolean isEnabled() {
         return !"off".equalsIgnoreCase(NeuroConfig.get().combatMode);
     }
@@ -153,6 +161,7 @@ public final class CombatGuard {
         if (observedWorld != null && (observedWorld != mc.level || observedPlayer != mc.player)) reset();
         observedWorld = mc.level;
         observedPlayer = mc.player;
+        if (state == State.IDLE) releaseBaritonePause();
         if (!isEnabled()) {
             standDown("disabled");
             return;
@@ -217,18 +226,18 @@ public final class CombatGuard {
             targetLost("target gone");
             return;
         }
-        face(mc, target);
+        float yaw = face(mc, target);
         double distance = mc.player.distanceTo(target);
         if (distance > ATTACK_RANGE) {
             // Out of reach: close the distance at full speed. A raised shield cuts movement to a
             // fifth, so it stays down while walking and incoming arrows are side-stepped instead.
             releaseShield();
-            approach(mc, threat.ranged() ? target : null);
+            approach(mc, threat.ranged(), yaw);
             if (now > dodgeUntilMs) clearStrafe();
             dodge(mc, now);
             return;
         }
-        approach(mc, null);
+        approach(mc, false, yaw);
         if (now > dodgeUntilMs) clearStrafe();
         boolean dodging = dodge(mc, now);
         // A shield blocks melee from the front and does not stop us swinging, so it stays up for
@@ -239,14 +248,12 @@ public final class CombatGuard {
         }
     }
 
-    /** Walks towards {@code target}, or stops when it is null. Refuses a lethal first step. */
-    private void approach(Minecraft mc, LivingEntity target) {
+    /** Moves along the heading queued for the next movement tick if the first step is safe. */
+    private void approach(Minecraft mc, boolean go, float yaw) {
         PlayerController controller = PlayerController.get();
-        boolean go = target != null;
         if (go) {
             double safeFall = Math.max(0.0D, NeuroConfig.get().combatSafeFall);
-            // The player walks along its current yaw this tick, so that is the heading to probe.
-            EscapeRoute.Candidate step = probe(mc, mc.player.getYRot(), safeFall);
+            EscapeRoute.Candidate step = probe(mc, yaw, safeFall);
             if (!EscapeRoute.acceptable(step, safeFall)) {
                 go = false;
                 recordEventOnce(step.lethal() ? "held position: lava ahead" : "held position: drop ahead");
@@ -255,6 +262,21 @@ public final class CombatGuard {
         controller.setForward(go);
         controller.setSprinting(go);
         controller.setBackward(false);
+        if (go && canJumpStep(mc, yaw)) controller.setJumpOnce();
+    }
+
+    private static boolean canJumpStep(Minecraft mc, float yaw) {
+        var player = mc.player;
+        if (!player.onGround() || !player.horizontalCollision || player.isInWaterOrBubble()) return false;
+
+        double dx = EscapeRoute.dirX(yaw) * STEP_JUMP_LOOKAHEAD;
+        double dz = EscapeRoute.dirZ(yaw) * STEP_JUMP_LOOKAHEAD;
+        AABB body = player.getBoundingBox();
+        AABB ahead = body.expandTowards(dx, 0.0D, dz);
+        AABB overStep = ahead.move(0.0D, 1.0D, 0.0D).expandTowards(0.0D, STEP_JUMP_RISE - 1.0D, 0.0D);
+        return !mc.level.noCollision(player, ahead)
+                && mc.level.noCollision(player, body.expandTowards(0.0D, STEP_JUMP_RISE, 0.0D))
+                && mc.level.noCollision(player, overStep);
     }
 
     /**
@@ -394,7 +416,7 @@ public final class CombatGuard {
         }
     }
 
-    /** Turn away from the mob and run; no attack, because health is gone. */
+    /** Sprint away from a creeper or a mob that threatens a low-health player. */
     private void flee(Minecraft mc, LivingEntity target) {
         PlayerController controller = PlayerController.get();
         NeuroConfig config = NeuroConfig.get();
@@ -418,6 +440,7 @@ public final class CombatGuard {
         controller.setForward(true);
         controller.setSprinting(true);
         controller.setLook(heading, 0.0F);
+        if (canJumpStep(mc, heading)) controller.setJumpOnce();
     }
 
     /** Heading straight away from {@code target}, as a Minecraft yaw. */
@@ -603,10 +626,9 @@ public final class CombatGuard {
         targetType = threat.type();
         lastThreatMs = now;
         PlayerController.get().stopAll();
-        if (!baritonePaused && BaritoneBridge.isActiveInternal()) {
+        if (!baritonePaused && !BaritoneBridge.isPausedNow() && BaritoneBridge.isActiveInternal()) {
             // Pause instead of cancel: the task resumes where it left off.
-            BaritoneBridge.pauseTaskQuiet();
-            baritonePaused = true;
+            baritonePaused = BaritoneBridge.pauseTaskQuiet();
         }
         recordEvent(message);
     }
@@ -653,19 +675,28 @@ public final class CombatGuard {
         releaseShield();
         restoreWeapon();
         projectiles = 0;
-        if (state == State.IDLE && !baritonePaused) return;
-        boolean wasActive = state != State.IDLE;
+        if (state == State.IDLE) return;
         state = State.IDLE;
         targetId = -1;
         targetType = "";
         PlayerController.get().stopAll();
         if (savedMovement != null) PlayerController.get().restoreMovement(savedMovement);
         savedMovement = null;
-        if (baritonePaused) {
+        releaseBaritonePause();
+        recordEvent("stand down: " + reason);
+    }
+
+    private void releaseBaritonePause() {
+        if (!baritonePaused) return;
+        long now = System.currentTimeMillis();
+        // The pause process relinquishes control on a later Baritone tick.
+        if (nextBaritoneResumeMs != 0L && !BaritoneBridge.isPausedNow()) {
             baritonePaused = false;
+            nextBaritoneResumeMs = 0L;
+        } else if (now >= nextBaritoneResumeMs) {
             BaritoneBridge.resumeTaskQuiet();
+            nextBaritoneResumeMs = now + BARITONE_RESUME_RETRY_MS;
         }
-        if (wasActive) recordEvent("stand down: " + reason);
     }
 
     private void reset() {
@@ -687,6 +718,7 @@ public final class CombatGuard {
             // The world changed under the task; resuming it after a death would keep mining
             // at the respawn point, but leaving it paused wedges Baritone forever.
             baritonePaused = false;
+            nextBaritoneResumeMs = 0L;
             BaritoneBridge.runQuietCommand("cancel");
         }
         engagedSinceMs = 0L;
@@ -704,10 +736,7 @@ public final class CombatGuard {
         try {
             releaseShield();
             PlayerController.get().stopAll();
-            if (baritonePaused) {
-                baritonePaused = false;
-                BaritoneBridge.resumeTaskQuiet();
-            }
+            releaseBaritonePause();
         } catch (Throwable ignored) {
         }
         cooldownUntilMs = System.currentTimeMillis() + ENGAGE_COOLDOWN_MS;
@@ -786,7 +815,7 @@ public final class CombatGuard {
         return entity instanceof LivingEntity livingEntity && livingEntity.isAlive() ? livingEntity : null;
     }
 
-    private static void face(Minecraft mc, LivingEntity target) {
+    private static float face(Minecraft mc, LivingEntity target) {
         Vec3 eye = mc.player.getEyePosition();
         Vec3 aim = target.getBoundingBox().getCenter();
         double dx = aim.x - eye.x;
@@ -796,6 +825,7 @@ public final class CombatGuard {
         float yaw = (float) (Math.toDegrees(Math.atan2(dz, dx))) - 90.0F;
         float pitch = (float) (-Math.toDegrees(Math.atan2(dy, horizontal)));
         PlayerController.get().setLook(yaw, Math.max(-90.0F, Math.min(90.0F, pitch)));
+        return yaw;
     }
 
     private void recordEvent(String text) {
