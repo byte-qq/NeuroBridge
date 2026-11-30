@@ -1309,7 +1309,8 @@ public final class InventoryApi {
             if (failure == null) throw e;
             return serializeTransferResult(cx, thisObj, false, 0, failure.reason(), failure.getMessage());
         }
-        return transferItems(cx, thisObj, menu, stack -> stack.is(item), false, false, ((Number) args[1]).intValue());
+        return transferItems(cx, thisObj, menu, stack -> stack.is(item), false, false,
+                ((Number) args[1]).intValue(), true);
     }
 
     private static Item exactStoredItem(String itemId) {
@@ -1346,11 +1347,12 @@ public final class InventoryApi {
             return serializeTransferResult(cx, scope, false, 0, ActionResult.INVALID_ARGUMENT, "Transfer limit must be positive");
         }
         return transferItems(cx, scope, ScriptEngine.submitToGameThread(InventoryApi::activeMenu),
-                matches, deposit, skipHotbar, limit);
+                matches, deposit, skipHotbar, limit, false);
     }
 
     private static Scriptable transferItems(Context cx, Scriptable scope, AbstractContainerMenu menu,
-                                            Predicate<ItemStack> matches, boolean deposit, boolean skipHotbar, int limit) {
+                                            Predicate<ItemStack> matches, boolean deposit, boolean skipHotbar,
+                                            int limit, boolean splitStacks) {
         String[] initCheck = ScriptEngine.submitToGameThread(() -> {
             if (MC.player == null || MC.gameMode == null) {
                 return new String[]{ActionResult.NO_WORLD, "No world loaded"};
@@ -1420,6 +1422,8 @@ public final class InventoryApi {
                 takeOneResultTicks(menu, candidate.slotIndex());
             } else if (candidate.stack().getCount() <= remaining && candidate.roomAvailable() >= candidate.stack().getCount()) {
                 clickTransferSource(menu, candidate.slotIndex(), candidate.stack(), ClickType.QUICK_MOVE);
+            } else if (splitStacks && candidate.stack().getCount() <= StackSplit.MAX_SOURCE) {
+                withdrawSplitStack(menu, candidate, remaining);
             } else {
                 transferPartialTicks(menu, candidate.slotIndex(), candidate.stack(), deposit, remaining);
             }
@@ -1454,6 +1458,57 @@ public final class InventoryApi {
             moved += batch;
         }
         return serializeTransferResult(cx, scope, true, moved, "", "");
+    }
+
+    private record SplitDestination(int index, int count, int room) {}
+
+    private static void withdrawSplitStack(AbstractContainerMenu menu, TransferCandidate candidate, int remaining) {
+        int sourceIndex = candidate.slotIndex();
+        ItemStack stack = candidate.stack();
+        int wanted = Math.min(stack.getCount(), remaining);
+        SplitDestination destination = ScriptEngine.submitToGameThread(() -> {
+            if (activeMenu() != menu || !menu.getCarried().isEmpty()) return null;
+            SplitDestination best = null;
+            for (Slot slot : menu.slots) {
+                if (!isPlayerStorage(slot)) continue;
+                int room = roomFor(slot, stack);
+                if (room >= wanted) return new SplitDestination(slot.index, slot.getItem().getCount(), room);
+                if (room > 0 && (best == null || room > best.room())) {
+                    best = new SplitDestination(slot.index, slot.getItem().getCount(), room);
+                }
+            }
+            return best;
+        });
+        if (destination == null) return;
+
+        int destinationIndex = destination.index();
+        int amount = Math.min(wanted, destination.room());
+        List<StackSplit.Step> plan = StackSplit.plan(stack.getCount(), destination.count(), destination.room(), amount);
+        try {
+            for (StackSplit.Step step : plan) {
+                StackSplit.Click click = step.click();
+                StackSplit.State before = step.before();
+                int index = click.source ? sourceIndex : destinationIndex;
+                boolean sent = clickAndWait(menu, index, click.button, ClickType.PICKUP, slot -> {
+                    Slot source = menu.getSlot(sourceIndex);
+                    Slot target = menu.getSlot(destinationIndex);
+                    return source.isActive() && source.mayPickup(MC.player) && source.mayPlace(stack)
+                            && source.getMaxStackSize(stack) >= stack.getCount()
+                            && matchesCount(source.getItem(), stack, before.source())
+                            && matchesCount(target.getItem(), stack, before.destination())
+                            && roomFor(target, stack) == destination.room() + destination.count() - before.destination()
+                            && matchesCount(menu.getCarried(), stack, before.carried());
+                });
+                if (!sent) break;
+            }
+        } finally {
+            ensureCursorCleared(menu, sourceIndex);
+        }
+    }
+
+    private static boolean matchesCount(ItemStack current, ItemStack expected, int count) {
+        return count == 0 ? current.isEmpty()
+                : current.getCount() == count && ItemStack.isSameItemSameTags(current, expected);
     }
 
     private static void transferPartialTicks(AbstractContainerMenu menu, int sourceIndex, ItemStack stack,
