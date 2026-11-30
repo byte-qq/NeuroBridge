@@ -4,10 +4,7 @@ import com.google.gson.Gson;
 import com.google.gson.JsonParseException;
 
 import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -31,12 +28,8 @@ final class CheckpointStore {
     }
 
     synchronized List<Checkpoint> list(Path file) throws IOException {
-        String json;
-        try {
-            json = Files.readString(file);
-        } catch (NoSuchFileException e) {
-            return List.of();
-        }
+        String json = WorldMemoryFiles.read(file);
+        if (json == null) return List.of();
         try {
             Checkpoint[] checkpoints = GSON.fromJson(json, Checkpoint[].class);
             if (checkpoints == null) throw new IllegalArgumentException("Expected a list of checkpoints");
@@ -60,13 +53,6 @@ final class CheckpointStore {
         checkpoints.removeIf(existing -> existing.name().equals(checkpoint.name()));
         checkpoints.add(0, checkpoint);
 
-        Path directory = Files.createDirectories(file.getParent());
-        Path pending = Files.createTempFile(directory, "checkpoints-", ".tmp");
-        try {
-            Files.writeString(pending, GSON.toJson(checkpoints));
-            Files.move(pending, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-        } finally {
-            Files.deleteIfExists(pending);
-        }
+        WorldMemoryFiles.write(file, GSON.toJson(checkpoints));
     }
 }

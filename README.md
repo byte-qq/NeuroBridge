@@ -74,14 +74,26 @@ Reads return their usual value on success. Expected failures return `{ok:false, 
 | --- | --- |
 | `status` | Rounded player position and health, hunger, light, time, three nearest hostiles, inventory totals and guard mode/state/target. |
 | `world/snapshot` | Rounded player position and health, hunger, armor, light and time, nearby mobs, stations and combined inventory counts. `lightLevel` already folds in sky and block light; the raw layers are not sent. |
-| `world/checkpoints` | Saved checkpoints for the current world across all dimensions, most recently saved first, plus the player's current dimension. Takes no arguments. |
-| `world/checkpoint/save` | Saves or updates a named checkpoint and returns it. Use `{"name":"road_resume","note":"Continue east from the bridge"}` to save the block the player occupies. Pass all of `x`, `y`, and `z` to save an explicit block in the current dimension. |
-| `container/countItem` | Counts one item ID in the open chest or barrel. Example arguments `{"item":"minecraft:iron_ingot"}`. Returns `{"count":48}` for a chest holding 48 ingots. |
-| `container/takeItem` | Moves up to the requested count from the open chest or barrel into the player's inventory and reports `moved`. Example arguments `{"item":"minecraft:iron_ingot","count":32}`. |
 
 Use `status` for routine polling. `inventory.types` counts distinct item IDs and `inventory.count` counts individual items. `more` counts hostiles beyond the three shown.
 
-Container calls use exact item IDs. Bare IDs resolve in the `minecraft` namespace. The count includes both halves of a double chest and excludes the player's slots. Pass a positive integer to `container/takeItem` and always check `moved`: available stock or inventory space can be lower than the request. Both calls require the container screen to be open.
+### Resume work and find supplies
+
+| MCP call | When to use it |
+| --- | --- |
+| `task` with `{"action":"get"}` | At the start of a new session, read the current goal, completed work, next step, and optional checkpoint name. `active: false` means there is no saved task. |
+| `task` with `{"action":"save","goal":"Road to the village","done":"Reached the bridge","next":"Continue east with 90 gravel","checkpoint":"road_resume"}` | Replace the world's one active task after a milestone. Supply `goal` and `next`, and include `done` and an existing checkpoint name when useful. |
+| `task` with `{"action":"clear"}` | Clear the task after it is finished or abandoned. |
+| `world/checkpoint/save` with `{"name":"road_resume","note":"Continue east from the bridge"}` | Mark where to resume. Supply all of `x`, `y`, and `z` to mark a different block. Reusing a name replaces the point and its note. |
+| `world/checkpoints` with `{}` | Resolve a saved name to coordinates and dimension. Compare the point's dimension with the current dimension before calling `baritone/goto`. |
+| `storage` with `{"action":"scan","radius":32}` | Stand near a stockroom and register chests and barrels in a cube around the player. Scan again after adding containers. Radius is 1–64 blocks, defaults to 32, and covers loaded chunks. |
+| `storage` with `{"action":"find","item":"minecraft:gravel"}` | Refresh known loaded containers, then find the requested item. Returns up to five matches with coordinates, dimension, count, `fresh`, and `checkedAt` in Unix seconds. Prefer fresh matches in the current dimension. |
+| `container/countItem` with `{"item":"minecraft:gravel"}` | After opening a chest or barrel, verify the current amount of that one item. The player's own slots are excluded. |
+| `container/takeItem` with `{"item":"minecraft:gravel","count":90}` | With the container open, take up to the requested amount. Check `moved` before updating the task or spending materials. Partial stacks are split with inventory clicks. |
+
+Read the task first, look up materials, then resume work from the checkpoint. If a storage match has `fresh: false`, verify the amount after opening the container. An empty search covers only indexed containers. `unverified` counts indexed containers that could not be refreshed, and `more` counts matches beyond the five returned. A scan reports `unloadedChunks` and sets `full` if a scan or index limit prevented registration. The index holds up to 2,048 containers. Double chests count once. Unopened loot tables are left untouched.
+
+Task and storage memory are for private single-player worlds and persist as `neurobridge-task.json` and `neurobridge-storage.json` in the world save. Task text limits are 160 characters for `goal`, 320 each for `done` and `next`, and 64 for `checkpoint`. Storage and open-container calls use exact item IDs. Bare IDs resolve in the `minecraft` namespace. Pass a positive integer to `container/takeItem`.
 
 To resume in a new agent session, load the same world and call `world/checkpoints`. Each entry contains `name`, `dimension`, `x`, `y`, `z`, and an optional `note`. Match the entry's dimension to the top-level `dimension` before passing its coordinates to `baritone/goto`. Names are case-sensitive and unique within a world, including across dimensions. Saving the same name replaces the point and its note. Names are limited to 64 characters and notes to 240.
 

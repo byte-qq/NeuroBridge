@@ -30,9 +30,9 @@ class ToolCatalogTest {
         JsonArray catalog = ToolCatalog.build();
         int chars = ToolCatalog.GSON.toJson(catalog).length();
         System.out.println("tool catalog: " + catalog.size() + " tools, " + chars + " chars");
-        assertEquals(34, catalog.size());
+        assertEquals(36, catalog.size());
         assertEquals(catalog.size(), new HashSet<>(names(catalog)).size(), "duplicate tool name");
-        assertTrue(chars <= 7_000, "catalog is " + chars + " chars, budget is 7000");
+        assertTrue(chars <= 7_600, "catalog is " + chars + " chars, budget is 7600");
     }
 
     @Test
@@ -49,7 +49,7 @@ class ToolCatalogTest {
     @Test
     void groupedToolsAdvertiseTheirChoices() {
         JsonArray catalog = ToolCatalog.build();
-        for (String name : List.of("combat", "baritone/control", "simulate", "gui")) {
+        for (String name : List.of("combat", "baritone/control", "simulate", "gui", "storage", "task")) {
             JsonObject tool = null;
             for (var entry : catalog) {
                 if (entry.getAsJsonObject().get("name").getAsString().equals(name)) tool = entry.getAsJsonObject();

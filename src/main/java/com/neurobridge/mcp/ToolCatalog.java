@@ -27,7 +27,9 @@ final class ToolCatalog {
         COMBAT("combat", "mode", "on", "off", "advisory"),
         BARITONE("baritone/control", "action", "stop", "pause", "resume"),
         SIMULATE("simulate", "action", "click", "mouseDrag", "scroll", "pressKey", "hotkey", "typeText", "pasteText"),
-        GUI("gui", "action", "openInventory", "close", "enumerateWidgets", "clickButton", "selectListItem");
+        GUI("gui", "action", "openInventory", "close", "enumerateWidgets", "clickButton", "selectListItem"),
+        STORAGE("storage", "action", "scan", "find"),
+        TASK("task", "action", "get", "save", "clear");
 
         final String name;
         final String selector;
@@ -131,6 +133,11 @@ final class ToolCatalog {
                 prop("item", "string", true))));
         t.add(tool("container/takeItem", "Take item ID from open chest.", schema(
                 prop("item", "string", true), prop("count", "integer", true))));
+        t.add(ToolGroup.STORAGE.definition("Index nearby chests or find item ID.",
+                prop("radius", "integer", false), prop("item", "string", false)));
+        t.add(ToolGroup.TASK.definition("Read, save or clear active task.",
+                prop("goal", "string", false), prop("done", "string", false),
+                prop("next", "string", false), prop("checkpoint", "string", false)));
         t.add(tool("inv/craftRecipe", "Craft via book or grid.", schema(
                 prop("item", "string", true),
                 prop("count", "integer", false, "", 1),

@@ -552,6 +552,11 @@ public final class McpServer {
                 }
                 case "world/checkpoint/save" -> content.add(text(GSON.toJson(CheckpointTools.save(args))));
                 case "world/checkpoints" -> content.add(text(GSON.toJson(CheckpointTools.list())));
+                case "storage/scan" -> content.add(text(GSON.toJson(StorageMemory.scan(args))));
+                case "storage/find" -> content.add(text(GSON.toJson(StorageMemory.find(args))));
+                case "task/get" -> content.add(text(GSON.toJson(TaskMemory.get())));
+                case "task/save" -> content.add(text(GSON.toJson(TaskMemory.save(args))));
+                case "task/clear" -> content.add(text(GSON.toJson(TaskMemory.clear())));
                 case "container/countItem" -> {
                     int count = InventoryApi.countOpenContainerItem(containerItemId(args));
                     JsonObject result = new JsonObject();
