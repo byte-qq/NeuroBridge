@@ -1138,6 +1138,10 @@ public final class PlayerApi {
         }
     }
 
+    static Scriptable breakScaffold(Context cx, Scriptable scope, BlockPos pos, Predicate<BlockPos> eligible) {
+        return breakTarget(cx, scope, () -> eligible.test(pos) ? pos : null, 5);
+    }
+
     private static Scriptable breakTarget(Context cx, Scriptable scope, Supplier<BlockPos> select, int minDur) {
         if (!NeuroConfig.get().allowBreak) return result(cx, scope, CONFIG_DISABLED);
         BreakAttempt attempt = ScriptEngine.submitToGameThread(() -> {

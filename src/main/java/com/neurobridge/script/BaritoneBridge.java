@@ -34,6 +34,7 @@ import java.util.function.Predicate;
 @SuppressWarnings("unused")
 public final class BaritoneBridge {
     private static final Logger LOGGER = LogUtils.getLogger();
+    private static final StackWalker PLACEMENT_STACK = StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE);
 
     public static final List<String> FUNCTIONS = Arrays.asList(
             "isLoaded", "mode",
@@ -733,6 +734,26 @@ public final class BaritoneBridge {
 
     public static boolean isActiveInternal() {
         return queryBaritoneState().state() == BaritoneState.ACTIVE;
+    }
+
+    public static boolean isBuilderPlacement(String name) {
+        Class<?> api = resolveBaritoneApiClass();
+        if (api == null) return false;
+        try {
+            Class<?> controller = api.getClassLoader().loadClass("baritone.api.utils.IPlayerController");
+            boolean fromBaritone = PLACEMENT_STACK.walk(frames -> frames.anyMatch(
+                    frame -> controller.isAssignableFrom(frame.getDeclaringClass())));
+            if (!fromBaritone) return false;
+            ProcessInfo process = currentProcess();
+            return process != null && !process.paused() && (process.name().equals("Building " + name)
+                    || process.name().startsWith("Building " + name + " "));
+        } catch (ClassNotFoundException | LinkageError ignored) {
+            return false;
+        }
+    }
+
+    public static boolean idleForBuildCleanup() {
+        return queryBaritoneState().state() == BaritoneState.IDLE && !probeProcess("getBuilderProcess").active();
     }
 
     public static boolean isIdle(Context cx, Scriptable thisObj, Object[] args, Function funObj) {

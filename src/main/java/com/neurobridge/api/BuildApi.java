@@ -9,6 +9,7 @@ import dev.latvian.mods.rhino.Context;
 import dev.latvian.mods.rhino.Function;
 import dev.latvian.mods.rhino.NativeArray;
 import dev.latvian.mods.rhino.Scriptable;
+import dev.latvian.mods.rhino.Undefined;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
@@ -29,13 +30,16 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.PriorityQueue;
+import java.util.Set;
+import java.util.function.Predicate;
 
 /** In-memory plans and world comparisons. The stored plan is only accessed on the game thread. */
 public final class BuildApi {
-    public static final List<String> FUNCTIONS = List.of("create", "road", "preview", "start", "verify");
+    public static final List<String> FUNCTIONS = List.of("create", "road", "preview", "start", "verify", "cleanup");
     private static final Minecraft MC = Minecraft.getInstance();
     private static final int MAX_BLOCKS = 2048;
     private static final int MAX_COLUMNS = 512;
@@ -51,13 +55,22 @@ public final class BuildApi {
     private BuildApi() {}
 
     private record Cell(BlockPos pos, ResourceLocation id) {}
-    private record Plan(int id, BlockPos min, Vec3i size, Map<BlockPos, BlockState> cells, boolean road) {}
+    private record Plan(int id, BlockPos min, Vec3i size, Map<BlockPos, BlockState> cells,
+                        Set<BlockPos> keepClear, boolean road) {}
     private record Height(BlockPos column, int y) {}
 
     /** create([x,y,z], [[dx,dy,dz,blockId], ...]); block IDs use default states. */
     public static String create(Context cx, Scriptable self, Object[] args, Function fn) {
         BlockPos origin = position(array(arg(args, 0), 3, 3, "origin"), cx, 30_000_000);
         NativeArray input = array(arg(args, 1), 1, MAX_BLOCKS, "blocks");
+        Set<BlockPos> keepClear = new LinkedHashSet<>();
+        if (args.length > 2 && args[2] != null && !Undefined.isUndefined(args[2])) {
+            NativeArray spaces = array(args[2], 0, MAX_BLOCKS, "keepClear");
+            for (int i = 0; i < spaces.getLength(); i++) {
+                NativeArray row = array(spaces.get(cx, i, spaces), 3, 3, "keepClear entry");
+                keepClear.add(origin.offset(position(row, cx, MAX_BLOCKS)));
+            }
+        }
         List<Cell> cells = new ArrayList<>();
         for (int index = 0; index < input.getLength(); index++) {
             NativeArray row = array(input.get(cx, index, input), 4, 4, "block entry");
@@ -72,6 +85,9 @@ public final class BuildApi {
             ClientLevel level = requireLevel();
             Map<BlockPos, BlockState> blocks = new LinkedHashMap<>();
             for (Cell cell : cells) {
+                if (keepClear.contains(cell.pos())) {
+                    throw failure("invalid_argument", "A block overlaps a keepClear cell at " + coordinates(cell.pos()));
+                }
                 Block block = BuiltInRegistries.BLOCK.getOptional(cell.id()).orElseThrow(
                         () -> failure("unknown_id", "Unknown block " + cell.id()));
                 BlockState state = block.defaultBlockState();
@@ -83,7 +99,7 @@ public final class BuildApi {
                     throw failure("invalid_argument", "Duplicate target at " + coordinates(cell.pos()));
                 }
             }
-            return store(level, blocks, false);
+            return store(level, blocks, keepClear, false);
         }).toString();
     }
 
@@ -116,7 +132,7 @@ public final class BuildApi {
                 for (int y = start; y < top; y++) blocks.put(column.atY(y), Blocks.COBBLESTONE.defaultBlockState());
                 blocks.put(column.atY(top), Blocks.GRAVEL.defaultBlockState());
             }
-            return store(level, blocks, true);
+            return store(level, blocks, Set.of(), true);
         }).toString();
     }
 
@@ -132,6 +148,52 @@ public final class BuildApi {
         return inspect(args, true);
     }
 
+    public static String cleanup(Context cx, Scriptable self, Object[] args, Function fn) {
+        int id = integer(arg(args, 0), 1, Integer.MAX_VALUE, "plan id");
+        List<BlockPos> targets = ScriptEngine.submitToGameThread(() -> {
+            requireLevel();
+            if (!NeuroConfig.get().allowBreak) throw failure("config_disabled", "Scaffold cleanup requires allowBreak in NeuroBridge");
+            if (!BaritoneBridge.idleForBuildCleanup()) throw failure("baritone_busy", "Stop Baritone before cleaning scaffolds");
+            BuildScaffolds.onClientTick();
+            return BuildScaffolds.targets(id);
+        });
+        Predicate<BlockPos> eligible = candidate ->
+                (plan == null || planLevel.get() != MC.level || !plan.cells().containsKey(candidate))
+                        && BuildScaffolds.removable(id, candidate);
+        JsonArray blocked = new JsonArray();
+        int removed = 0, attempts = 0;
+        for (BlockPos pos : targets) {
+            boolean reachable = ScriptEngine.submitToGameThread(() -> MC.player != null && MC.player.canReach(pos, 0));
+            if (!reachable) {
+                sample(blocked, pos, "out_of_reach");
+                continue;
+            }
+            if (!ScriptEngine.submitToGameThread(() -> eligible.test(pos))) {
+                sample(blocked, pos, "blocked");
+                continue;
+            }
+            if (attempts++ >= MAX_EXAMPLES) break;
+            Scriptable result = PlayerApi.breakScaffold(cx, self, pos, eligible);
+            if (Boolean.TRUE.equals(result.get(cx, "ok", result))) {
+                removed++;
+            } else {
+                String reason = cx.toString(result.get(cx, "reason", result));
+                sample(blocked, pos, "out_of_reach".equals(reason) ? "blocked_or_out_of_reach" : reason);
+            }
+        }
+        int remaining = ScriptEngine.submitToGameThread(() -> {
+            BuildScaffolds.onClientTick();
+            return BuildScaffolds.count(id);
+        });
+        JsonObject report = new JsonObject();
+        report.addProperty("ok", true);
+        report.addProperty("planId", id);
+        report.addProperty("removed", removed);
+        report.addProperty("remaining", remaining);
+        report.add("examples", blocked);
+        return report.toString();
+    }
+
     private static String inspect(Object[] args, boolean start) {
         int id = integer(arg(args, 0), 1, Integer.MAX_VALUE, "plan id");
         return ScriptEngine.submitToGameThread(() -> {
@@ -144,6 +206,10 @@ public final class BuildApi {
             if (!start) return report;
             if (report.get("complete").getAsBoolean()) {
                 report.addProperty("reason", "already_complete");
+            } else if (report.get("scaffolds").getAsInt() > 0
+                    && report.get("matched").getAsInt() == current.cells().size()) {
+                report.addProperty("ok", false);
+                report.addProperty("reason", "cleanup_required");
             } else if (!NeuroConfig.get().allowPlace) {
                 report.addProperty("ok", false);
                 report.addProperty("reason", "config_disabled");
@@ -151,19 +217,23 @@ public final class BuildApi {
                 report.addProperty("ok", false);
                 report.addProperty("reason", "plan_blocked");
             } else {
-                JsonObject started = BaritoneBridge.startBuildPlan("NeuroBridge plan " + id, current.min(), current.size(),
+                String name = "NeuroBridge plan " + id;
+                JsonObject started = BaritoneBridge.startBuildPlan(name, current.min(), current.size(),
                         current.cells(), state -> current.road() && isRoadVegetation(state));
+                if (started.get("ok").getAsBoolean()) BuildScaffolds.start(level, id, name, current.cells().keySet());
                 started.entrySet().forEach(entry -> report.add(entry.getKey(), entry.getValue()));
             }
             return report;
         }).toString();
     }
 
-    private static JsonObject store(ClientLevel level, Map<BlockPos, BlockState> blocks, boolean road) {
-        if (blocks.size() > MAX_BLOCKS) throw failure("plan_too_large", "The plan exceeds " + MAX_BLOCKS + " blocks");
+    private static JsonObject store(ClientLevel level, Map<BlockPos, BlockState> blocks, Set<BlockPos> keepClear, boolean road) {
+        if (blocks.size() + keepClear.size() > MAX_BLOCKS) throw failure("plan_too_large", "The plan exceeds " + MAX_BLOCKS + " cells");
+        Set<BlockPos> targets = new LinkedHashSet<>(blocks.keySet());
+        targets.addAll(keepClear);
         int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE;
         int maxX = Integer.MIN_VALUE, maxY = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
-        for (BlockPos pos : blocks.keySet()) {
+        for (BlockPos pos : targets) {
             if (level.isOutsideBuildHeight(pos) || !level.getWorldBorder().isWithinBounds(pos)) {
                 throw failure("invalid_argument", "Target outside the playable world at " + coordinates(pos));
             }
@@ -179,8 +249,8 @@ public final class BuildApi {
             throw failure("plan_too_large", "The plan bounding box exceeds " + MAX_VOLUME + " cells");
         }
         int id = sequence == Integer.MAX_VALUE ? 1 : sequence + 1;
-        Plan next = new Plan(id, new BlockPos(minX, minY, minZ), size,
-                Collections.unmodifiableMap(new LinkedHashMap<>(blocks)), road);
+        Plan next = new Plan(id, new BlockPos(minX, minY, minZ), size, Collections.unmodifiableMap(blocks),
+                Collections.unmodifiableSet(keepClear), road);
         JsonObject report = compare(level, next);
         planLevel = new WeakReference<>(level);
         plan = next;
@@ -190,9 +260,19 @@ public final class BuildApi {
 
     private static JsonObject compare(ClientLevel level, Plan plan) {
         int matched = 0, missing = 0, conflicts = 0, unread = 0, unsupported = 0, vegetation = 0;
+        int obstructed = 0;
         JsonArray examples = new JsonArray();
         JsonArray missingExamples = new JsonArray();
         Map<Block, Integer> required = new LinkedHashMap<>();
+        for (BlockPos pos : plan.keepClear()) {
+            if (!loaded(level, pos) || pending(level, pos)) {
+                unread++;
+                sample(examples, pos, "unverified");
+            } else if (!level.getBlockState(pos).isAir()) {
+                obstructed++;
+                sample(examples, pos, "keep_clear_obstructed");
+            }
+        }
         for (var entry : plan.cells().entrySet()) {
             BlockPos pos = entry.getKey();
             BlockState desired = entry.getValue();
@@ -249,9 +329,13 @@ public final class BuildApi {
         result.addProperty("conflicts", conflicts);
         result.addProperty("unverified", unread);
         result.addProperty("unsupported", unsupported);
+        result.addProperty("keepClear", plan.keepClear().size());
+        result.addProperty("obstructed", obstructed);
+        int scaffolds = BuildScaffolds.count(plan.id());
+        result.addProperty("scaffolds", scaffolds);
         if (vegetation > 0) result.addProperty("vegetation", vegetation);
-        result.addProperty("ready", conflicts == 0 && unread == 0 && unsupported == 0 && shortageTypes == 0);
-        result.addProperty("complete", matched == plan.cells().size());
+        result.addProperty("ready", conflicts == 0 && obstructed == 0 && unread == 0 && unsupported == 0 && shortageTypes == 0);
+        result.addProperty("complete", matched == plan.cells().size() && obstructed == 0 && unread == 0 && scaffolds == 0);
         result.add("shortage", shortage);
         if (shortageTypes > MAX_SHORTAGE_TYPES) result.addProperty("moreShortageTypes", shortageTypes - MAX_SHORTAGE_TYPES);
         result.add("examples", examples);

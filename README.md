@@ -121,8 +121,10 @@ mc.build.create([100, 64, 100], [[0, 0, 0, "cobblestone"], [1, 0, 0, "oak_planks
 
 - `road(points, width?, maxFill?)` uses gravel and fills low spots with cobblestone. Use width 1, 3, or 5 and at most 4 fill blocks per column. It looks for ground near each waypoint's height, raises low columns to limit height changes between neighbors to one block, and allows replacing grass and ferns in road cells.
 - `create(origin, blocks)` supports up to 2,048 full placeable blocks using their default block states, with a bounding box of at most 131,072 cells. Only the listed cells are part of the plan.
+- `create(origin, blocks, keepClear)` also accepts a list of relative coordinates that must remain air. For a doorway, pass positions such as `[[1, 0, 0], [1, 1, 0]]`. Existing blocks in these cells prevent starting the build. Temporary obstructions and unchecked cells prevent `verify` from reporting completion.
 - `preview(planId)` lists matching and missing blocks, occupied targets, unsupported falling blocks, unverified cells, and inventory shortages. `start(planId)` rechecks those conditions before launching. Use native Baritone with `allowBreak` set to false and keep `allowBreakAnyway` empty. Put the required materials on the hotbar or enable Baritone's `allowInventory` for access to the main inventory.
 - `verify(planId)` repeats the world comparison. Use its `complete` field to confirm completion. If the task stopped partway through, fix the reported issues and call `start` again with the same ID. Use `baritone/control` to stop a running build before restarting it.
+- After the builder stops, call `cleanup(planId)` to break reachable scaffolding attributed to this Baritone build and confirmed by the server. `verify` reports these blocks as `scaffolds`, and `cleanup` reports how many were removed and how many remain. Move within reach of the reported cells and call it again if needed. Attribution lasts while the relevant chunks stay loaded in the same world session.
 
 ### Baritone
 

@@ -1,6 +1,7 @@
 package com.neurobridge;
 
 import com.mojang.logging.LogUtils;
+import com.neurobridge.api.BuildScaffolds;
 import com.neurobridge.combat.CombatGuard;
 import com.neurobridge.command.NeuroCommand;
 import com.neurobridge.config.NeuroConfig;
@@ -13,6 +14,8 @@ import net.minecraftforge.client.event.ClientPlayerNetworkEvent;
 import net.minecraftforge.client.event.RegisterClientCommandsEvent;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.TickEvent;
+import net.minecraftforge.event.entity.player.PlayerInteractEvent;
+import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent;
@@ -71,7 +74,13 @@ public final class NeuroBridgeMod {
             CombatGuard.get().onClientTick(ScriptEngine.get().isRunning());
         } else {
             ScriptEngine.get().onClientTickEnd();
+            BuildScaffolds.onClientTick();
         }
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public void onBlockUse(PlayerInteractEvent.RightClickBlock event) {
+        BuildScaffolds.onBlockUse(event);
     }
 
     @SubscribeEvent
@@ -81,6 +90,7 @@ public final class NeuroBridgeMod {
 
     @SubscribeEvent
     public void onPlayerLogout(ClientPlayerNetworkEvent.LoggingOut event) {
+        BuildScaffolds.clear();
         ScriptEngine.get().abort();
         PlayerController.get().stopAll();
     }
