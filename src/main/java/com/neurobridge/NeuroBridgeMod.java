@@ -68,6 +68,7 @@ public final class NeuroBridgeMod {
     @SubscribeEvent
     public void onClientTick(TickEvent.ClientTickEvent event) {
         if (event.phase == TickEvent.Phase.START) {
+            BaritoneBridge.updateClearSettings();
             ScriptEngine.get().onClientTick();
             PlayerController.get().onClientTick();
             TelemetryTracker.get().onClientTick();

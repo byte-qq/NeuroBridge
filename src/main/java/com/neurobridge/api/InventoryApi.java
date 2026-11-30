@@ -370,8 +370,29 @@ public final class InventoryApi {
     // ==================== Hotbar ====================
 
     public static boolean selectHotbar(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        int slot = ((Number) args[0]).intValue();
-        if (slot < 0 || slot >= 9) return false;
+        if (!hasArgument(args, 0)) return false;
+        if (args[0] instanceof CharSequence itemId) {
+            ResourceLocation id = ResourceLocation.tryParse(BlockIds.normalize(itemId.toString()));
+            if (id == null) return false;
+            return ScriptEngine.submitToGameThread(() -> {
+                if (MC.player == null) return false;
+                var inventory = MC.player.getInventory();
+                for (int slot = 0; slot < 9; slot++) {
+                    ItemStack stack = inventory.getItem(slot);
+                    if (!stack.isEmpty() && id.equals(BuiltInRegistries.ITEM.getKey(stack.getItem()))) {
+                        inventory.selected = slot;
+                        return true;
+                    }
+                }
+                return false;
+            });
+        }
+        if (!(args[0] instanceof Number value)) return false;
+        double slotValue = value.doubleValue();
+        if (!Double.isFinite(slotValue) || slotValue != Math.rint(slotValue) || slotValue < 0 || slotValue >= 9) {
+            return false;
+        }
+        int slot = (int) slotValue;
         return ScriptEngine.submitToGameThread(() -> {
             if (MC.player == null) return false;
             MC.player.getInventory().selected = slot;

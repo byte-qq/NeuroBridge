@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.6.1
+
+- `mc.build` returns JavaScript objects on both success and failure. Remove `JSON.parse` around build calls in existing scripts.
+- `mc.build.road` can replace the surface layer with gravel through `{flush: true}`.
+- `mc.build.clear` starts a bounded demolition and lets agents verify the box after Baritone stops.
+- `mc.inv.selectHotbar` accepts a slot index or item ID.
+
 ## 2.6.0
 
 Agents can design and verify builds in JavaScript, including openings and temporary supports.

@@ -111,11 +111,14 @@ To let an agent keep working while you switch to chat or another app, press **F3
 
 ### Build plans
 
-Use `mc.build` through `script/eval`. Each call returns a JSON string. The current plan stays in the client across script calls. Creating another plan replaces its ID, and changing worlds invalidates it.
+Use `mc.build` through `script/eval`. Calls return JavaScript objects with an `ok` field. Read the fields directly in scripts and use `JSON.stringify(result)` to expose the report as text in MCP. Update scripts that previously used `JSON.parse(mc.build.…)` to read the returned object directly. The current plan stays in the client across script calls. Creating another plan replaces its ID, and changing worlds invalidates it.
 
 ```js
 // Replace the waypoints with positions from your world. Y is the approximate road surface.
 mc.build.road([[100, 64, 100], [111, 64, 100], [115, 65, 104]], 3, 2)
+
+// Replace the top layer of dirt instead of placing gravel above it.
+mc.build.road([[100, 64, 100], [111, 64, 100]], 3, undefined, {flush: true})
 
 // Design a gate with a two-block-high opening. Coordinates are relative to the origin.
 mc.build.create([100, 64, 100], [
@@ -126,6 +129,7 @@ mc.build.create([100, 64, 100], [
 ```
 
 - `road(points, width?, maxFill?)` uses gravel and fills low spots with cobblestone. Use width 1, 3, or 5 and at most 4 fill blocks per column. It looks for ground near each waypoint's height, raises low columns to limit height changes between neighbors to one block, and allows replacing grass and ferns in road cells.
+- `road(points, width?, maxFill?, {flush: true})` replaces the exposed top layer of grass blocks or dirt with gravel and clears grass or ferns directly above it. It follows the existing height of each column, including slopes, and keeps existing gravel at the same height. Use the elevated mode for fill. Flush plans that replace blocks require NeuroBridge's `allowBreak` permission.
 - `create(origin, blocks)` supports up to 2,048 full placeable blocks using their default block states, with a bounding box of at most 131,072 cells. Only the listed cells are part of the plan.
 - `create(origin, blocks, keepClear)` also accepts a list of relative coordinates that must remain air. For a doorway, pass positions such as `[[1, 0, 0], [1, 1, 0]]`. Existing blocks in these cells prevent starting the build. Temporary obstructions and unchecked cells prevent `verify` from reporting completion.
 
@@ -139,6 +143,12 @@ mc.build.create([100, 64, 100], [
 6. **Finish and report.** Run `verify(planId)` again. Report the build as complete only when `complete` is `true`, which confirms the planned blocks match, `keepClear` cells are empty, and `scaffolds` is zero. Restore the original Baritone settings even if the task stops early.
 
 In a live creative-mode test, the bottom-up settings completed an 18-block-tall stone monument in one run. The final check matched all 312 planned blocks and reported zero tracked scaffolds.
+
+#### Clear an area
+
+Call `mc.build.clear([x1, y1, z1], [x2, y2, z2])` to start clearing an inclusive box of up to 2,048 cells with native Baritone. Load the entire box and stop any current Baritone task first. The call requires NeuroBridge's `allowBreak` permission and uses the existing Baritone placement setting. It temporarily enables Baritone inventory access and disables pathfinding breaks outside the schematic. The affected settings are restored when the clear stops. Baritone selections are independent of the clear.
+
+Save the returned `planId`, wait for Baritone to stop, and call `mc.build.verify(planId)`. It reports known occupied cells in `remaining`, unchecked cells in `unverified`, and success in `complete`. Call `mc.build.start(planId)` to retry. If Baritone is allowed to place blocks, it can leave temporary supports outside the box. Inspect those separately. `mc.build.cleanup` applies to scaffolds tracked during construction.
 
 ### Baritone
 
@@ -197,6 +207,23 @@ Send commands through `baritone/command` as `{"command":"..."}` without the chat
 | Change control or a setting | `stop` (also `cancel`), `forceCancel`, `pause`, and `resume` control the current task. `br.setting(name)` reads a setting and `br.setting(name, value)` updates it. Save and restore settings you change for a task. |
 
 NeuroBridge sets Baritone's `failureTimeoutMS` to 1,000 ms by default. Change `baritoneFailureTimeoutMs` in `config/neurobridge.json` and run `/nb reload` to apply it. A value of `0` leaves Baritone's setting alone.
+
+#### Survival playtest settings
+
+These optional Baritone settings were used during the NeuroBridge v2.6.0 survival playtest. Set them with `br.setting(name, value)` in `script/eval`.
+
+| Setting | Default at the start of the test | Playtest value | Why it was changed |
+| --- | --- | --- | --- |
+| `blockReachDistance` | `4.5` | `4.0` | Keeps Baritone from trying to break blocks at maximum reach, where small camera turns can break line of sight and reset mining progress. |
+| `smoothLook` | `false` | `true` | Smooths camera turns over five ticks with `smoothLookTicks = 5`. |
+| `freeLook` | `true` | `false` | Turns the camera in the direction of travel. |
+| `itemSaver` | `false` | `true` | Stops using a tool when it reaches the configured durability threshold (`itemSaverThreshold = 10`). |
+| `inventoryMoveOnlyIfStationary` | `false` | `true` | With `allowInventory = true`, lets Baritone move items in the inventory only while standing still. |
+| `renderPath` | `true` | `false` | Hides the route overlay. |
+| `renderGoal` | `true` | `false` | Hides the green goal outline. |
+| `renderSelection` | `true` | `false` | Hides the `sel` selection overlay. |
+| `renderSelectionBoxes` | `true` | `false` | Hides the outlines around selected blocks. |
+| `renderCachedChunks` | `true` | `false` | Hides the cached chunk overlay. |
 
 ### Auto-defence
 
@@ -258,7 +285,8 @@ events in chronological order. Omitted `baritonePaused`, `shieldRaised`, `usingI
 | `player.eat`, `eatSmart` | Verified consumption, with `item`, `slot`, `hungerBefore`, `hungerAfter`, `hpBefore`, `hpAfter` on success |
 | `player.wakeUp`, `sleepAt`, `sleepNearestBed`, `skipNight` | Observed wake or daytime state. Sleep outcomes can include `slept`, `isDayAfter`, and `bedPos` |
 | `player.collectNearbyDrops` | `collected` counts drops verified against inventory changes |
-| `player.breakBlock`, `breakBlockAt`, `placeBlock`, `placeBlockAt`, `jumpAndPlaceBelow` | Verified block change. Breaking reports `timeout` if the block remains after its wait |
+| `player.breakBlock`, `breakBlockAt`, `placeBlock`, `placeBlockAt`, `jumpAndPlaceBelow` | Verified block change. Breaking reports `timeout` if the block remains after its wait. Use `breakBlockAt(x, y, z, true)` to pick the best hotbar tool with at least 5 durability remaining, or pass a number to set that minimum |
+| `inv.selectHotbar(slotOrItemId)` | Selects a slot from 0 to 8, or the first hotbar slot matching an ID such as `minecraft:iron_pickaxe`. Returns `false` for an invalid slot or missing item |
 | `player.swapHands`, `pickBlock` | Observed held-item change or requested picked item in hand |
 | `player.drop`, `dropSelectedStack` | Verified stack reduction with `dropped`. Use `dropSelectedStack()` in place of the old `dropAll()` |
 | `gui.openInventory`, `openChat`, `close`, `pauseGame`, `creativeSearch` | Observed screen or search state |

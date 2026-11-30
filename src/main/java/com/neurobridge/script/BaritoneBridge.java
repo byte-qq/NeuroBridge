@@ -9,6 +9,7 @@ import dev.latvian.mods.rhino.Context;
 import dev.latvian.mods.rhino.Function;
 import dev.latvian.mods.rhino.Scriptable;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Vec3i;
 import net.minecraft.network.chat.Component;
@@ -25,6 +26,8 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
+import java.util.function.BiPredicate;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
@@ -36,6 +39,7 @@ import java.util.function.Predicate;
 @SuppressWarnings("unused")
 public final class BaritoneBridge {
     private static final Logger LOGGER = LogUtils.getLogger();
+    private static ClearSettings activeClear;
     private static final StackWalker PLACEMENT_STACK = StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE);
 
     public static final List<String> FUNCTIONS = Arrays.asList(
@@ -491,7 +495,8 @@ public final class BaritoneBridge {
 
     /** Called on the game thread after the plan has been checked against the world. */
     public static JsonObject startBuildPlan(String name, BlockPos origin, Vec3i size, Map<BlockPos, BlockState> cells,
-                                            Predicate<BlockState> replaceable) {
+                                            BiPredicate<BlockPos, BlockState> replaceable, boolean clear) {
+        updateClearSettings();
         Class<?> api = resolveBaritoneApiClass();
         if (api == null) return buildPlanResult("baritone_native_required", "The Baritone API is required for in-memory plans");
         Object br = getPrimaryBaritone();
@@ -512,7 +517,7 @@ public final class BaritoneBridge {
             }
 
             Object settings = api.getMethod("getSettings").invoke(null);
-            String incompatible = incompatibleBuildSetting(settings);
+            String incompatible = incompatibleBuildSetting(settings, clear);
             if (incompatible != null) return buildPlanResult("baritone_build_settings", incompatible);
 
             Object schematic = Proxy.newProxyInstance(loader, new Class<?>[]{schematicType}, (proxy, method, args) -> {
@@ -521,11 +526,12 @@ public final class BaritoneBridge {
                     case "heightY" -> size.getY();
                     case "lengthZ" -> size.getZ();
                     case "desiredState", "inSchematic" -> {
-                        BlockState desired = cells.get(origin.offset((int) args[0], (int) args[1], (int) args[2]));
+                        BlockPos pos = origin.offset((int) args[0], (int) args[1], (int) args[2]);
+                        BlockState desired = cells.get(pos);
                         BlockState current = (BlockState) args[3];
                         yield method.getName().equals("desiredState") ? desired
                                 : desired != null && (current == null || current.isAir()
-                                || current.equals(desired) || replaceable.test(current));
+                                || current.equals(desired) || replaceable.test(pos, current));
                     }
                     case "toString" -> name;
                     case "hashCode" -> System.identityHashCode(proxy);
@@ -533,7 +539,32 @@ public final class BaritoneBridge {
                     default -> InvocationHandler.invokeDefault(proxy, method, args == null ? new Object[0] : args);
                 };
             });
-            builderType.getMethod("build", String.class, schematicType, Vec3i.class).invoke(builder, name, schematic, origin);
+            Method build = builderType.getMethod("build", String.class, schematicType, Vec3i.class);
+            if (clear) {
+                Method isActive = builderType.getMethod("isActive");
+                List<SettingOverride> overrides = List.of(
+                        settingOverride(settings, "allowBreak", false),
+                        settingOverride(settings, "allowBreakAnyway", List.of()),
+                        settingOverride(settings, "allowInventory", true));
+                ClearSettings scoped = new ClearSettings(Minecraft.getInstance().level, builder, isActive, overrides);
+                boolean started = false;
+                try {
+                    for (SettingOverride override : overrides) override.field().set(override.setting(), override.value());
+                    build.invoke(builder, name, schematic, origin);
+                    activeClear = scoped;
+                    started = true;
+                } finally {
+                    if (!started) {
+                        try {
+                            if (Boolean.TRUE.equals(isActive.invoke(builder))) cancelInternal();
+                        } finally {
+                            restoreClearSettings(scoped);
+                        }
+                    }
+                }
+            } else {
+                build.invoke(builder, name, schematic, origin);
+            }
             clearKnownGoal(true);
             ScriptEngine.claimNavigation();
             return buildPlanResult("started", "");
@@ -544,12 +575,16 @@ public final class BaritoneBridge {
         }
     }
 
-    private static String incompatibleBuildSetting(Object settings) throws ReflectiveOperationException {
-        if (!Boolean.FALSE.equals(settingValue(settings, "allowBreak"))
-                || !List.of().equals(settingValue(settings, "allowBreakAnyway"))) {
+    private static String incompatibleBuildSetting(Object settings, boolean clear) throws ReflectiveOperationException {
+        if (!clear && (!Boolean.FALSE.equals(settingValue(settings, "allowBreak"))
+                || !List.of().equals(settingValue(settings, "allowBreakAnyway")))) {
             return "Set Baritone allowBreak to false and keep allowBreakAnyway empty";
         }
-        if (!Boolean.TRUE.equals(settingValue(settings, "allowPlace"))) return "Set Baritone allowPlace to true";
+        boolean allowPlace = Boolean.TRUE.equals(settingValue(settings, "allowPlace"));
+        if (!clear && !allowPlace) return "Set Baritone allowPlace to true";
+        if (clear && allowPlace && !NeuroConfig.get().allowPlace) {
+            return "Set Baritone allowPlace to false when NeuroBridge disallows placement";
+        }
         Map<String, Object> expected = Map.ofEntries(
                 Map.entry("schematicOrientationX", false), Map.entry("schematicOrientationY", false),
                 Map.entry("schematicOrientationZ", false), Map.entry("buildRepeat", Vec3i.ZERO),
@@ -574,6 +609,48 @@ public final class BaritoneBridge {
     private static Object settingValue(Object settings, String name) throws ReflectiveOperationException {
         Object setting = settings.getClass().getField(name).get(settings);
         return setting.getClass().getField("value").get(setting);
+    }
+
+    private record SettingOverride(Object setting, Field field, Object before, Object value) {}
+    private record ClearSettings(ClientLevel level, Object builder, Method isActive, List<SettingOverride> overrides) {}
+
+    private static SettingOverride settingOverride(Object settings, String name, Object value) throws ReflectiveOperationException {
+        Object setting = settings.getClass().getField(name).get(settings);
+        Field field = setting.getClass().getField("value");
+        return new SettingOverride(setting, field, field.get(setting), value);
+    }
+
+    private static void restoreClearSettings(ClearSettings clear) {
+        for (SettingOverride override : clear.overrides()) {
+            try {
+                if (Objects.equals(override.field().get(override.setting()), override.value())) {
+                    override.field().set(override.setting(), override.before());
+                }
+            } catch (ReflectiveOperationException error) {
+                LOGGER.warn("Could not restore a Baritone setting after clearing", error);
+            }
+        }
+    }
+
+    /** Runs on the game thread and leaves any unrelated Baritone settings alone. */
+    public static void updateClearSettings() {
+        ClearSettings clear = activeClear;
+        if (clear == null) return;
+        try {
+            if (!Boolean.TRUE.equals(clear.isActive().invoke(clear.builder()))) {
+                activeClear = null;
+                restoreClearSettings(clear);
+                return;
+            }
+            boolean cancel = clear.level() != Minecraft.getInstance().level || !NeuroConfig.get().allowBreak;
+            for (SettingOverride override : clear.overrides()) {
+                cancel |= !Objects.equals(override.field().get(override.setting()), override.value());
+            }
+            if (cancel) cancelInternal();
+        } catch (ReflectiveOperationException error) {
+            LOGGER.warn("Could not inspect the active Baritone clear task", error);
+            cancelInternal();
+        }
     }
 
     private static JsonObject buildPlanResult(String reason, String detail) {
@@ -623,6 +700,10 @@ public final class BaritoneBridge {
                 try {
                     Object pb = br.getClass().getMethod("getPathingBehavior").invoke(br);
                     pb.getClass().getMethod("cancelEverything").invoke(pb);
+                    if (activeClear != null) {
+                        restoreClearSettings(activeClear);
+                        activeClear = null;
+                    }
                     ScriptEngine.clearNavigationOwner();
                     try {
                         Object ioh = br.getClass().getMethod("getInputOverrideHandler").invoke(br);
