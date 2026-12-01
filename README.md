@@ -134,6 +134,76 @@ In MCP snapshots, `hostile` lists up to five nearest mobs within 16 blocks. `mor
 
 To let an agent keep working while you switch to chat or another app, press **F3 + P** in Minecraft until the game reports that pause on lost focus is disabled. Minecraft saves this option per instance. Explicitly opening the pause menu can still pause a single-player world.
 
+### Optional Xaero World Map support
+
+`mc.world.mapLayers(x, z, caveTopY?)` reads a column from Xaero's saved map in a
+private single-player world. It supports the leaf texture cache format verified
+with Xaero's World Map 1.39.9 for Forge 1.20.1. Install Xaero's World Map alongside
+NeuroBridge and let Xaero record the area and any cave layers you want to query.
+
+```js
+// Through script/eval, list the surface and available cave layers.
+mc.log(JSON.stringify(mc.world.mapLayers(-984, 473)));
+
+// Read just the layer the cache recorded with Cave Mode Top Y 66.
+mc.log(JSON.stringify(mc.world.mapLayers(-984, 473, 66)));
+```
+
+The result contains `x`, `z`, `dimension`, and `layers`. Each layer includes the
+mapped block height `y`, an optional `topY` for cave layers, and `topBlockY`
+when Xaero recorded a different top height. The block ID at `y` comes from
+the loaded chunk (`source: "live"`) or the server's saved chunk data
+(`source: "saved"`). An unreadable or missing block record has
+`source: "unknown"` and omits `block`.
+
+An empty `layers` array means the available cache has no matching sample.
+Xaero may replace the cached sample for a layer as you explore. Heights reflect
+the map data, so verify a location against the live world before acting on it.
+The lookup works with a closed map and with unloaded chunks. NeuroBridge uses
+Xaero's existing cache and does not request chunk loading or generation.
+Without Xaero installed, calling this function reports `xaero_unavailable`.
+
+`mc.world.findMapSpots(options)` searches the selected saved map layer for
+locations that meet all the supplied block conditions. It returns just
+`{mappedColumns, matches: [{x, y, z}, ...]}`, nearest first by horizontal
+distance. An empty result with `mappedColumns: 0` means there is no map coverage
+in the search circle for that layer.
+
+```js
+// Find a path block beside a grass block, with air over the grass.
+mc.log(JSON.stringify(mc.world.findMapSpots({
+  radius: 32,
+  at: [
+    {is: ["dirt_path", "gravel"]},
+    {dx: 1, is: "grass_block"},
+    {dx: 1, dy: 1, is: ["air", "cave_air"]}
+  ]
+})));
+
+// Find a mapped point near a bell and at least three path blocks.
+// Each nearby block is sampled at its own mapped height.
+mc.log(JSON.stringify(mc.world.findMapSpots({
+  x: -984, z: 473, radius: 80, limit: 3,
+  near: [
+    {radius: 12, is: "bell"},
+    {radius: 12, min: 3, is: "dirt_path"}
+  ]
+})));
+```
+
+- Omit `x` and `z` to center the search on the player. The horizontal search
+  radius is 1–96 blocks (default 32) and the result limit is 1–8 (default 3).
+  Use `caveTopY` for one recorded cave layer. The surface is the default.
+- Use up to 24 `at` conditions. Each checks a block at `dx`, `dy`, `dz`
+  relative to the anchor's mapped height (offsets default to 0, range −16…16).
+  Use `is` or `isNot` with a block ID or a list of up to 16 IDs.
+- Use up to four `near` conditions. Each requires at least `min` matching mapped
+  columns in a square of the given `radius` (0–16, default 4, including the
+  anchor). `min` defaults to 1. `is` accepts the same block IDs as `at`.
+- Unavailable block data satisfies neither an inclusion nor an exclusion and
+  does not add to a nearby count. The search reads existing map archives and
+  live or already-saved block data without loading or generating chunks.
+
 ### Build plans
 
 Use `mc.build` through `script/eval`. Calls return JavaScript objects with an `ok` field. Read the fields directly in scripts and use `JSON.stringify(result)` to expose the report as text in MCP. Update scripts that previously used `JSON.parse(mc.build.…)` to read the returned object directly. The current plan stays in the client across script calls. Creating another plan replaces its ID, and changing worlds invalidates it.
