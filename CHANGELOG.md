@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.8.0
+
+**The world has coordinates. The camera has a target.**
+
+NeuroBridge can read the terrain you've charted, make sense of the space around you, and turn a known coordinate into a single focused screenshot.
+
+- **Read the map.** Optional Xaero World Map support adds `mc.world.mapLayers` and `mc.world.findMapSpots` for private single-player worlds. Query recorded surface or cave layers and search for combinations of block types and offsets. Block IDs come from live or already-saved world data, and the query never loads new chunks. Verified with Xaero World Map 1.39.9 on Forge 1.20.1.
+- **Get your bearings.** `mc.world.raycast360` summarizes nearby geometry around the player. Use `mode: "scene"` for observed surfaces, open bearings, and depth changes, or query a single sector for exact hits.
+- **Look right at it.** Pass `lookAt: [x, y, z]` to `gui/screenshot`. The camera aims at the target for one frame and restores its orientation. The player stays in place.
+
+Minecraft 1.20.1 · Forge · Java 17. Xaero World Map is optional.
+
 ## 2.7.0
 
 **The world remembers where you left off.**
