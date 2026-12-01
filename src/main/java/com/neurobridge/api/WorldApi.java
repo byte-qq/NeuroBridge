@@ -530,6 +530,7 @@ public final class WorldApi {
         double range = RaycastScan.DEFAULT_RANGE;
         int layers = RaycastScan.DEFAULT_LAYERS;
         int sector = -1;
+        boolean geometry = false;
         if (args.length > 0 && args[0] != null && !Undefined.isUndefined(args[0])) {
             if (!(args[0] instanceof Scriptable options) || !"Object".equals(options.getClassName())) {
                 throw new ApiFailure("invalid_argument", "Expected raycast360 options object");
@@ -553,8 +554,17 @@ public final class WorldApi {
                 if (!(value instanceof CharSequence name)) throw new ApiFailure("invalid_argument", "sector must be a direction");
                 sector = RaycastScan.sector(name.toString());
             }
+            value = options.get(cx, "mode", options);
+            if (value != Scriptable.NOT_FOUND && !Undefined.isUndefined(value)) {
+                String mode = value instanceof CharSequence name ? name.toString() : "";
+                if (!mode.equals("compact") && !mode.equals("geometry")) {
+                    throw new ApiFailure("invalid_argument", "mode must be compact or geometry");
+                }
+                geometry = mode.equals("geometry");
+            }
         }
-        var query = new RaycastScan.Query(range, layers, sector);
+        if (geometry && sector >= 0) throw new ApiFailure("invalid_argument", "geometry mode scans the full circle; omit sector");
+        var query = new RaycastScan.Query(range, layers, sector, geometry);
         var snapshot = ApiRead.read(cx, () -> {
             requirePlayerWorld();
             var level = MC.level;

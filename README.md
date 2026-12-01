@@ -142,6 +142,7 @@ moving the camera. Use it through `script/eval` for nearby geometry and use
 
 ```js
 mc.log(JSON.stringify(mc.world.raycast360()));
+mc.log(JSON.stringify(mc.world.raycast360({mode: "geometry"})));
 mc.log(JSON.stringify(mc.world.raycast360({layers: 2, range: 12})));
 mc.log(JSON.stringify(mc.world.raycast360({sector: "E"})));
 ```
@@ -150,9 +151,18 @@ mc.log(JSON.stringify(mc.world.raycast360({sector: "E"})));
 - `layers: 5` (default) checks pitches −35°, −15°, 0°, 15° and 35°.
   `layers: 2` checks level and downward rays (0° and 35°). Two bearings per
   sector produce 80 or 32 rays for a full scan.
-- Omit `sector` for eight summary rows. Each row has a compass direction,
+- The default `mode: "compact"` returns eight summary rows. Each row has a compass direction,
   the nearest observed horizontal, upward and downward hit distances, and the block
   or fluid ID of the nearest horizontal hit.
+- `mode: "geometry"` returns both horizontal readings per sector as `left` and
+  `right` (11.25° to either side of the row's compass direction), plus its
+  usual `up` and `down` readings. `geometry.hits` gives up to four exact
+  horizontal hits with block coordinates and faces, with nearby hits on a
+  plane of the same material represented by their closest hit.
+  `geometry.changes` gives the three strongest distance increases between
+  adjacent horizontal bearings, with a minimum increase of four blocks.
+  Open readings contribute the scan range as a lower bound and unknown
+  readings are skipped.
 - Pass `sector` as `N`, `NE`, `E`, `SE`, `S`, `SW`, `W` or `NW`
   to cast just that sector's 10 or 4 rays. Each row starts with heading
   (north is 0°, clockwise), pitch (positive is down) and distance. A hit

@@ -17,7 +17,7 @@ final class RaycastScan {
     private static final int[] PITCHES_2 = {0, 35};
     private static final int[] PITCHES_5 = {-35, -15, 0, 15, 35};
 
-    record Query(double range, int layers, int sector) {}
+    record Query(double range, int layers, int sector, boolean geometry) {}
     record Ray(double heading, int pitch) {}
     record Hit(double distance, int x, int y, int z, String id, String face) {}
     record Sample(Hit hit, boolean unknown) {
@@ -28,7 +28,7 @@ final class RaycastScan {
     }
 
     record Result(double[] eye, double heading, double range, int rays, double scanMs,
-                  List<String> columns, List<Object[]> rows) {}
+                  List<String> columns, List<Object[]> rows, RaycastGeometry geometry) {}
 
     private RaycastScan() {}
 
@@ -45,6 +45,7 @@ final class RaycastScan {
         int first = detail ? query.sector() : 0;
         int last = detail ? first + 1 : SECTORS.size();
         List<Object[]> rows = new ArrayList<>();
+        List<RaycastGeometry.Bearing> bearings = query.geometry() ? new ArrayList<>(16) : List.of();
         for (int sector = first; sector < last; sector++) {
             Sample ahead = MISS;
             Sample up = query.layers() == 2 ? UNKNOWN : MISS;
@@ -64,22 +65,30 @@ final class RaycastScan {
                         down = closest(down, sample);
                     } else {
                         ahead = closest(ahead, sample);
+                        if (query.geometry()) bearings.add(new RaycastGeometry.Bearing(heading, sample));
                     }
                 }
             }
-            if (!detail) {
+            if (query.geometry()) {
+                int size = bearings.size();
+                rows.add(new Object[]{SECTORS.get(sector), bearings.get(size - 2).sample().distance(),
+                        bearings.get(size - 1).sample().distance(), up.distance(), down.distance()});
+            } else if (!detail) {
                 Hit hit = ahead.hit();
                 rows.add(new Object[]{SECTORS.get(sector), ahead.distance(), up.distance(), down.distance(),
                         hit == null ? null : hit.id()});
             }
         }
+        RaycastGeometry geometry = query.geometry() ? RaycastGeometry.summarize(bearings, query.range()) : null;
         double ms = (System.nanoTime() - start) / 1_000_000.0;
         // Convert Minecraft yaw to the north-clockwise convention used for ray headings.
         double heading = Math.floorMod(Math.round((yaw + 180) * 10), 3600) / 10.0;
+        List<String> columns;
+        if (detail) columns = List.of("heading", "pitch", "distance", "x", "y", "z", "block", "face");
+        else if (query.geometry()) columns = List.of("dir", "left", "right", "up", "down");
+        else columns = List.of("dir", "ahead", "up", "down", "block");
         return new Result(eye, heading, query.range(), (last - first) * 2 * pitches.length,
-                Math.round(ms * 100) / 100.0,
-                detail ? List.of("heading", "pitch", "distance", "x", "y", "z", "block", "face")
-                        : List.of("dir", "ahead", "up", "down", "block"), rows);
+                Math.round(ms * 100) / 100.0, columns, rows, geometry);
     }
 
     private static Sample closest(Sample a, Sample b) {
