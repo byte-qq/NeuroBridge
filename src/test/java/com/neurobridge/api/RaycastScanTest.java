@@ -14,13 +14,14 @@ class RaycastScanTest {
 
     @Test
     void summarizesAllEightyRaysInWorldDirections() {
-        var result = RaycastScan.scan(new RaycastScan.Query(16, 5, -1), EYE, ray -> {
+        var result = RaycastScan.scan(new RaycastScan.Query(16, 5, -1), EYE, 90, ray -> {
             if (ray.pitch() == 0 && ray.heading() < 45) return hit(4.14, "minecraft:stone");
             if (ray.pitch() == 0 && ray.heading() > 340) return hit(2.84, "minecraft:oak_door");
             if (ray.pitch() == -35 && ray.heading() > 340) return RaycastScan.UNKNOWN;
             if (ray.pitch() == 35 && ray.heading() < 45) return hit(3, "minecraft:grass_block");
             return RaycastScan.MISS;
         });
+        assertEquals(270, result.heading());
         assertEquals(80, result.rays());
         assertEquals(8, result.rows().size());
         assertEquals(List.of("dir", "ahead", "up", "down", "block"), result.columns());
@@ -31,10 +32,11 @@ class RaycastScanTest {
     @Test
     void detailsOnlyTheRequestedSectorAndReportsTheExactBlock() {
         var rays = new ArrayList<RaycastScan.Ray>();
-        var result = RaycastScan.scan(new RaycastScan.Query(16, 2, RaycastScan.sector("e")), EYE, ray -> {
+        var result = RaycastScan.scan(new RaycastScan.Query(16, 2, RaycastScan.sector("e")), EYE, -90, ray -> {
             rays.add(ray);
             return ray.pitch() != 0 ? RaycastScan.MISS : hit(5.2, "minecraft:water");
         });
+        assertEquals(90, result.heading());
         assertEquals(4, result.rays());
         assertEquals(List.of(new RaycastScan.Ray(78.75, 0), new RaycastScan.Ray(78.75, 35),
                 new RaycastScan.Ray(101.25, 0), new RaycastScan.Ray(101.25, 35)), rays);
@@ -44,10 +46,18 @@ class RaycastScanTest {
 
     @Test
     void twoLayersUseThirtyTwoRaysAndMarkUnsampledDirections() {
-        var result = RaycastScan.scan(new RaycastScan.Query(16, 2, -1), EYE, ray -> RaycastScan.MISS);
+        var result = RaycastScan.scan(new RaycastScan.Query(16, 2, -1), EYE, 0, ray -> RaycastScan.MISS);
+        assertEquals(180, result.heading());
         assertEquals(32, result.rays());
         assertArrayEquals(new Object[]{"NW", null, "?", null, null}, result.rows().get(7));
         assertThrows(ApiFailure.class, () -> RaycastScan.sector("up"));
+    }
+
+    @Test
+    void normalizesCameraHeadingAfterMultipleTurnsAndRounding() {
+        var query = new RaycastScan.Query(16, 2, -1);
+        assertEquals(359.9, RaycastScan.scan(query, EYE, -180.12, ray -> RaycastScan.MISS).heading());
+        assertEquals(0, RaycastScan.scan(query, EYE, 539.96, ray -> RaycastScan.MISS).heading());
     }
 
     private static RaycastScan.Sample hit(double distance, String block) {

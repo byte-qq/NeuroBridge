@@ -566,7 +566,7 @@ public final class WorldApi {
                 var chunk = chunks.getChunk(pos.getX() >> 4, pos.getZ() >> 4, ChunkStatus.FULL, false);
                 return chunk == null ? null : chunk.getBlockState(pos);
             };
-            return RaycastScan.scan(query, origin,
+            return RaycastScan.scan(query, origin, player.getYRot(),
                     ray -> RaycastWorld.cast(level, player, eye, query.range(), ray, loadedState));
         });
         return (Scriptable) ApiRead.toJs(cx, scope, GSON.toJsonTree(snapshot));

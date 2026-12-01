@@ -158,7 +158,8 @@ mc.log(JSON.stringify(mc.world.raycast360({sector: "E"})));
   (north is 0°, clockwise), pitch (positive is down) and distance. A hit
   also includes its exact block coordinates, block or fluid ID, and face.
 
-The result includes the eye position, range, ray count, `scanMs` on the
+The result includes the eye position, the camera's compass `heading`
+(0° north, clockwise, rounded to 0.1°), range, ray count, `scanMs` on the
 client thread, and `columns` for reading the compact `rows`. Distances are
 rounded to 0.1 block. A `null` distance means the sampled rays found no hit
 within range. `"?"` means a ray reached an unloaded chunk or, for upward

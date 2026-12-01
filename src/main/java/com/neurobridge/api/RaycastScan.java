@@ -27,7 +27,8 @@ final class RaycastScan {
         }
     }
 
-    record Result(double[] eye, double range, int rays, double scanMs, List<String> columns, List<Object[]> rows) {}
+    record Result(double[] eye, double heading, double range, int rays, double scanMs,
+                  List<String> columns, List<Object[]> rows) {}
 
     private RaycastScan() {}
 
@@ -37,7 +38,7 @@ final class RaycastScan {
         return index;
     }
 
-    static Result scan(Query query, double[] eye, Function<Ray, Sample> cast) {
+    static Result scan(Query query, double[] eye, double yaw, Function<Ray, Sample> cast) {
         long start = System.nanoTime();
         int[] pitches = query.layers() == 2 ? PITCHES_2 : PITCHES_5;
         boolean detail = query.sector() >= 0;
@@ -73,7 +74,10 @@ final class RaycastScan {
             }
         }
         double ms = (System.nanoTime() - start) / 1_000_000.0;
-        return new Result(eye, query.range(), (last - first) * 2 * pitches.length, Math.round(ms * 100) / 100.0,
+        // Convert Minecraft yaw to the north-clockwise convention used for ray headings.
+        double heading = Math.floorMod(Math.round((yaw + 180) * 10), 3600) / 10.0;
+        return new Result(eye, heading, query.range(), (last - first) * 2 * pitches.length,
+                Math.round(ms * 100) / 100.0,
                 detail ? List.of("heading", "pitch", "distance", "x", "y", "z", "block", "face")
                         : List.of("dir", "ahead", "up", "down", "block"), rows);
     }
