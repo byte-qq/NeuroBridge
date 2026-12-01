@@ -7,11 +7,13 @@ import com.neurobridge.command.NeuroCommand;
 import com.neurobridge.config.NeuroConfig;
 import com.neurobridge.control.PlayerController;
 import com.neurobridge.mcp.McpServer;
+import com.neurobridge.mcp.ScreenshotCapture;
 import com.neurobridge.script.BaritoneBridge;
 import com.neurobridge.script.ScriptEngine;
 import com.neurobridge.script.TelemetryTracker;
 import net.minecraftforge.client.event.ClientPlayerNetworkEvent;
 import net.minecraftforge.client.event.RegisterClientCommandsEvent;
+import net.minecraftforge.client.event.ViewportEvent;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.entity.player.PlayerInteractEvent;
@@ -87,6 +89,11 @@ public final class NeuroBridgeMod {
     @SubscribeEvent
     public void onRenderTick(TickEvent.RenderTickEvent event) {
         if (event.phase == TickEvent.Phase.END) McpServer.get().onRenderFrame();
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public void onCameraAngles(ViewportEvent.ComputeCameraAngles event) {
+        ScreenshotCapture.get().onCameraAngles(event);
     }
 
     @SubscribeEvent

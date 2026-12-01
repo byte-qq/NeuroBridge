@@ -136,6 +136,13 @@ To let an agent keep working while you switch to chat or another app, press **F3
 
 ### Local 360° raycast
 
+For a screenshot aimed at a world position, call `gui/screenshot` with
+`{"lookAt":[-930.5,68.5,471.5],"grid":false}`. Use half-block offsets to aim at
+the center of a block. The camera aims from its current position for the
+captured frame, then restores its orientation. The player stays in place. If
+another block is in front of the target, the screenshot shows that obstruction.
+Close menus before using `lookAt`.
+
 `mc.world.raycast360(options?)` samples the player's surroundings without
 moving the camera. Use it through `script/eval` for nearby geometry and use
 `mc.world.getBlock(x, y, z)` to check a position before acting.

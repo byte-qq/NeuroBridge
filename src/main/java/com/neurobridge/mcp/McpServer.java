@@ -360,7 +360,8 @@ public final class McpServer {
                     if (!format.equals("image") && !format.equals("base64") && !jpeg) {
                         throw new IllegalArgumentException("format must be 'image', 'base64' or 'jpeg'.");
                     }
-                    ScreenshotCapture.Screenshot capture = screenshots.capture(maxWidth, maxHeight, grid);
+                    ScreenshotTarget lookAt = ScreenshotTarget.parse(args.get("lookAt"));
+                    ScreenshotCapture.Screenshot capture = screenshots.capture(maxWidth, maxHeight, grid, lookAt);
                     byte[] picture = jpeg ? toJpeg(capture.png()) : capture.png();
                     String encoded = Base64.getEncoder().encodeToString(picture);
                     JsonObject meta = new JsonObject();
@@ -372,6 +373,7 @@ public final class McpServer {
                     meta.addProperty("scale", (double) capture.sourceWidth() / capture.width());
                     meta.addProperty("inputWidth", capture.inputWidth());
                     meta.addProperty("inputHeight", capture.inputHeight());
+                    if (lookAt != null) meta.add("lookAt", GSON.toJsonTree(new double[]{lookAt.x(), lookAt.y(), lookAt.z()}));
                     if (format.equals("base64")) {
                         // Legacy shape: the image travels inside the JSON text block.
                         meta.addProperty("base64", encoded);

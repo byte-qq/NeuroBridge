@@ -91,11 +91,19 @@ final class ToolCatalog {
         t.add(tool("script/abort", "Abort script.", schema()));
         t.add(tool("status", "Player, threats, items, guard.", schema()));
         t.add(tool("health", "Client and guard.", schema()));
-        t.add(tool("gui/screenshot", "Scaled screen capture.", schema(
-                prop("grid", "boolean", false, "", true),
-                prop("maxWidth", "integer", false, "1-1920 px", 640),
-                prop("maxHeight", "integer", false, "1-1080 px", 360),
-                prop("format", "string", false, "image|base64|jpeg", "image"))));
+        JsonObject screenshot = schema(
+                prop("grid", "boolean", false),
+                prop("maxWidth", "integer", false),
+                prop("maxHeight", "integer", false),
+                prop("format", "string", false, "image|base64|jpeg"),
+                prop("lookAt", "array", false, "Aim at world [x,y,z]."));
+        JsonObject lookAt = screenshot.getAsJsonObject("properties").getAsJsonObject("lookAt");
+        JsonObject coordinate = new JsonObject();
+        coordinate.addProperty("type", "number");
+        lookAt.add("items", coordinate);
+        lookAt.addProperty("minItems", 3);
+        lookAt.addProperty("maxItems", 3);
+        t.add(tool("gui/screenshot", "Screenshot.", screenshot));
         t.add(tool("wait", "Sleep.", schema(prop("seconds", "number", false))));
         t.add(tool("player/eat", "Eat; restore slot.", schema(
                 prop("item", "string", false, "ID/name/slot 0-35"),
