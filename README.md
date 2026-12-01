@@ -134,6 +134,39 @@ In MCP snapshots, `hostile` lists up to five nearest mobs within 16 blocks. `mor
 
 To let an agent keep working while you switch to chat or another app, press **F3 + P** in Minecraft until the game reports that pause on lost focus is disabled. Minecraft saves this option per instance. Explicitly opening the pause menu can still pause a single-player world.
 
+### Local 360° raycast
+
+`mc.world.raycast360(options?)` samples the player's surroundings without
+moving the camera. Use it through `script/eval` for nearby geometry and use
+`mc.world.getBlock(x, y, z)` to check a position before acting.
+
+```js
+mc.log(JSON.stringify(mc.world.raycast360()));
+mc.log(JSON.stringify(mc.world.raycast360({layers: 2, range: 12})));
+mc.log(JSON.stringify(mc.world.raycast360({sector: "E"})));
+```
+
+- `range` is measured in blocks (default 16, allowed 1–32).
+- `layers: 5` (default) checks pitches −35°, −15°, 0°, 15° and 35°.
+  `layers: 2` checks level and downward rays (0° and 35°). Two bearings per
+  sector produce 80 or 32 rays for a full scan.
+- Omit `sector` for eight summary rows. Each row has a compass direction,
+  the nearest observed horizontal, upward and downward hit distances, and the block
+  or fluid ID of the nearest horizontal hit.
+- Pass `sector` as `N`, `NE`, `E`, `SE`, `S`, `SW`, `W` or `NW`
+  to cast just that sector's 10 or 4 rays. Each row starts with heading
+  (north is 0°, clockwise), pitch (positive is down) and distance. A hit
+  also includes its exact block coordinates, block or fluid ID, and face.
+
+The result includes the eye position, range, ray count, `scanMs` on the
+client thread, and `columns` for reading the compact `rows`. Distances are
+rounded to 0.1 block. A `null` distance means the sampled rays found no hit
+within range. `"?"` means a ray reached an unloaded chunk or, for upward
+summary data with two layers, that no upward rays were cast.
+
+The scan samples block collision shapes and fluids in loaded chunks. Use
+point checks for exact floor and clearance between sampled rays.
+
 ### Build plans
 
 Use `mc.build` through `script/eval`. Calls return JavaScript objects with an `ok` field. Read the fields directly in scripts and use `JSON.stringify(result)` to expose the report as text in MCP. Update scripts that previously used `JSON.parse(mc.build.…)` to read the returned object directly. The current plan stays in the client across script calls. Creating another plan replaces its ID, and changing worlds invalidates it.

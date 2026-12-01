@@ -1,5 +1,6 @@
 package com.neurobridge.api;
 
+import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.mojang.logging.LogUtils;
@@ -8,6 +9,7 @@ import dev.latvian.mods.rhino.Context;
 import dev.latvian.mods.rhino.Function;
 import dev.latvian.mods.rhino.NativeArray;
 import dev.latvian.mods.rhino.Scriptable;
+import dev.latvian.mods.rhino.Undefined;
 import org.slf4j.Logger;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
@@ -58,6 +60,7 @@ import java.util.function.Predicate;
 public final class WorldApi {
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final Minecraft MC = Minecraft.getInstance();
+    private static final Gson GSON = new Gson();
     private static final int MAX_RADIUS = 96;
     private static final int MAX_RESULTS = 5000;
     private static final long MAX_SCAN_BLOCKS = 300_000L;
@@ -67,7 +70,7 @@ public final class WorldApi {
             "getBlock", "getBlockInfo", "getBlockState", "isBlock", "isBlockByTag",
             "findBlocks", "findBlocksByTag", "findBlocksInBox", "findBeds", "findContainers",
             "isSafeStand",
-            "rayTrace", "facingBlock", "facingEntity",
+            "rayTrace", "raycast360", "facingBlock", "facingEntity",
             "getNearbyEntities", "getNearbyPlayers", "getHostileMobs", "getDroppedItems",
             "getDayTime", "getGameTime", "isDay", "isNight", "isSleepTime", "getTimePhase",
             "isRaining", "isThundering", "getDimension", "getBiome", "getBiomeAt",
@@ -521,6 +524,52 @@ public final class WorldApi {
             }
             return toJsBlockList(cx, thisObj, found, false);
         });
+    }
+
+    public static Scriptable raycast360(Context cx, Scriptable scope, Object[] args, Function fn) {
+        double range = RaycastScan.DEFAULT_RANGE;
+        int layers = RaycastScan.DEFAULT_LAYERS;
+        int sector = -1;
+        if (args.length > 0 && args[0] != null && !Undefined.isUndefined(args[0])) {
+            if (!(args[0] instanceof Scriptable options) || !"Object".equals(options.getClassName())) {
+                throw new ApiFailure("invalid_argument", "Expected raycast360 options object");
+            }
+            Object value = options.get(cx, "range", options);
+            if (value != Scriptable.NOT_FOUND && !Undefined.isUndefined(value)) {
+                if (!(value instanceof Number number) || !(number.doubleValue() >= 1 && number.doubleValue() <= RaycastScan.MAX_RANGE)) {
+                    throw new ApiFailure("invalid_argument", "range must be from 1 to " + RaycastScan.MAX_RANGE);
+                }
+                range = number.doubleValue();
+            }
+            value = options.get(cx, "layers", options);
+            if (value != Scriptable.NOT_FOUND && !Undefined.isUndefined(value)) {
+                if (!(value instanceof Number number) || (number.doubleValue() != 2 && number.doubleValue() != 5)) {
+                    throw new ApiFailure("invalid_argument", "layers must be 2 or 5");
+                }
+                layers = number.intValue();
+            }
+            value = options.get(cx, "sector", options);
+            if (value != Scriptable.NOT_FOUND && !Undefined.isUndefined(value)) {
+                if (!(value instanceof CharSequence name)) throw new ApiFailure("invalid_argument", "sector must be a direction");
+                sector = RaycastScan.sector(name.toString());
+            }
+        }
+        var query = new RaycastScan.Query(range, layers, sector);
+        var snapshot = ApiRead.read(cx, () -> {
+            requirePlayerWorld();
+            var level = MC.level;
+            var player = MC.player;
+            var chunks = level.getChunkSource();
+            Vec3 eye = player.getEyePosition();
+            double[] origin = {RaycastScan.round(eye.x), RaycastScan.round(eye.y), RaycastScan.round(eye.z)};
+            java.util.function.Function<BlockPos, BlockState> loadedState = pos -> {
+                var chunk = chunks.getChunk(pos.getX() >> 4, pos.getZ() >> 4, ChunkStatus.FULL, false);
+                return chunk == null ? null : chunk.getBlockState(pos);
+            };
+            return RaycastScan.scan(query, origin,
+                    ray -> RaycastWorld.cast(level, player, eye, query.range(), ray, loadedState));
+        });
+        return (Scriptable) ApiRead.toJs(cx, scope, GSON.toJsonTree(snapshot));
     }
 
     public static Scriptable rayTrace(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
