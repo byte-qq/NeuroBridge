@@ -1,13 +1,16 @@
 package com.neurobridge.api;
 
+import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.mojang.logging.LogUtils;
+import com.neurobridge.mcp.XaeroMapTools;
 import com.neurobridge.script.ScriptEngine;
 import dev.latvian.mods.rhino.Context;
 import dev.latvian.mods.rhino.Function;
 import dev.latvian.mods.rhino.NativeArray;
 import dev.latvian.mods.rhino.Scriptable;
+import dev.latvian.mods.rhino.Undefined;
 import org.slf4j.Logger;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
@@ -58,6 +61,7 @@ import java.util.function.Predicate;
 public final class WorldApi {
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final Minecraft MC = Minecraft.getInstance();
+    private static final Gson GSON = new Gson();
     private static final int MAX_RADIUS = 96;
     private static final int MAX_RESULTS = 5000;
     private static final long MAX_SCAN_BLOCKS = 300_000L;
@@ -67,7 +71,7 @@ public final class WorldApi {
             "getBlock", "getBlockInfo", "getBlockState", "isBlock", "isBlockByTag",
             "findBlocks", "findBlocksByTag", "findBlocksInBox", "findBeds", "findContainers",
             "isSafeStand",
-            "rayTrace", "facingBlock", "facingEntity",
+            "rayTrace", "facingBlock", "facingEntity", "mapLayers",
             "getNearbyEntities", "getNearbyPlayers", "getHostileMobs", "getDroppedItems",
             "getDayTime", "getGameTime", "isDay", "isNight", "isSleepTime", "getTimePhase",
             "isRaining", "isThundering", "getDimension", "getBiome", "getBiomeAt",
@@ -521,6 +525,23 @@ public final class WorldApi {
             }
             return toJsBlockList(cx, thisObj, found, false);
         });
+    }
+
+    public static Scriptable mapLayers(Context cx, Scriptable scope, Object[] args, Function fn) {
+        if (args.length < 2) throw new ApiFailure("invalid_argument", "Expected x and z");
+        int x = mapInteger(args[0], "x", 30_000_000);
+        int z = mapInteger(args[1], "z", 30_000_000);
+        Integer caveTopY = args.length > 2 && args[2] != null && !Undefined.isUndefined(args[2])
+                ? mapInteger(args[2], "caveTopY", Integer.MAX_VALUE) : null;
+        return (Scriptable) ApiRead.toJs(cx, scope, GSON.toJsonTree(XaeroMapTools.column(x, z, caveTopY)));
+    }
+
+    private static int mapInteger(Object value, String name, int max) {
+        if (value instanceof Number number) {
+            double n = number.doubleValue();
+            if (n >= -max && n <= max && n == Math.rint(n)) return (int) n;
+        }
+        throw new ApiFailure("invalid_argument", name + " must be an integer in range");
     }
 
     public static Scriptable rayTrace(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
