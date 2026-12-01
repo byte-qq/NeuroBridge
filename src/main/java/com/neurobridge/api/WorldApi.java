@@ -4,6 +4,7 @@ import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.mojang.logging.LogUtils;
+import com.neurobridge.mcp.XaeroAreaSearch;
 import com.neurobridge.mcp.XaeroMapTools;
 import com.neurobridge.script.ScriptEngine;
 import dev.latvian.mods.rhino.Context;
@@ -47,10 +48,12 @@ import net.minecraft.world.phys.Vec3;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.PriorityQueue;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Predicate;
 
@@ -71,7 +74,7 @@ public final class WorldApi {
             "getBlock", "getBlockInfo", "getBlockState", "isBlock", "isBlockByTag",
             "findBlocks", "findBlocksByTag", "findBlocksInBox", "findBeds", "findContainers",
             "isSafeStand",
-            "rayTrace", "facingBlock", "facingEntity", "mapLayers",
+            "rayTrace", "facingBlock", "facingEntity", "mapLayers", "findMapSpots",
             "getNearbyEntities", "getNearbyPlayers", "getHostileMobs", "getDroppedItems",
             "getDayTime", "getGameTime", "isDay", "isNight", "isSleepTime", "getTimePhase",
             "isRaining", "isThundering", "getDimension", "getBiome", "getBiomeAt",
@@ -534,6 +537,87 @@ public final class WorldApi {
         Integer caveTopY = args.length > 2 && args[2] != null && !Undefined.isUndefined(args[2])
                 ? mapInteger(args[2], "caveTopY", Integer.MAX_VALUE) : null;
         return (Scriptable) ApiRead.toJs(cx, scope, GSON.toJsonTree(XaeroMapTools.column(x, z, caveTopY)));
+    }
+
+    public static Scriptable findMapSpots(Context cx, Scriptable scope, Object[] args, Function fn) {
+        Scriptable options = mapObject(args.length == 0 ? null : args[0], "options");
+        Integer x = mapOption(cx, options, "x", -30_000_000, 30_000_000, null);
+        Integer z = mapOption(cx, options, "z", -30_000_000, 30_000_000, null);
+        if ((x == null) != (z == null)) throw new ApiFailure("invalid_argument", "Provide both x and z, or neither");
+        int radius = mapOption(cx, options, "radius", 1, 96, 32);
+        int limit = mapOption(cx, options, "limit", 1, 8, 3);
+        Integer layer = mapOption(cx, options, "caveTopY", -2048, 2047, null);
+
+        List<XaeroAreaSearch.At> at = new ArrayList<>();
+        for (Object value : mapList(cx, options.get(cx, "at", options), "at", 24)) {
+            Scriptable clause = mapObject(value, "at entry");
+            int dx = mapOption(cx, clause, "dx", -16, 16, 0);
+            int dy = mapOption(cx, clause, "dy", -16, 16, 0);
+            int dz = mapOption(cx, clause, "dz", -16, 16, 0);
+            Object include = clause.get(cx, "is", clause);
+            Object exclude = clause.get(cx, "isNot", clause);
+            if (mapAbsent(include) == mapAbsent(exclude)) {
+                throw new ApiFailure("invalid_argument", "Each at entry needs exactly one of is or isNot");
+            }
+            at.add(new XaeroAreaSearch.At(dx, dy, dz, mapIds(cx, mapAbsent(include) ? exclude : include),
+                    !mapAbsent(exclude)));
+        }
+
+        List<XaeroAreaSearch.Near> near = new ArrayList<>();
+        for (Object value : mapList(cx, options.get(cx, "near", options), "near", 4)) {
+            Scriptable clause = mapObject(value, "near entry");
+            int distance = mapOption(cx, clause, "radius", 0, 16, 4);
+            int diameter = 2 * distance + 1;
+            int min = mapOption(cx, clause, "min", 1, diameter * diameter, 1);
+            near.add(new XaeroAreaSearch.Near(distance, min, mapIds(cx, clause.get(cx, "is", clause))));
+        }
+        if (at.isEmpty() && near.isEmpty()) throw new ApiFailure("invalid_argument", "Provide at or near conditions");
+        var query = new XaeroAreaSearch.Query(x, z, radius, layer, limit, at, near);
+        return (Scriptable) ApiRead.toJs(cx, scope, GSON.toJsonTree(XaeroAreaSearch.find(query)));
+    }
+
+    private static Scriptable mapObject(Object value, String name) {
+        if (value instanceof Scriptable object && "Object".equals(object.getClassName())) return object;
+        throw new ApiFailure("invalid_argument", name + " must be an object");
+    }
+
+    private static boolean mapAbsent(Object value) {
+        return value == null || value == Scriptable.NOT_FOUND || Undefined.isUndefined(value);
+    }
+
+    private static Integer mapOption(Context cx, Scriptable object, String name, int min, int max, Integer fallback) {
+        Object value = object.get(cx, name, object);
+        if (mapAbsent(value)) return fallback;
+        int result = mapInteger(value, name, Math.max(Math.abs(min), Math.abs(max)));
+        if (result >= min && result <= max) return result;
+        throw new ApiFailure("invalid_argument", name + " must be between " + min + " and " + max);
+    }
+
+    private static List<Object> mapList(Context cx, Object value, String name, int max) {
+        if (mapAbsent(value)) return List.of();
+        if (!(value instanceof NativeArray array) || array.getLength() > max) {
+            throw new ApiFailure("invalid_argument", name + " must be an array of up to " + max + " entries");
+        }
+        List<Object> items = new ArrayList<>();
+        for (int i = 0; i < array.getLength(); i++) items.add(array.get(cx, i, array));
+        return items;
+    }
+
+    private static Set<String> mapIds(Context cx, Object value) {
+        List<Object> input = value instanceof CharSequence ? List.of(value) : mapList(cx, value, "block IDs", 16);
+        if (input.isEmpty()) throw new ApiFailure("invalid_argument", "Expected one or more block IDs");
+        Set<String> ids = new HashSet<>();
+        for (Object element : input) {
+            if (!(element instanceof CharSequence id) || id.toString().isBlank() || id.length() > 256) {
+                throw new ApiFailure("invalid_argument", "Each block ID must be a nonempty string of up to 256 characters");
+            }
+            String normalized = normalizeBlockFilter(id.toString());
+            if (ResourceLocation.tryParse(normalized) == null || normalized.endsWith(":")) {
+                throw new ApiFailure("invalid_argument", "Invalid block ID: " + id);
+            }
+            ids.add(normalized);
+        }
+        return ids;
     }
 
     private static int mapInteger(Object value, String name, int max) {

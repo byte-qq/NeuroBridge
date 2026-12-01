@@ -47,8 +47,27 @@ class XaeroCacheTest {
         assertThrows(IOException.class, () -> XaeroCache.layers(dimension, X, Z, null));
     }
 
+    @Test
+    void readsAnAreaAcrossNegativeRegionBoundariesForOnlyTheSelectedLayer() throws IOException {
+        writeLayer(dimension, Integer.MAX_VALUE, 70, 70, -513, -1);
+        writeLayer(dimension, Integer.MAX_VALUE, 71, 72, -512, -1);
+        writeLayer(dimension.resolve("caves/4"), 66, -11, -9, -512, -1);
+        var surface = XaeroCache.area(dimension, -512, -1, 2, null);
+        assertEquals(70, surface.height(-513, -1));
+        assertEquals(71, surface.height(-512, -1));
+        assertEquals(XaeroCache.NO_HEIGHT, surface.height(-511, -1));
+        var cave = XaeroCache.area(dimension, -512, -1, 2, 66);
+        assertEquals(-11, cave.height(-512, -1));
+        assertEquals(XaeroCache.NO_HEIGHT, cave.height(-513, -1));
+        assertEquals(XaeroCache.NO_HEIGHT, XaeroCache.area(dimension, -512, -1, 2, 65).height(-512, -1));
+    }
+
     private static void writeLayer(Path folder, int caveStart, int y, int topY) throws IOException {
-        try (ZipOutputStream zip = archive(folder)) {
+        writeLayer(folder, caveStart, y, topY, X, Z);
+    }
+
+    private static void writeLayer(Path folder, int caveStart, int y, int topY, int x, int z) throws IOException {
+        try (ZipOutputStream zip = archive(folder, (x >> 9) + "_" + (z >> 9) + ".xwmc")) {
             zip.putNextEntry(new ZipEntry("cache.xaero"));
             var data = new DataOutputStream(zip);
             data.writeInt(0x10018);
@@ -62,9 +81,10 @@ class XaeroCacheTest {
             writeTileHeader(data, 0); // Exercise skipping a stored tile before the target.
             data.write(new byte[16_384]);
             data.writeInt(0);
-            writeTileHeader(data, ((X & 511) >> 6) << 4 | ((Z & 511) >> 6));
-            writeHeights(data, y);
-            writeHeights(data, topY);
+            writeTileHeader(data, ((x & 511) >> 6) << 4 | ((z & 511) >> 6));
+            int position = (x & 63) + ((z & 63) << 6);
+            writeHeights(data, y, position);
+            writeHeights(data, topY, position);
             data.writeInt(0);
             data.writeByte(255);
         }
@@ -78,8 +98,7 @@ class XaeroCacheTest {
         data.writeBoolean(false);
     }
 
-    private static void writeHeights(DataOutputStream data, int height) throws IOException {
-        int position = (X & 63) + ((Z & 63) << 6);
+    private static void writeHeights(DataOutputStream data, int height, int position) throws IOException {
         for (int i = 0; i < 1024; i++) {
             long packed = i == position >> 2 ? (0x1000L | (height & 4095)) << ((position & 3) * 16) : 0;
             data.writeLong(packed);
@@ -87,6 +106,10 @@ class XaeroCacheTest {
     }
 
     private static ZipOutputStream archive(Path folder) throws IOException {
-        return new ZipOutputStream(Files.newOutputStream(Files.createDirectories(folder.resolve("cache_1")).resolve(REGION)));
+        return archive(folder, REGION);
+    }
+
+    private static ZipOutputStream archive(Path folder, String region) throws IOException {
+        return new ZipOutputStream(Files.newOutputStream(Files.createDirectories(folder.resolve("cache_1")).resolve(region)));
     }
 }

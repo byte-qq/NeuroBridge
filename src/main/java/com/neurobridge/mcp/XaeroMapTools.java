@@ -35,17 +35,11 @@ public final class XaeroMapTools {
     private record BlocksAtColumn(Map<Integer, String> live, CompletableFuture<Optional<CompoundTag>> saved) {}
 
     public static Column column(int x, int z, Integer topY) {
-        if (!ModList.get().isLoaded("xaeroworldmap")) {
-            throw new ApiFailure("xaero_unavailable", "Xaero's World Map is not loaded");
-        }
-        LocalWorldMemory world = LocalWorldMemory.current();
+        LocalWorldMemory world = current();
         ResourceLocation dimension = world.dimension().location();
         List<XaeroCache.Layer> layers;
-        Path cache = FMLPaths.GAMEDIR.get().resolve("xaero/world-map")
-                .resolve(world.root().normalize().getFileName())
-                .resolve(dimensionFolder(dimension));
         try {
-            layers = XaeroCache.layers(cache, x, z, topY);
+            layers = XaeroCache.layers(cache(world), x, z, topY);
         } catch (IOException error) {
             throw LocalWorldMemory.failure("Xaero World Map cache", error);
         }
@@ -66,11 +60,30 @@ public final class XaeroMapTools {
         return new Column(x, z, dimension.toString(), result);
     }
 
+    static LocalWorldMemory current() {
+        if (!ModList.get().isLoaded("xaeroworldmap")) {
+            throw new ApiFailure("xaero_unavailable", "Xaero's World Map is not loaded");
+        }
+        return LocalWorldMemory.current();
+    }
+
+    static Path cache(LocalWorldMemory world) {
+        return FMLPaths.GAMEDIR.get().resolve("xaero/world-map")
+                .resolve(world.root().normalize().getFileName())
+                .resolve(dimensionFolder(world.dimension().location()));
+    }
+
+    static Path regionFolder(LocalWorldMemory world) {
+        return DimensionType.getStorageFolder(world.dimension(), world.root()).resolve("region");
+    }
+
+    static Path regionFile(Path folder, ChunkPos position) {
+        return folder.resolve("r." + position.getRegionX() + "." + position.getRegionZ() + ".mca");
+    }
+
     private static BlocksAtColumn readBlocks(LocalWorldMemory world, List<XaeroCache.Layer> layers, int x, int z) {
         ChunkPos position = new ChunkPos(x >> 4, z >> 4);
-        Path region = DimensionType.getStorageFolder(world.dimension(), world.root()).resolve("region")
-                .resolve("r." + position.getRegionX() + "." + position.getRegionZ() + ".mca");
-        boolean stored = Files.isRegularFile(region);
+        boolean stored = Files.isRegularFile(regionFile(regionFolder(world), position));
         return world.onServer(() -> {
             var level = world.server().getLevel(world.dimension());
             if (level == null) throw new ApiFailure("no_world", "The map dimension is unavailable");
@@ -93,7 +106,7 @@ public final class XaeroMapTools {
         });
     }
 
-    private static Optional<CompoundTag> await(CompletableFuture<Optional<CompoundTag>> future) {
+    static Optional<CompoundTag> await(CompletableFuture<Optional<CompoundTag>> future) {
         try {
             return future.get(5, TimeUnit.SECONDS);
         } catch (InterruptedException error) {
@@ -107,32 +120,45 @@ public final class XaeroMapTools {
     }
 
     static Map<Integer, String> savedBlocks(CompoundTag chunk, List<XaeroCache.Layer> layers, int x, int z) {
-        String status = chunk.getString("Status");
-        if (!chunk.contains("sections", Tag.TAG_LIST) || chunk.getInt("xPos") != x >> 4
-                || chunk.getInt("zPos") != z >> 4 || !(status.equals("full") || status.equals("minecraft:full"))) {
-            return Map.of();
-        }
-        var sections = chunk.getList("sections", Tag.TAG_COMPOUND);
-        Map<Integer, CompoundTag> byY = new HashMap<>();
-        for (int i = 0; i < sections.size(); i++) {
-            var section = sections.getCompound(i);
-            byY.put(section.getInt("Y"), section.getCompound("block_states"));
-        }
-        Map<Integer, SavedSection> decoded = new HashMap<>();
+        SavedChunk saved = new SavedChunk(chunk, new ChunkPos(x >> 4, z >> 4));
         Map<Integer, String> blocks = new HashMap<>();
         for (XaeroCache.Layer layer : layers) {
-            int y = layer.y();
-            int sectionY = y >> 4;
-            if (blocks.containsKey(y) || !byY.containsKey(sectionY)) continue;
-            var section = decoded.computeIfAbsent(sectionY, key -> SavedSection.read(byY.get(key)));
-            if (section == null) continue;
-            int index = PalettedContainer.Strategy.SECTION_STATES.getIndex(x & 15, y & 15, z & 15);
-            int entry = section.storage() == null ? 0 : section.storage().get(index);
-            if (entry >= section.palette().size()) continue;
-            String name = section.palette().getCompound(entry).getString("Name");
-            if (!name.isEmpty()) blocks.put(y, name);
+            blocks.computeIfAbsent(layer.y(), y -> saved.block(new BlockPos(x, y, z)));
         }
         return blocks;
+    }
+
+    static final class SavedChunk {
+        private final Map<Integer, CompoundTag> sections = new HashMap<>();
+        private final Map<Integer, Optional<SavedSection>> decoded = new HashMap<>();
+
+        SavedChunk(CompoundTag chunk, ChunkPos position) {
+            String status = chunk.getString("Status");
+            if (!chunk.contains("sections", Tag.TAG_LIST) || chunk.getInt("xPos") != position.x
+                    || chunk.getInt("zPos") != position.z || !(status.equals("full") || status.equals("minecraft:full"))) {
+                return;
+            }
+            var stored = chunk.getList("sections", Tag.TAG_COMPOUND);
+            for (int i = 0; i < stored.size(); i++) {
+                var section = stored.getCompound(i);
+                if (section.contains("block_states", Tag.TAG_COMPOUND)) {
+                    sections.put(section.getInt("Y"), section.getCompound("block_states"));
+                }
+            }
+        }
+
+        String block(BlockPos pos) {
+            int y = pos.getY();
+            int sectionY = y >> 4;
+            var section = decoded.computeIfAbsent(sectionY, key ->
+                    Optional.ofNullable(sections.get(key)).map(SavedSection::read)).orElse(null);
+            if (section == null) return null;
+            int index = PalettedContainer.Strategy.SECTION_STATES.getIndex(pos.getX() & 15, y & 15, pos.getZ() & 15);
+            int entry = section.storage() == null ? 0 : section.storage().get(index);
+            if (entry >= section.palette().size()) return null;
+            String name = section.palette().getCompound(entry).getString("Name");
+            return name.isEmpty() ? null : name;
+        }
     }
 
     private record SavedSection(ListTag palette, SimpleBitStorage storage) {
@@ -159,7 +185,7 @@ public final class XaeroMapTools {
         };
     }
 
-    private static String blockId(BlockState block) {
+    static String blockId(BlockState block) {
         return BuiltInRegistries.BLOCK.getKey(block.getBlock()).toString();
     }
 
