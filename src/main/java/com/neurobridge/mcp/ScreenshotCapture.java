@@ -4,7 +4,10 @@ import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.platform.GlStateManager;
 import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.systems.RenderSystem;
+import com.neurobridge.api.ApiFailure;
+import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
+import net.minecraftforge.client.event.ViewportEvent;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL15;
 import org.lwjgl.opengl.GL21;
@@ -32,7 +35,9 @@ public final class ScreenshotCapture {
 
     private static final ScreenshotCapture INSTANCE = new ScreenshotCapture();
 
-    private final AtomicReference<CompletableFuture<Frame>> pending = new AtomicReference<>();
+    private final AtomicReference<Request> pending = new AtomicReference<>();
+    // The Forge camera hook and frame completion both run on the render thread.
+    private Aim aimedFrame;
 
     private ScreenshotCapture() {}
 
@@ -62,34 +67,79 @@ public final class ScreenshotCapture {
     }
 
     Screenshot capture(int maxWidth, int maxHeight, boolean grid) throws IOException, InterruptedException {
+        return capture(maxWidth, maxHeight, grid, null);
+    }
+
+    Screenshot capture(int maxWidth, int maxHeight, boolean grid, ScreenshotTarget lookAt)
+            throws IOException, InterruptedException {
         if (RenderSystem.isOnRenderThread()) {
             throw new IOException("Cannot wait for a screenshot on the render thread.");
         }
-        CompletableFuture<Frame> request = new CompletableFuture<>();
+        Request request = new Request(lookAt, new CompletableFuture<>());
         if (!pending.compareAndSet(null, request)) {
             throw new IOException("Another screenshot is in progress.");
         }
         Frame frame;
         try {
-            frame = request.get(5, TimeUnit.SECONDS);
+            frame = request.frame().get(5, TimeUnit.SECONDS);
         } catch (TimeoutException e) {
             throw new IOException("Timed out waiting for a rendered frame.");
         } catch (ExecutionException e) {
-            throw new IOException("Failed to read the rendered frame: " + e.getCause().getMessage());
+            if (e.getCause() instanceof ApiFailure failure) throw failure;
+            if (e.getCause() instanceof IllegalArgumentException invalid) throw invalid;
+            throw new IOException("Failed to read the rendered frame: " + e.getCause().getMessage(), e.getCause());
         } finally {
             pending.compareAndSet(request, null);
         }
         return encode(frame, maxWidth, maxHeight, grid);
     }
 
-    void onRenderFrame() {
-        CompletableFuture<Frame> request = pending.get();
-        if (request == null || request.isDone()) return;
+    public void onCameraAngles(ViewportEvent.ComputeCameraAngles event) {
+        Request request = pending.get();
+        if (request == null || request.lookAt() == null || request.frame().isDone() || aimedFrame != null
+                || !worldVisible()) return;
+        Camera camera = event.getCamera();
+        var origin = camera.getPosition();
         try {
-            request.complete(readFrame());
-        } catch (RuntimeException e) {
-            request.completeExceptionally(e);
+            var angles = request.lookAt().from(origin.x, origin.y, origin.z, event.getYaw());
+            aimedFrame = new Aim(request, camera, event.getYaw(), event.getPitch());
+            event.setYaw(angles.yaw());
+            event.setPitch(angles.pitch());
+        } catch (IllegalArgumentException e) {
+            request.frame().completeExceptionally(e);
         }
+    }
+
+    void onRenderFrame() {
+        Aim aim = aimedFrame;
+        aimedFrame = null;
+        Request request = pending.get();
+        if (request == null || request.frame().isDone() || aim != null && aim.request() != request) {
+            if (aim != null) aim.restore();
+            return;
+        }
+        if (request.lookAt() != null && aim == null) {
+            if (!worldVisible()) {
+                request.frame().completeExceptionally(new ApiFailure("camera_unavailable",
+                        "A targeted screenshot requires an open world view. Close the current screen first."));
+            }
+            return;
+        }
+        Frame frame;
+        try {
+            frame = readFrame();
+        } catch (RuntimeException e) {
+            request.frame().completeExceptionally(e);
+            return;
+        } finally {
+            if (aim != null) aim.restore();
+        }
+        request.frame().complete(frame);
+    }
+
+    private static boolean worldVisible() {
+        Minecraft mc = Minecraft.getInstance();
+        return mc.level != null && mc.player != null && mc.screen == null && mc.getOverlay() == null;
     }
 
     private static Frame readFrame() {
@@ -196,4 +246,12 @@ public final class ScreenshotCapture {
 
     private record Frame(int[] pixels, int textureStride, int viewWidth, int viewHeight,
                          int inputWidth, int inputHeight) {}
+
+    private record Request(ScreenshotTarget lookAt, CompletableFuture<Frame> frame) {}
+
+    private record Aim(Request request, Camera camera, float yaw, float pitch) {
+        void restore() {
+            camera.setAnglesInternal(yaw, pitch);
+        }
+    }
 }

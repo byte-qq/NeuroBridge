@@ -74,7 +74,7 @@ public final class WorldApi {
             "getBlock", "getBlockInfo", "getBlockState", "isBlock", "isBlockByTag",
             "findBlocks", "findBlocksByTag", "findBlocksInBox", "findBeds", "findContainers",
             "isSafeStand",
-            "rayTrace", "facingBlock", "facingEntity", "mapLayers", "findMapSpots",
+            "rayTrace", "raycast360", "facingBlock", "facingEntity", "mapLayers", "findMapSpots",
             "getNearbyEntities", "getNearbyPlayers", "getHostileMobs", "getDroppedItems",
             "getDayTime", "getGameTime", "isDay", "isNight", "isSleepTime", "getTimePhase",
             "isRaining", "isThundering", "getDimension", "getBiome", "getBiomeAt",
@@ -626,6 +626,71 @@ public final class WorldApi {
             if (n >= -max && n <= max && n == Math.rint(n)) return (int) n;
         }
         throw new ApiFailure("invalid_argument", name + " must be an integer in range");
+    }
+
+    public static Scriptable raycast360(Context cx, Scriptable scope, Object[] args, Function fn) {
+        double range = RaycastScan.DEFAULT_RANGE;
+        boolean rangeSpecified = false;
+        int layers = RaycastScan.DEFAULT_LAYERS;
+        int sector = -1;
+        String mode = "compact";
+        if (args.length > 0 && args[0] != null && !Undefined.isUndefined(args[0])) {
+            if (!(args[0] instanceof Scriptable options) || !"Object".equals(options.getClassName())) {
+                throw new ApiFailure("invalid_argument", "Expected raycast360 options object");
+            }
+            Object value = options.get(cx, "range", options);
+            if (value != Scriptable.NOT_FOUND && !Undefined.isUndefined(value)) {
+                if (!(value instanceof Number number) || !(number.doubleValue() >= 1 && number.doubleValue() <= RaycastScan.MAX_RANGE)) {
+                    throw new ApiFailure("invalid_argument", "range must be from 1 to " + RaycastScan.MAX_RANGE);
+                }
+                range = number.doubleValue();
+                rangeSpecified = true;
+            }
+            value = options.get(cx, "layers", options);
+            if (value != Scriptable.NOT_FOUND && !Undefined.isUndefined(value)) {
+                if (!(value instanceof Number number) || (number.doubleValue() != 2 && number.doubleValue() != 5)) {
+                    throw new ApiFailure("invalid_argument", "layers must be 2 or 5");
+                }
+                layers = number.intValue();
+            }
+            value = options.get(cx, "sector", options);
+            if (value != Scriptable.NOT_FOUND && !Undefined.isUndefined(value)) {
+                if (!(value instanceof CharSequence name)) throw new ApiFailure("invalid_argument", "sector must be a direction");
+                sector = RaycastScan.sector(name.toString());
+            }
+            value = options.get(cx, "mode", options);
+            if (value != Scriptable.NOT_FOUND && !Undefined.isUndefined(value)) {
+                mode = value instanceof CharSequence name ? name.toString() : "";
+                if (!mode.equals("compact") && !mode.equals("geometry") && !mode.equals("scene")) {
+                    throw new ApiFailure("invalid_argument", "mode must be compact, geometry or scene");
+                }
+            }
+        }
+        if (!mode.equals("compact") && sector >= 0) {
+            throw new ApiFailure("invalid_argument", mode + " mode scans the full circle; omit sector");
+        }
+        boolean scene = mode.equals("scene");
+        if (scene && !rangeSpecified) range = RaycastScene.DEFAULT_RANGE;
+        var query = new RaycastScan.Query(range, layers, sector, mode.equals("geometry"));
+        var snapshot = ApiRead.read(cx, () -> {
+            requirePlayerWorld();
+            var level = MC.level;
+            var player = MC.player;
+            var chunks = level.getChunkSource();
+            Vec3 eye = player.getEyePosition();
+            double[] origin = {RaycastScan.round(eye.x), RaycastScan.round(eye.y), RaycastScan.round(eye.z)};
+            java.util.function.Function<BlockPos, BlockState> loadedState = pos -> {
+                var chunk = chunks.getChunk(pos.getX() >> 4, pos.getZ() >> 4, ChunkStatus.FULL, false);
+                return chunk == null ? null : chunk.getBlockState(pos);
+            };
+            java.util.function.Function<RaycastScan.Ray, RaycastScan.Sample> cast =
+                    ray -> RaycastWorld.cast(level, player, eye, query.range(), ray, loadedState);
+            return scene
+                    ? RaycastScene.scan(query.range(), query.layers(), origin, player.getYRot(), cast,
+                            () -> RaycastWorld.visibleEntities(level, player, eye, query.range(), loadedState))
+                    : RaycastScan.scan(query, origin, player.getYRot(), cast);
+        });
+        return (Scriptable) ApiRead.toJs(cx, scope, GSON.toJsonTree(snapshot));
     }
 
     public static Scriptable rayTrace(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
