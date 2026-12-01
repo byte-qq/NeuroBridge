@@ -143,11 +143,12 @@ moving the camera. Use it through `script/eval` for nearby geometry and use
 ```js
 mc.log(JSON.stringify(mc.world.raycast360()));
 mc.log(JSON.stringify(mc.world.raycast360({mode: "geometry"})));
+mc.log(JSON.stringify(mc.world.raycast360({mode: "scene"})));
 mc.log(JSON.stringify(mc.world.raycast360({layers: 2, range: 12})));
 mc.log(JSON.stringify(mc.world.raycast360({sector: "E"})));
 ```
 
-- `range` is measured in blocks (default 16, allowed 1–32).
+- `range` is measured in blocks (default 24 for `scene`, 16 otherwise, allowed 1–32).
 - `layers: 5` (default) checks pitches −35°, −15°, 0°, 15° and 35°.
   `layers: 2` checks level and downward rays (0° and 35°). Two bearings per
   sector produce 80 or 32 rays for a full scan.
@@ -163,6 +164,13 @@ mc.log(JSON.stringify(mc.world.raycast360({sector: "E"})));
   adjacent horizontal bearings, with a minimum increase of four blocks.
   Open readings contribute the scan range as a lower bound and unknown
   readings are skipped.
+- `mode: "scene"` samples the full circle and refines up to three significant
+  depth changes with rays between the original bearings. It returns up to five
+  observed surfaces with a representative block, sampled bounds and materials,
+  plus open bearings, depth changes, and directions with unavailable chunk data.
+  Up to four nearby living entities are reported when the line to their center
+  is clear of block collision shapes. Surface bounds describe sampled blocks,
+  and clear bearings describe the sampled lines.
 - Pass `sector` as `N`, `NE`, `E`, `SE`, `S`, `SW`, `W` or `NW`
   to cast just that sector's 10 or 4 rays. Each row starts with heading
   (north is 0°, clockwise), pitch (positive is down) and distance. A hit

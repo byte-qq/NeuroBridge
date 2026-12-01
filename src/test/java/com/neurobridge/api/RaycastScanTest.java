@@ -100,10 +100,10 @@ class RaycastScanTest {
     }
 
     private static RaycastScan.Sample westWall(double distance, int z, String block) {
-        return new RaycastScan.Sample(new RaycastScan.Hit(distance, -939, 67, z, block, "east"), false);
+        return new RaycastScan.Sample(new RaycastScan.Hit(distance, -939, 67, z, block, "east", false), false);
     }
 
     private static RaycastScan.Sample hit(double distance, String block) {
-        return new RaycastScan.Sample(new RaycastScan.Hit(distance, -980, 71, 474, block, "west"), false);
+        return new RaycastScan.Sample(new RaycastScan.Hit(distance, -980, 71, 474, block, "west", false), false);
     }
 }

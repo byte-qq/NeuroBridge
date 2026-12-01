@@ -528,9 +528,10 @@ public final class WorldApi {
 
     public static Scriptable raycast360(Context cx, Scriptable scope, Object[] args, Function fn) {
         double range = RaycastScan.DEFAULT_RANGE;
+        boolean rangeSpecified = false;
         int layers = RaycastScan.DEFAULT_LAYERS;
         int sector = -1;
-        boolean geometry = false;
+        String mode = "compact";
         if (args.length > 0 && args[0] != null && !Undefined.isUndefined(args[0])) {
             if (!(args[0] instanceof Scriptable options) || !"Object".equals(options.getClassName())) {
                 throw new ApiFailure("invalid_argument", "Expected raycast360 options object");
@@ -541,6 +542,7 @@ public final class WorldApi {
                     throw new ApiFailure("invalid_argument", "range must be from 1 to " + RaycastScan.MAX_RANGE);
                 }
                 range = number.doubleValue();
+                rangeSpecified = true;
             }
             value = options.get(cx, "layers", options);
             if (value != Scriptable.NOT_FOUND && !Undefined.isUndefined(value)) {
@@ -556,15 +558,18 @@ public final class WorldApi {
             }
             value = options.get(cx, "mode", options);
             if (value != Scriptable.NOT_FOUND && !Undefined.isUndefined(value)) {
-                String mode = value instanceof CharSequence name ? name.toString() : "";
-                if (!mode.equals("compact") && !mode.equals("geometry")) {
-                    throw new ApiFailure("invalid_argument", "mode must be compact or geometry");
+                mode = value instanceof CharSequence name ? name.toString() : "";
+                if (!mode.equals("compact") && !mode.equals("geometry") && !mode.equals("scene")) {
+                    throw new ApiFailure("invalid_argument", "mode must be compact, geometry or scene");
                 }
-                geometry = mode.equals("geometry");
             }
         }
-        if (geometry && sector >= 0) throw new ApiFailure("invalid_argument", "geometry mode scans the full circle; omit sector");
-        var query = new RaycastScan.Query(range, layers, sector, geometry);
+        if (!mode.equals("compact") && sector >= 0) {
+            throw new ApiFailure("invalid_argument", mode + " mode scans the full circle; omit sector");
+        }
+        boolean scene = mode.equals("scene");
+        if (scene && !rangeSpecified) range = RaycastScene.DEFAULT_RANGE;
+        var query = new RaycastScan.Query(range, layers, sector, mode.equals("geometry"));
         var snapshot = ApiRead.read(cx, () -> {
             requirePlayerWorld();
             var level = MC.level;
@@ -576,8 +581,12 @@ public final class WorldApi {
                 var chunk = chunks.getChunk(pos.getX() >> 4, pos.getZ() >> 4, ChunkStatus.FULL, false);
                 return chunk == null ? null : chunk.getBlockState(pos);
             };
-            return RaycastScan.scan(query, origin, player.getYRot(),
-                    ray -> RaycastWorld.cast(level, player, eye, query.range(), ray, loadedState));
+            java.util.function.Function<RaycastScan.Ray, RaycastScan.Sample> cast =
+                    ray -> RaycastWorld.cast(level, player, eye, query.range(), ray, loadedState);
+            return scene
+                    ? RaycastScene.scan(query.range(), query.layers(), origin, player.getYRot(), cast,
+                            () -> RaycastWorld.visibleEntities(level, player, eye, query.range(), loadedState))
+                    : RaycastScan.scan(query, origin, player.getYRot(), cast);
         });
         return (Scriptable) ApiRead.toJs(cx, scope, GSON.toJsonTree(snapshot));
     }

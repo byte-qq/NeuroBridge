@@ -11,7 +11,7 @@ record RaycastGeometry(List<String> hitColumns, List<Object[]> hits,
     private static final double MIN_CHANGE = 4;
 
     record Bearing(double heading, RaycastScan.Sample sample) {}
-    private record Change(double near, double far, double gap) {}
+    record Change(Bearing near, Bearing far, double gap) {}
 
     static RaycastGeometry summarize(List<Bearing> bearings, double range) {
         List<Bearing> selected = new ArrayList<>();
@@ -29,6 +29,14 @@ record RaycastGeometry(List<String> hitColumns, List<Object[]> hits,
                     hit.x(), hit.y(), hit.z(), hit.id(), hit.face()};
         }).toList();
 
+        var ranked = changes(bearings, range)
+                .map(change -> new double[]{change.near().heading(), change.far().heading(), RaycastScan.round(change.gap())})
+                .toList();
+        return new RaycastGeometry(List.of("heading", "distance", "x", "y", "z", "block", "face"), hits,
+                List.of("nearHeading", "farHeading", "distanceGain"), ranked);
+    }
+
+    static java.util.stream.Stream<Change> changes(List<Bearing> bearings, double range) {
         List<Change> changes = new ArrayList<>();
         for (int i = 0; i < bearings.size(); i++) {
             Bearing a = bearings.get(i);
@@ -38,14 +46,10 @@ record RaycastGeometry(List<String> hitColumns, List<Object[]> hits,
             double db = distanceOrRange(b.sample(), range);
             double gap = Math.abs(da - db);
             if (gap >= MIN_CHANGE) {
-                changes.add(da < db ? new Change(a.heading(), b.heading(), gap)
-                        : new Change(b.heading(), a.heading(), gap));
+                changes.add(da < db ? new Change(a, b, gap) : new Change(b, a, gap));
             }
         }
-        var ranked = changes.stream().sorted(Comparator.comparingDouble(Change::gap).reversed()).limit(MAX_CHANGES)
-                .map(change -> new double[]{change.near(), change.far(), RaycastScan.round(change.gap())}).toList();
-        return new RaycastGeometry(List.of("heading", "distance", "x", "y", "z", "block", "face"), hits,
-                List.of("nearHeading", "farHeading", "distanceGain"), ranked);
+        return changes.stream().sorted(Comparator.comparingDouble(Change::gap).reversed()).limit(MAX_CHANGES);
     }
 
     private static double distanceOrRange(RaycastScan.Sample sample, double range) {

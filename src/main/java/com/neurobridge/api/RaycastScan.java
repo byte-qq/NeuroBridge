@@ -19,7 +19,7 @@ final class RaycastScan {
 
     record Query(double range, int layers, int sector, boolean geometry) {}
     record Ray(double heading, int pitch) {}
-    record Hit(double distance, int x, int y, int z, String id, String face) {}
+    record Hit(double distance, int x, int y, int z, String id, String face, boolean fluid) {}
     record Sample(Hit hit, boolean unknown) {
         Object distance() {
             if (hit != null) return round(hit.distance());
@@ -38,9 +38,29 @@ final class RaycastScan {
         return index;
     }
 
+    static int[] pitches(int layers) {
+        return layers == 2 ? PITCHES_2 : PITCHES_5;
+    }
+
+    static double bearing(int sector, int side) {
+        return (sector * 45 + HEADING_OFFSETS[side] + 360) % 360;
+    }
+
+    static double heading(double yaw) {
+        return Math.floorMod(Math.round((yaw + 180) * 10), 3600) / 10.0;
+    }
+
+    static String direction(double bearing) {
+        return SECTORS.get(Math.floorMod(Math.round(bearing / 45), SECTORS.size()));
+    }
+
+    static String direction(double dx, double dz) {
+        return direction(Math.toDegrees(Math.atan2(dx, -dz)));
+    }
+
     static Result scan(Query query, double[] eye, double yaw, Function<Ray, Sample> cast) {
         long start = System.nanoTime();
-        int[] pitches = query.layers() == 2 ? PITCHES_2 : PITCHES_5;
+        int[] pitches = pitches(query.layers());
         boolean detail = query.sector() >= 0;
         int first = detail ? query.sector() : 0;
         int last = detail ? first + 1 : SECTORS.size();
@@ -50,8 +70,8 @@ final class RaycastScan {
             Sample ahead = MISS;
             Sample up = query.layers() == 2 ? UNKNOWN : MISS;
             Sample down = MISS;
-            for (double offset : HEADING_OFFSETS) {
-                double heading = (sector * 45 + offset + 360) % 360;
+            for (int side = 0; side < 2; side++) {
+                double heading = bearing(sector, side);
                 for (int pitch : pitches) {
                     Sample sample = cast.apply(new Ray(heading, pitch));
                     if (detail) {
@@ -81,13 +101,11 @@ final class RaycastScan {
         }
         RaycastGeometry geometry = query.geometry() ? RaycastGeometry.summarize(bearings, query.range()) : null;
         double ms = (System.nanoTime() - start) / 1_000_000.0;
-        // Convert Minecraft yaw to the north-clockwise convention used for ray headings.
-        double heading = Math.floorMod(Math.round((yaw + 180) * 10), 3600) / 10.0;
         List<String> columns;
         if (detail) columns = List.of("heading", "pitch", "distance", "x", "y", "z", "block", "face");
         else if (query.geometry()) columns = List.of("dir", "left", "right", "up", "down");
         else columns = List.of("dir", "ahead", "up", "down", "block");
-        return new Result(eye, heading, query.range(), (last - first) * 2 * pitches.length,
+        return new Result(eye, heading(yaw), query.range(), (last - first) * 2 * pitches.length,
                 Math.round(ms * 100) / 100.0, columns, rows, geometry);
     }
 
