@@ -29,7 +29,8 @@ final class ToolCatalog {
         SIMULATE("simulate", "action", "click", "mouseDrag", "scroll", "pressKey", "hotkey", "typeText", "pasteText"),
         GUI("gui", "action", "openInventory", "close", "enumerateWidgets", "clickButton", "selectListItem"),
         STORAGE("storage", "action", "scan", "find"),
-        TASK("task", "action", "get", "save", "clear");
+        TASK("task", "action", "get", "save", "clear"),
+        FISHING("player/fish", "action", "start", "status", "cancel");
 
         final String name;
         final String selector;
@@ -89,8 +90,10 @@ final class ToolCatalog {
                 prop("watchWarnings", "boolean", false, "", true),
                 prop("watchDamage", "boolean", false, ">=2 HP", false))));
         t.add(tool("script/abort", "Abort script.", schema()));
-        t.add(tool("status", "Player, threats, items, guard.", schema()));
-        t.add(tool("health", "Client and guard.", schema()));
+        t.add(tool("status", "Player, threats, items, guard, chat.", schema(prop("chatAfterId", "string", false))));
+        t.add(tool("health", "Client, guard, chat.", schema(prop("chatAfterId", "string", false))));
+        t.add(tool("chat/read", "Read chat after a cursor.", schema(
+                prop("afterId", "string", false), prop("limit", "integer", false))));
         JsonObject screenshot = schema(
                 prop("grid", "boolean", false),
                 prop("maxWidth", "integer", false),
@@ -171,6 +174,9 @@ final class ToolCatalog {
                 prop("y", "integer", true),
                 prop("z", "integer", true))));
         t.add(tool("player/lookForward", "Level the camera.", schema()));
+        t.add(ToolGroup.FISHING.definition("Fish from here with a held rod.",
+                prop("item", "string", false), prop("count", "integer", false),
+                prop("timeoutSeconds", "integer", false)));
         t.add(tool("combat/status", "Threats and events.", schema()));
         t.add(ToolGroup.COMBAT.definition("Set guard mode."));
         t.add(ToolGroup.BARITONE.definition("Control pathing."));

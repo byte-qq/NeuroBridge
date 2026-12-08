@@ -1,0 +1,11 @@
+{
+  "required": true,
+  "minVersion": "0.8.5",
+  "package": "com.neurobridge.mixin",
+  "compatibilityLevel": "JAVA_17",
+  "refmap": "neurobridge.refmap.json",
+  "client": ["MinecraftMiningMixin"],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

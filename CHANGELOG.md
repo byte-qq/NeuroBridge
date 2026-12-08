@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.9.0
+
+- **Read in-game chat from MCP.** `status` and `health` show a short preview and the number of messages after the agent's cursor. Use `chat/read` to read the retained messages in order. A second Forge client can act as a companion while you keep controlling your own player.
+- **Fish from your current position.** `player/fish` watches your bobber for bites and checks that the drops reach your inventory. Start a run with a catch target or time limit, poll for results, or cancel it. CombatGuard can stop the run.
+- **Confirm scripted mining.** `mc.player.breakBlockAt()` waits for server confirmation and releases the mining input when the action is interrupted.
+- **Index MineColonies racks.** Storage scans record each rack block separately. Scans also free capacity when a previously indexed container is confirmed gone in a loaded chunk.
+- **Reject malformed inventory arguments.** MCP crafting and furnace loading validate item IDs as strings, counts as positive integers, and `autoIntermediate` as a boolean before changing the inventory.
+
+Minecraft 1.20.1 · Forge · Java 17. MineColonies support is optional.
+
 ## 2.8.0
 
 **The world has coordinates. The camera has a target.**

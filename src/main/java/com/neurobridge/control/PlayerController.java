@@ -1,12 +1,18 @@
 package com.neurobridge.control;
 
 import com.neurobridge.combat.CombatGuard;
+import com.neurobridge.config.NeuroConfig;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.multiplayer.MultiPlayerGameMode;
 import net.minecraft.client.player.Input;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.SectionPos;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.chunk.ChunkStatus;
 
 /**
  * Holds active script movement, look, breaking, and item-use state.
@@ -17,15 +23,13 @@ public final class PlayerController {
 
     /** Max ticks to keep breaking before the target is treated as unreachable. */
     private static final int MAX_BREAK_TICKS = 20 * 30;
-    /** Squared max distance to a breaking target; past this we stop instead of mining air. */
-    private static final double BREAK_REACH_SQR = 36.0;
-
     private final MovementState movement = new MovementState();
 
-    private volatile BlockPos breakingPos;
-    private volatile Direction breakingDir;
-    private volatile boolean breaking;
-    private volatile int breakingTicks;
+    private record Breaking(ClientLevel level, LocalPlayer player, MultiPlayerGameMode gameMode,
+                            BlockPos pos, Direction dir, Block originalBlock, MiningConfirmation confirmation) {}
+
+    private Breaking breaking;
+    private int breakingTicks;
 
     private volatile boolean usingItem;
     private volatile boolean useJustStarted;
@@ -80,22 +84,79 @@ public final class PlayerController {
     public void setYaw(float yaw) { movement.targetYaw = yaw; }
     public void setPitch(float pitch) { movement.targetPitch = pitch; }
 
-    public void startBreaking(BlockPos pos, Direction dir) {
-        requireWorld();
-        // The combat guard owns rotation and attacks while it is fighting; a script must not
-        // keep mining behind its back. The call reports blocked/timeout instead of desyncing.
-        if (CombatGuard.get().blocksActions()) return;
-        this.breakingPos = pos;
-        this.breakingDir = dir;
-        this.breaking = true;
-        this.breakingTicks = 0;
+    public MiningConfirmation startBreaking(BlockPos pos, Direction dir, Block originalBlock) {
+        Minecraft mc = Minecraft.getInstance();
+        if (breaking != null || mc.gameMode == null || mc.player == null || mc.level == null
+                || mc.screen != null || mc.isPaused() || !mc.player.isAlive() || mc.player.isUsingItem()
+                || manualAttackHeld(mc) || CombatGuard.get().blocksActions()) return null;
+
+        mc.gameMode.ensureHasSentCarriedItem();
+        if (!mc.gameMode.startDestroyBlock(pos, dir)) return null;
+
+        var confirmation = new MiningConfirmation();
+        breaking = new Breaking(mc.level, mc.player, mc.gameMode, pos.immutable(), dir, originalBlock, confirmation);
+        breakingTicks = 0;
+        observeBreaking(breaking);
+        return confirmation;
+    }
+
+    public boolean ownsBreakingInput() {
+        return breaking != null;
+    }
+
+    public void stopBreaking(MiningConfirmation confirmation) {
+        if (breaking != null && breaking.confirmation() == confirmation) stopBreaking();
     }
 
     public void stopBreaking() {
-        this.breaking = false;
-        this.breakingPos = null;
-        this.breakingDir = null;
-        this.breakingTicks = 0;
+        Breaking action = breaking;
+        if (action == null) return;
+        breaking = null;
+        breakingTicks = 0;
+        action.confirmation().interrupt();
+
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.level == action.level() && mc.player == action.player() && mc.gameMode == action.gameMode()
+                && mc.gameMode.isDestroying() && action.pos().equals(mc.gameMode.destroyBlockPos)) {
+            mc.gameMode.stopDestroyBlock();
+        }
+    }
+
+    private static boolean manualAttackHeld(Minecraft mc) {
+        return mc.options.keyAttack.isDown() && mc.mouseHandler.isMouseGrabbed();
+    }
+
+    private static void observeBreaking(Breaking action) {
+        var state = action.level().getBlockState(action.pos());
+        boolean pending = action.level().getBlockStatePredictionHandler().serverVerifiedStates
+                .containsKey(action.pos().asLong());
+        action.confirmation().observe(state.isAir(), pending, state.is(action.originalBlock()));
+    }
+
+    private void tickBreaking(Minecraft mc, LocalPlayer player) {
+        Breaking action = breaking;
+        if (action == null) return;
+        if (mc.level != action.level() || player != action.player() || mc.gameMode != action.gameMode()
+                || !NeuroConfig.get().allowBreak || manualAttackHeld(mc) || player.isUsingItem()
+                || CombatGuard.get().blocksActions() || ++breakingTicks > MAX_BREAK_TICKS
+                || !player.canReach(action.pos(), 0) || !loaded(action.level(), action.pos())) {
+            stopBreaking();
+            return;
+        }
+        observeBreaking(action);
+        if (action.confirmation().canContinue()) {
+            mc.gameMode.continueDestroyBlock(action.pos(), action.dir());
+            player.swing(InteractionHand.MAIN_HAND);
+            // Capture predicted air before a server correction can arrive between ticks.
+            observeBreaking(action);
+        }
+        if (action.confirmation().status() != MiningConfirmation.Status.PENDING) stopBreaking();
+    }
+
+    private static boolean loaded(ClientLevel level, BlockPos pos) {
+        return level.getChunkSource().getChunk(
+                SectionPos.blockToSectionCoord(pos.getX()), SectionPos.blockToSectionCoord(pos.getZ()),
+                ChunkStatus.FULL, false) != null;
     }
 
     public void startUseItem() {
@@ -124,7 +185,7 @@ public final class PlayerController {
     }
 
     private boolean hasActiveState() {
-        return hasActiveMovement() || this.breaking || this.usingItem
+        return hasActiveMovement() || this.breaking != null || this.usingItem
                 || movement.targetYaw != null || movement.targetPitch != null;
     }
 
@@ -171,7 +232,10 @@ public final class PlayerController {
     public void onClientTick() {
         Minecraft mc = Minecraft.getInstance();
         LocalPlayer player = mc.player;
-        if (player == null || mc.level == null) return;
+        if (player == null || mc.level == null) {
+            stopBreaking();
+            return;
+        }
 
         // An open GUI, a singleplayer pause, death or spectator mode must block script actions.
         // Otherwise the bot keeps mining and swinging behind the inventory or chat screen, and
@@ -206,20 +270,7 @@ public final class PlayerController {
             movement.targetPitch = null;
         }
 
-        if (this.breaking && this.breakingPos != null && mc.gameMode != null) {
-            if (mc.level.getBlockState(this.breakingPos).isAir()) {
-                stopBreaking();
-            } else if (++this.breakingTicks > MAX_BREAK_TICKS
-                    || player.distanceToSqr(this.breakingPos.getX() + 0.5D,
-                            this.breakingPos.getY() + 0.5D, this.breakingPos.getZ() + 0.5D) > BREAK_REACH_SQR) {
-                // Bedrock, a protected region, or a target we walked away from: without these
-                // two checks continueDestroyBlock keeps sending destroy packets forever.
-                stopBreaking();
-            } else {
-                mc.gameMode.continueDestroyBlock(this.breakingPos, this.breakingDir != null ? this.breakingDir : Direction.UP);
-                player.swing(InteractionHand.MAIN_HAND);
-            }
-        }
+        tickBreaking(mc, player);
 
         if (this.useJustStarted && mc.gameMode != null) {
             this.useJustStarted = false;

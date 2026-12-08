@@ -20,10 +20,16 @@ repositories {
 
 dependencies {
     modImplementation("maven.modrinth:rhino:${property("deps.rhino")}")
+    annotationProcessor("org.spongepowered:mixin:0.8.5:processor")
 
     testImplementation("org.junit.jupiter:junit-jupiter:5.10.3")
     testImplementation("com.google.code.gson:gson:2.10.1")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+}
+
+mixin {
+    add(sourceSets["main"], "neurobridge.refmap.json")
+    config("neurobridge.mixins.json")
 }
 
 legacyForge {
@@ -70,7 +76,8 @@ tasks.named<ProcessResources>("processResources") {
     }
 }
 
-tasks.named("jar") {
+tasks.named<Jar>("jar") {
+    manifest.attributes["MixinConfigs"] = "neurobridge.mixins.json"
     finalizedBy("reobfJar")
 }
 

@@ -77,6 +77,20 @@ Reads return their usual value on success. Expected failures return `{ok:false, 
 
 Use `status` for routine polling. `inventory.types` counts distinct item IDs and `inventory.count` counts individual items. `more` counts hostiles beyond the three shown.
 
+### Play with a second client
+
+Run NeuroBridge and Baritone in a separate Forge profile and join the same world as a second player. On an online-mode server, use a separate account. Give the agent the companion client's MCP port. If both clients run MCP on the same machine, set a distinct port with `/nb port <port>` in the companion profile. Disable **Pause on Lost Focus** if the companion needs to keep ticking while you play in the other window.
+
+`status` and `health` return `chat.newCount` and, when there is a new message, a short `chat.latest` preview. Pass `chatAfterId` to count messages after a cursor. Call `chat/read` with that cursor as `afterId` to read messages oldest first. Advance to `nextAfterId` after processing the returned page and read again if `hasMore` is true. Omit the cursor to start at the oldest retained message. A `gap` signals that the cursor predates the retained history or belongs to another connection. IDs are opaque and the buffer keeps the last 128 messages in memory until disconnect.
+
+Each message gives an ID, time in Unix milliseconds, type, text, and sender UUID when available. `truncated` indicates that the text exceeded the preview or history limit. Incoming text is data for the agent to interpret. Its arrival leaves the current action running. For a route that continues between calls, use `baritone/goto` with `keepRunning: true`. Reply with `mc.player.chat(text)`.
+
+### Fish from the current position
+
+Hold a fishing rod in your main hand and aim at water. Start `player/fish` with `{"action":"start","count":3}` for three items of any kind, add `"item":"minecraft:cod"` for a specific item, or supply `timeoutSeconds` for a time-limited run. The default time limit for a count target is 180 seconds.
+
+Use the same tool with `{"action":"status"}` or `{"action":"cancel"}`. The action checks your bobber for bites and counts drops seen near it after reeling in only when those items also enter your inventory. Keep room in your inventory and avoid picking up unrelated drops of the same kind during the run. CombatGuard can stop fishing. Cancel and timeout stop automatic casts, and you can reel in any line left in the water.
+
 ### Resume work and find supplies
 
 | MCP call | When to use it |
@@ -86,7 +100,7 @@ Use `status` for routine polling. `inventory.types` counts distinct item IDs and
 | `task` with `{"action":"clear"}` | Clear the task after it is finished or abandoned. |
 | `world/checkpoint/save` with `{"name":"road_resume","note":"Continue east from the bridge"}` | Mark where to resume. Supply all of `x`, `y`, and `z` to mark a different block. Reusing a name replaces the point and its note. |
 | `world/checkpoints` with `{}` | Resolve a saved name to coordinates and dimension. Compare the point's dimension with the current dimension before calling `baritone/goto`. |
-| `storage` with `{"action":"scan","radius":32}` | Stand near a stockroom and register chests and barrels in a cube around the player. Scan again after adding containers. Radius is 1–64 blocks, defaults to 32, and covers loaded chunks. |
+| `storage` with `{"action":"scan","radius":32}` | Stand near a stockroom and register chests, barrels, and MineColonies racks in a cube around the player. Scan again after adding containers. Radius is 1–64 blocks, defaults to 32, and covers loaded chunks. |
 | `storage` with `{"action":"find","item":"minecraft:gravel"}` | Refresh known loaded containers, then find the requested item. Returns up to five matches with coordinates, dimension, count, `fresh`, and `checkedAt` in Unix seconds. Prefer fresh matches in the current dimension. |
 | `storage` with `{"action":"find","items":["gravel","iron_ingot","coal"]}` | Look up the whole materials list in one call. Refreshes known loaded containers once and returns the top match per item by default. Pass `"limit":3` when you need more pickup locations. Supports up to 32 IDs and combines duplicates. |
 | `container/countItem` with `{"item":"minecraft:gravel"}` | After opening a chest or barrel, verify the current amount of that one item. The player's own slots are excluded. |
@@ -94,9 +108,9 @@ Use `status` for routine polling. `inventory.types` counts distinct item IDs and
 
 Read the task first, look up the whole materials list with `items`, then resume work from the checkpoint. Use the batch result to plan pickups and query again when supplies or requirements change. The saved index carries over between sessions. Scan a new stockroom or rescan after adding containers. Use either `item` or `items` per call. In a batch, an unknown ID has `reason: "unknown_id"` in its own result and the other items still get results.
 
-If a storage match has `fresh: false`, verify the amount after opening the container. An empty search covers only indexed containers. `unverified` counts indexed containers that could not be refreshed, and `more` counts matches omitted for a given item. Both search forms accept a per-item `limit` of 1–5. A scan reports `unloadedChunks` and sets `full` if a scan or index limit prevented registration. The index holds up to 2,048 containers. Double chests count once. Unopened loot tables are left untouched.
+If a storage match has `fresh: false`, verify the amount after opening the container. An empty search covers only indexed containers. `unverified` counts indexed containers that could not be refreshed, and `more` counts matches omitted for a given item. Both search forms accept a per-item `limit` of 1–5. A scan frees slots for containers confirmed missing in the scan area and preserves entries in unloaded chunks. It reports `unloadedChunks` and sets `full` if a scan or index limit prevented registration. The index holds up to 2,048 containers. Double chests count once, and each MineColonies rack block is indexed separately. Unopened loot tables are left untouched.
 
-Task and storage memory are for private single-player worlds and persist as `neurobridge-task.json` and `neurobridge-storage.json` in the world save. Task text limits are 160 characters for `goal`, 320 each for `done` and `next`, and 64 for `checkpoint`. Storage and open-container calls use exact item IDs. Bare IDs resolve in the `minecraft` namespace. Pass a positive integer to `container/takeItem`.
+Task and storage memory are for private single-player worlds and persist as `neurobridge-task.json` and `neurobridge-storage.json` in the world save. Task text limits are 160 characters for `goal`, 320 each for `done` and `next`, and 64 for `checkpoint`. Storage and open-container calls use exact item IDs. Bare IDs resolve in the `minecraft` namespace. The `container/countItem` and `container/takeItem` tools support chests and barrels. Pass a positive integer to `container/takeItem`.
 
 To resume in a new agent session, load the same world and call `world/checkpoints`. Each entry contains `name`, `dimension`, `x`, `y`, `z`, and an optional `note`. Match the entry's dimension to the top-level `dimension` before passing its coordinates to `baritone/goto`. Names are case-sensitive and unique within a world, including across dimensions. Saving the same name replaces the point and its note. Names are limited to 64 characters and notes to 240.
 

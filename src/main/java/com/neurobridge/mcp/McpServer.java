@@ -11,12 +11,16 @@ import com.neurobridge.api.InventoryApi;
 import com.neurobridge.api.DayCycle;
 import com.neurobridge.combat.CombatGuard;
 import com.neurobridge.config.NeuroConfig;
+import com.neurobridge.control.FishingAction;
 import com.neurobridge.control.InputInjector;
 import com.neurobridge.script.BaritoneBridge;
 import com.neurobridge.script.ScriptEngine;
 import com.neurobridge.script.ScriptPreview;
 import com.neurobridge.script.TelemetryTracker;
 import net.minecraft.client.Minecraft;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.item.Items;
 import net.minecraftforge.fml.ModList;
 import org.slf4j.Logger;
 
@@ -331,9 +335,26 @@ public final class McpServer {
                     o.addProperty("aborted", stopped);
                     content.add(text(GSON.toJson(o)));
                 }
-                case "status" -> content.add(text(GSON.toJson(WorldApi.agentStatusForMcp(
-                        () -> CombatGuard.get().lineJson()))));
-                case "health" -> content.add(text(buildHealthJson()));
+                case "status" -> content.add(text(buildStatusJsonWithChat(args)));
+                case "health" -> content.add(text(buildHealthJson(args)));
+                case "chat/read" -> content.add(text(GSON.toJson(ChatInbox.get().read(args))));
+                case "player/fish/start" -> {
+                    if (args.has("item") && !args.has("count")) {
+                        throw new IllegalArgumentException("count is required when targeting an item");
+                    }
+                    if (!args.has("count") && !args.has("timeoutSeconds")) {
+                        throw new IllegalArgumentException("provide count, timeoutSeconds, or both");
+                    }
+                    int count = args.has("count") ? positiveCount(args) : 0;
+                    int seconds = args.has("timeoutSeconds") ? positiveInteger(args, "timeoutSeconds", 1800) : 180;
+                    String item = args.has("item") ? fishingItemId(args) : null;
+                    content.add(text(GSON.toJson(ScriptEngine.submitToGameThread(
+                            () -> FishingAction.get().start(item, count, seconds)))));
+                }
+                case "player/fish/status" -> content.add(text(GSON.toJson(
+                        ScriptEngine.submitToGameThread(() -> FishingAction.get().status()))));
+                case "player/fish/cancel" -> content.add(text(GSON.toJson(
+                        ScriptEngine.submitToGameThread(() -> FishingAction.get().cancel()))));
                 case "gui/screenshot" -> {
                     if (args.has("path")) {
                         isError = true;
@@ -560,30 +581,35 @@ public final class McpServer {
                 case "task/save" -> content.add(text(GSON.toJson(TaskMemory.save(args))));
                 case "task/clear" -> content.add(text(GSON.toJson(TaskMemory.clear())));
                 case "container/countItem" -> {
-                    int count = InventoryApi.countOpenContainerItem(containerItemId(args));
+                    int count = InventoryApi.countOpenContainerItem(requiredString(args, "item"));
                     JsonObject result = new JsonObject();
                     result.addProperty("count", count);
                     content.add(text(GSON.toJson(result)));
                 }
                 case "container/takeItem" -> {
-                    String item = GSON.toJson(containerItemId(args));
+                    String item = GSON.toJson(requiredString(args, "item"));
                     int count = positiveCount(args);
                     content.add(text(ScriptEngine.get().evalMcpSync(
                             "JSON.stringify(mc.inv.takeContainerItem(" + item + ", " + count + "))")));
                 }
                 case "inv/craftRecipe" -> {
-                    String itemJson = GSON.toJson(required(args, "item"));
-                    String countJs = args.has("count") ? String.valueOf(args.get("count").getAsInt()) : "null";
-                    boolean auto = args.has("autoIntermediate") && args.get("autoIntermediate").getAsBoolean();
+                    String itemJson = GSON.toJson(requiredString(args, "item"));
+                    int count = args.has("count") ? positiveCount(args) : 1;
+                    JsonElement intermediate = args.get("autoIntermediate");
+                    if (intermediate != null && (!intermediate.isJsonPrimitive()
+                            || !intermediate.getAsJsonPrimitive().isBoolean())) {
+                        throw new IllegalArgumentException("autoIntermediate must be a boolean");
+                    }
+                    boolean auto = intermediate != null && intermediate.getAsBoolean();
                     content.add(text(ScriptEngine.get().evalMcpSync(
-                            "JSON.stringify(mc.inv.craftRecipe(" + itemJson + ", " + countJs + ", " + auto + "))")));
+                            "JSON.stringify(mc.inv.craftRecipe(" + itemJson + ", " + count + ", " + auto + "))")));
                 }
                 case "inv/furnaceLoad" -> {
-                    String inputJson = GSON.toJson(required(args, "input"));
-                    String countJs = args.has("count") ? String.valueOf(args.get("count").getAsInt()) : "null";
-                    String fuelJs = args.has("fuel") ? GSON.toJson(args.get("fuel").getAsString()) : "null";
+                    String inputJson = GSON.toJson(requiredString(args, "input"));
+                    int count = args.has("count") ? positiveCount(args) : 1;
+                    String fuelJs = args.has("fuel") ? GSON.toJson(requiredString(args, "fuel")) : "null";
                     content.add(text(ScriptEngine.get().evalMcpSync(
-                            "JSON.stringify(mc.inv.furnaceLoad(" + inputJson + ", " + countJs + ", " + fuelJs + "))")));
+                            "JSON.stringify(mc.inv.furnaceLoad(" + inputJson + ", " + count + ", " + fuelJs + "))")));
                 }
                 case "inv/furnaceTake" -> content.add(text(
                         ScriptEngine.get().evalMcpSync("JSON.stringify(mc.inv.furnaceTake())")));
@@ -682,7 +708,15 @@ public final class McpServer {
         return o;
     }
 
-    private String buildHealthJson() {
+    private String buildStatusJsonWithChat(JsonObject args) {
+        return ScriptEngine.submitToGameThread(() -> {
+            JsonObject status = WorldApi.agentStatusForMcp(() -> CombatGuard.get().lineJson());
+            status.add("chat", GSON.toJsonTree(ChatInbox.get().summary(args)));
+            return GSON.toJson(status);
+        });
+    }
+
+    private String buildHealthJson(JsonObject args) {
         return ScriptEngine.submitToGameThread(() -> {
             Minecraft mc = Minecraft.getInstance();
             JsonObject h = new JsonObject();
@@ -698,6 +732,7 @@ public final class McpServer {
             h.addProperty("baritoneNative", BaritoneBridge.isNativeAvailable());
             h.addProperty("baritoneAvailable", BaritoneBridge.isAnyAvailable());
             h.addProperty("scriptRunning", ScriptEngine.get().isRunning());
+            h.add("chat", GSON.toJsonTree(ChatInbox.get().summary(args)));
             if (mc.player != null && mc.level != null) {
                 h.addProperty("hp", StatusNumbers.oneDecimal(mc.player.getHealth()));
                 h.addProperty("isDay", DayCycle.isDay(mc.level.getDayTime()));
@@ -752,24 +787,36 @@ public final class McpServer {
         return value.getAsString();
     }
 
-    private static String containerItemId(JsonObject args) {
-        JsonElement item = args.get("item");
-        if (item == null || !item.isJsonPrimitive() || !item.getAsJsonPrimitive().isString()) {
-            throw new IllegalArgumentException("item must be a string ID");
+    private static String requiredString(JsonObject args, String name) {
+        JsonElement value = args.get(name);
+        if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString()) {
+            throw new IllegalArgumentException(name + " must be a string ID");
         }
-        return required(args, "item");
+        return required(args, name);
     }
 
     private static int positiveCount(JsonObject args) {
-        JsonElement count = args.get("count");
+        return positiveInteger(args, "count", Integer.MAX_VALUE);
+    }
+
+    private static int positiveInteger(JsonObject args, String name, int maximum) {
+        JsonElement count = args.get(name);
         if (count != null && count.isJsonPrimitive() && count.getAsJsonPrimitive().isNumber()) {
             try {
                 int value = count.getAsBigDecimal().intValueExact();
-                if (value > 0) return value;
+                if (value > 0 && value <= maximum) return value;
             } catch (ArithmeticException | NumberFormatException ignored) {
                 // Reject fractional or out-of-range values before any inventory action.
             }
         }
-        throw new IllegalArgumentException("count must be a positive 32-bit integer");
+        throw new IllegalArgumentException(name + " must be an integer from 1 to " + maximum);
+    }
+
+    private static String fishingItemId(JsonObject args) {
+        ResourceLocation id = ResourceLocation.tryParse(requiredString(args, "item"));
+        if (id == null || BuiltInRegistries.ITEM.get(id) == Items.AIR) {
+            throw new IllegalArgumentException("item must be a known item ID");
+        }
+        return id.toString();
     }
 }

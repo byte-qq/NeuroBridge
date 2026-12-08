@@ -22,6 +22,7 @@ import net.minecraft.world.level.block.entity.RandomizableContainerBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.ChestType;
 import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraftforge.items.IItemHandler;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -40,6 +41,7 @@ final class StorageMemory {
     private static final int CHUNK_BATCH = 8;
     private static final int CONTAINER_BATCH = 24;
     private static final int MAX_SCAN_SPOTS = StorageIndex.MAX_CONTAINERS * 2;
+    private static final ResourceLocation MINECOLONIES_RACK = new ResourceLocation("minecolonies", "blockminecoloniesrack");
 
     private StorageMemory() {}
 
@@ -64,10 +66,25 @@ final class StorageMemory {
             Map<Spot, Entry> previous = StorageIndex.read(file);
             Map<Spot, Entry> next = new LinkedHashMap<>(previous);
             Discovery discovery = discover(world, radius);
+            Set<Spot> targets = new LinkedHashSet<>();
+            String dimension = world.dimension().location().toString();
+            for (Entry entry : previous.values()) {
+                if (withinScan(entry.spot(), dimension, world.position(), radius)
+                        || entry.other() != null && withinScan(entry.other(), dimension, world.position(), radius)) {
+                    targets.add(entry.spot());
+                    if (entry.other() != null) targets.add(entry.other());
+                }
+            }
+            targets.addAll(discovery.spots());
+            List<Observation> observations = observe(world, List.copyOf(targets));
             Set<Spot> fresh = new HashSet<>();
             Set<Spot> found = new HashSet<>();
+            // Free confirmed stale slots before evaluating capacity for any discoveries.
+            for (Observation observation : observations) {
+                if (observation.missing()) StorageIndex.apply(next, fresh, observation);
+            }
             boolean full = discovery.truncated();
-            for (Observation observation : observe(world, discovery.spots())) {
+            for (Observation observation : observations) {
                 Entry entry = observation.entry();
                 if (entry != null) {
                     found.add(entry.spot());
@@ -75,14 +92,21 @@ final class StorageMemory {
                         full = true;
                         continue;
                     }
+                    StorageIndex.apply(next, fresh, observation);
                 }
-                StorageIndex.apply(next, fresh, observation);
             }
             if (!next.equals(previous)) StorageIndex.write(file, next);
             return new Scan(true, next.size(), found.size(), fresh.size(), discovery.unloaded(), full);
         } catch (IOException e) {
             throw LocalWorldMemory.failure(FILE, e);
         }
+    }
+
+    private static boolean withinScan(Spot spot, String dimension, BlockPos center, int radius) {
+        return spot.dimension().equals(dimension)
+                && Math.abs((long) spot.x() - center.getX()) <= radius
+                && Math.abs((long) spot.y() - center.getY()) <= radius
+                && Math.abs((long) spot.z() - center.getZ()) <= radius;
     }
 
     static Object find(JsonObject args) {
@@ -211,7 +235,7 @@ final class StorageMemory {
             for (var entry : chunk.getBlockEntities().entrySet()) {
                 BlockPos pos = entry.getKey();
                 var entity = entry.getValue();
-                if ((entity instanceof ChestBlockEntity || entity instanceof BarrelBlockEntity)
+                if ((entity instanceof ChestBlockEntity || entity instanceof BarrelBlockEntity || isMinecoloniesRack(entity.getBlockState()))
                         && Math.abs(pos.getX() - center.getX()) <= radius
                         && Math.abs(pos.getY() - center.getY()) <= radius
                         && Math.abs(pos.getZ() - center.getZ()) <= radius) {
@@ -258,6 +282,12 @@ final class StorageMemory {
         LevelChunk chunk = loadedChunk(level, pos);
         if (chunk == null) return new Observation(original, null, false);
         BlockState state = chunk.getBlockState(pos);
+        if (isMinecoloniesRack(state)) {
+            Map<String, Integer> counts = new LinkedHashMap<>();
+            boolean readable = readRack(chunk, pos, counts);
+            return new Observation(original, new Entry(original, null, readable ? checkedAt : null,
+                    readable ? counts : Map.of()), false);
+        }
         boolean chest = state.getBlock() instanceof ChestBlock;
         if (!chest && !(state.getBlock() instanceof BarrelBlock)) return new Observation(original, null, true);
 
@@ -282,6 +312,29 @@ final class StorageMemory {
         }
         return new Observation(original, new Entry(anchor, other, readable ? checkedAt : null,
                 readable ? counts : Map.of()), false);
+    }
+
+    private static boolean isMinecoloniesRack(BlockState state) {
+        return MINECOLONIES_RACK.equals(BuiltInRegistries.BLOCK.getKey(state.getBlock()));
+    }
+
+    private static boolean readRack(LevelChunk chunk, BlockPos pos, Map<String, Integer> counts) {
+        var entity = chunk.getBlockEntity(pos, LevelChunk.EntityCreationType.CHECK);
+        if (entity == null) return false;
+        try {
+            // The public per-block inventory avoids counting both halves of a double rack twice.
+            // Reflection keeps MineColonies an optional dependency.
+            Object inventory = entity.getClass().getMethod("getInventory").invoke(entity);
+            if (!(inventory instanceof IItemHandler handler)) return false;
+            for (int i = 0; i < handler.getSlots(); i++) {
+                var stack = handler.getStackInSlot(i);
+                if (!stack.isEmpty()) counts.merge(BuiltInRegistries.ITEM.getKey(stack.getItem()).toString(),
+                        stack.getCount(), Integer::sum);
+            }
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return false;
+        }
     }
 
     private static boolean isChestPair(BlockState first, BlockState second) {

@@ -5,17 +5,22 @@ import com.neurobridge.api.BuildScaffolds;
 import com.neurobridge.combat.CombatGuard;
 import com.neurobridge.command.NeuroCommand;
 import com.neurobridge.config.NeuroConfig;
+import com.neurobridge.control.FishingAction;
 import com.neurobridge.control.PlayerController;
+import com.neurobridge.mcp.ChatInbox;
 import com.neurobridge.mcp.McpServer;
 import com.neurobridge.mcp.ScreenshotCapture;
 import com.neurobridge.script.BaritoneBridge;
 import com.neurobridge.script.ScriptEngine;
 import com.neurobridge.script.TelemetryTracker;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraftforge.client.event.ClientChatReceivedEvent;
 import net.minecraftforge.client.event.ClientPlayerNetworkEvent;
 import net.minecraftforge.client.event.RegisterClientCommandsEvent;
 import net.minecraftforge.client.event.ViewportEvent;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.TickEvent;
+import net.minecraftforge.event.entity.EntityJoinLevelEvent;
 import net.minecraftforge.event.entity.player.PlayerInteractEvent;
 import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
@@ -74,10 +79,11 @@ public final class NeuroBridgeMod {
             ScriptEngine.get().onClientTick();
             PlayerController.get().onClientTick();
             TelemetryTracker.get().onClientTick();
-            CombatGuard.get().onClientTick(ScriptEngine.get().isRunning());
+            CombatGuard.get().onClientTick(ScriptEngine.get().isRunning() || FishingAction.get().isRunning());
         } else {
             ScriptEngine.get().onClientTickEnd();
             BuildScaffolds.onClientTick();
+            FishingAction.get().onClientTick();
         }
     }
 
@@ -98,13 +104,31 @@ public final class NeuroBridgeMod {
 
     @SubscribeEvent
     public void onPlayerLogout(ClientPlayerNetworkEvent.LoggingOut event) {
+        ChatInbox.get().clear();
+        FishingAction.get().disconnected();
         BuildScaffolds.clear();
         ScriptEngine.get().abort();
         PlayerController.get().stopAll();
     }
 
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public void onChatReceived(ClientChatReceivedEvent event) {
+        if (event instanceof ClientChatReceivedEvent.System system && system.isOverlay()) return;
+        boolean system = event.isSystem();
+        ChatInbox.get().receive(system ? "system" : "player", system ? null : event.getSender(),
+                event.getMessage().getString());
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public void onClientItemSpawn(EntityJoinLevelEvent event) {
+        if (event.getLevel().isClientSide() && event.getEntity() instanceof ItemEntity item) {
+            FishingAction.get().onItemSpawn(item);
+        }
+    }
+
     @SubscribeEvent
     public void onPlayerClone(ClientPlayerNetworkEvent.Clone event) {
+        FishingAction.get().disconnected();
         // Death/respawn or a dimension change: stored coordinates and accumulated input belong
         // to the previous world. The script is intentionally not aborted (walking through a
         // portal may be part of the task), but movement, breaking and item use are reset -

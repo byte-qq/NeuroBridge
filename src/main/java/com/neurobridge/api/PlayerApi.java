@@ -3,6 +3,7 @@ package com.neurobridge.api;
 import com.neurobridge.combat.CombatGuard;
 
 import com.neurobridge.config.NeuroConfig;
+import com.neurobridge.control.MiningConfirmation;
 import com.neurobridge.control.PlayerController;
 import com.neurobridge.script.BaritoneBridge;
 import com.neurobridge.script.ScriptEngine;
@@ -1132,7 +1133,7 @@ public final class PlayerApi {
         return breakTarget(cx, self, () -> target, minDur);
     }
 
-    private record BreakAttempt(PlayerSession session, BlockPos pos, Block block, String reason) {
+    private record BreakAttempt(PlayerSession session, BlockPos pos, MiningConfirmation confirmation, String reason) {
         static BreakAttempt rejected(String reason) {
             return new BreakAttempt(null, null, null, reason);
         }
@@ -1166,9 +1167,10 @@ public final class PlayerApi {
             if (hit == null) return BreakAttempt.rejected(withinReach(Vec3.atCenterOf(pos)) ? BLOCKED : OUT_OF_REACH);
             if (!withinReach(hit.getLocation())) return BreakAttempt.rejected(OUT_OF_REACH);
             if (minDur >= 0) InventoryApi.selectBestToolInternal(pos, minDur);
-            if (!MC.gameMode.startDestroyBlock(pos, hit.getDirection())) return BreakAttempt.rejected(BLOCKED);
-            PlayerController.get().startBreaking(pos, hit.getDirection());
-            return new BreakAttempt(PlayerSession.capture(), pos, state.getBlock(), OK);
+            aimAt(MC.player, hit.getLocation());
+            MiningConfirmation confirmation = PlayerController.get().startBreaking(pos, hit.getDirection(), state.getBlock());
+            if (confirmation == null) return BreakAttempt.rejected(BLOCKED);
+            return new BreakAttempt(PlayerSession.capture(), pos, confirmation, OK);
         });
         if (!attempt.reason.isEmpty()) return result(cx, scope, attempt.reason);
         try {
@@ -1178,17 +1180,19 @@ public final class PlayerApi {
                     if (!attempt.session.current()) return NO_WORLD;
                     if (!chunkLoaded(attempt.pos)) return CHUNK_NOT_LOADED;
                     if (!NeuroConfig.get().allowBreak) return CONFIG_DISABLED;
-                    if (MC.level.getBlockState(attempt.pos).isAir() && !pendingBlockUpdate(attempt.pos)) return OK;
-                    return MC.player.canReach(attempt.pos, 0) ? NOT_VERIFIED : OUT_OF_REACH;
+                    MiningConfirmation.Status status = attempt.confirmation.status();
+                    if (status != MiningConfirmation.Status.CONFIRMED && !MC.player.canReach(attempt.pos, 0)) return OUT_OF_REACH;
+                    return switch (status) {
+                        case CONFIRMED -> OK;
+                        case REJECTED, INTERRUPTED -> BLOCKED;
+                        case PENDING -> NOT_VERIFIED;
+                    };
                 });
                 if (!NOT_VERIFIED.equals(observed)) return result(cx, scope, observed);
             }
             return result(cx, scope, TIMEOUT);
         } finally {
-            ScriptEngine.runOnGameThread(() -> {
-                PlayerController.get().stopBreaking();
-                if (attempt.session.current() && MC.gameMode.isDestroying()) MC.gameMode.stopDestroyBlock();
-            });
+            ScriptEngine.runOnGameThread(() -> PlayerController.get().stopBreaking(attempt.confirmation));
         }
     }
 
