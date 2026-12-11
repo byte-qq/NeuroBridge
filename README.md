@@ -111,7 +111,7 @@ Read the task first, look up the whole materials list with `items`, then resume 
 If a storage match has `fresh: false`, verify the amount after opening the container. An empty search covers only indexed containers. `unverified` counts indexed containers that could not be refreshed, and `more` counts matches omitted for a given item. Both search forms accept a per-item `limit` of 1–5. A scan frees slots for containers confirmed missing in the scan area and preserves entries in unloaded chunks. It reports `unloadedChunks` and sets `full` if a scan or index limit prevented registration. The index holds up to 2,048 containers. Double chests count once, and each MineColonies rack block is indexed separately. Unopened loot tables are left untouched.
 
 
-### NeuroBridge 3.0 alpha
+### NeuroBridge 3.0
 
 - `storage` with `action: "find", compact: true` groups ranked matches by container after applying the per-item limit. Each entry has dimension, position, freshness and counts. `more` lists omitted matches per item. `missingFromIndex` and `unknownItems` are distinct.
 - `chat/read` accepts `maxTextChars` (4096–204800). The cursor advances only over returned messages. A page may end before the message count limit when the budget is used.
