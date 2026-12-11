@@ -18,7 +18,8 @@ public final class ChatInbox {
 
     record Message(String id, long time, String type, UUID sender, String text, Boolean truncated) {}
     record Summary(int newCount, Message latest, Boolean gap) {}
-    record Page(List<Message> messages, String nextAfterId, boolean hasMore, Boolean gap) {}
+    record Page(List<Message> messages, String nextAfterId, boolean hasMore, Boolean gap,
+                Integer olderCount, String olderAfterId) {}
     private record Cursor(UUID session, long sequence) {}
 
     private final ArrayDeque<Message> messages = new ArrayDeque<>();
@@ -50,6 +51,7 @@ public final class ChatInbox {
 
     synchronized Page read(JsonObject args) {
         Cursor cursor = cursor(args, "afterId");
+        if (cursor == null && !args.has("limit")) return latest(pageBudget(args));
         long after = effectiveAfter(cursor);
         int unseen = (int) (sequence - after);
         int limit = Math.min(unseen, limit(args));
@@ -63,7 +65,22 @@ public final class ChatInbox {
             page.add(next);
             budget -= next.text().length();
         }
-        return new Page(page, id(after + page.size()), unseen > page.size(), gap(cursor, after));
+        return new Page(page, id(after + page.size()), unseen > page.size(), gap(cursor, after), null, null);
+    }
+
+    private Page latest(int budget) {
+        List<Message> page = new ArrayList<>(3);
+        var iterator = messages.descendingIterator();
+        while (iterator.hasNext() && page.size() < 3) {
+            Message next = iterator.next();
+            if (next.text().length() > budget) break;
+            page.add(next);
+            budget -= next.text().length();
+        }
+        java.util.Collections.reverse(page);
+        int older = messages.size() - page.size();
+        return new Page(page, id(sequence), false, null,
+                older > 0 ? older : null, older > 0 ? id(sequence - messages.size()) : null);
     }
 
     private long effectiveAfter(Cursor cursor) {
@@ -114,7 +131,7 @@ public final class ChatInbox {
 
     private static int limit(JsonObject args) {
         JsonElement value = args.get("limit");
-        if (value == null) return 20;
+        if (value == null) return 3;
         if (value.isJsonPrimitive() && value.getAsJsonPrimitive().isNumber()) {
             try {
                 int limit = value.getAsBigDecimal().intValueExact();

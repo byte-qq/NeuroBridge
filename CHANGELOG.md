@@ -1,7 +1,10 @@
 # Changelog
 
-## 3.0.0-alpha.3
+## 3.0.0-alpha.4
 
+- Show the latest three chat messages by default, with a cursor for earlier retained messages.
+
+## 3.0.0-alpha.3
 - Add checkpointed collection of requested items from multiple reachable chests and barrels.
 
 ## 3.0.0-alpha.2

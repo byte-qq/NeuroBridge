@@ -96,8 +96,8 @@ final class ToolCatalog {
         t.add(tool("script/abort", "Abort script.", schema()));
         t.add(tool("status", "Player, threats, items, guard, chat.", schema(prop("chatAfterId", "string", false))));
         t.add(tool("health", "Client, guard, chat.", schema(prop("chatAfterId", "string", false))));
-        t.add(tool("chat/read", "Read chat after a cursor.", schema(
-                prop("afterId", "string", false), prop("limit", "integer", false),
+        t.add(tool("chat/read", "Latest 3 by default; use olderAfterId for earlier messages.", schema(
+                prop("afterId", "string", false), prop("limit", "integer", false, "1-50; default 3"),
                 prop("maxTextChars", "integer", false, "Page message text, 4096-204800"))));
         JsonObject screenshot = schema(
                 prop("grid", "boolean", false),
