@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.0.0
+
+- Add resumable item collection and iron smelting with checkpoint reconciliation after interrupted transfers.
+- Return the latest three retained chat messages by default, with pagination for older messages.
+- Add grouped storage results, targeted screen reads, fishing watch, compact telemetry and task cost reporting.
+
 ## 3.0.0-alpha.4
 
 - Show the latest three chat messages by default, with a cursor for earlier retained messages.
