@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.0.0-alpha.2
+
+- Recheck interrupted iron-smelting transfers with `reconcile` and resume with the same run ID.
+
 ## 3.0.0-alpha.1
 
 - Add a checkpointed local iron-smelting procedure with repeatable run IDs and verified inventory deltas.

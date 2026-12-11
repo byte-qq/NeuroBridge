@@ -66,11 +66,22 @@ final class SmeltProcedure {
             }
             if (run == null) throw new ApiFailure("run_not_found", "No procedure with this ID in the current world");
             if (run.stage() == Stage.DONE) return status(run);
+            if (action.equals("reconcile")) return reconcile(world, file, run);
             int seconds = args.has("waitSeconds") ? number(args, "waitSeconds", 1, 15) : 5;
             return advance(world, file, run, System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds));
         } finally {
             INPUT.unlock();
         }
+    }
+
+    private static Result reconcile(LocalWorldMemory world, Path file, Run run) {
+        if (run.pending() == null) return status(run);
+        Run checked = run.reconcile(inspect(world, run));
+        if (checked == run) {
+            return new Result(run, "needs_check", "Counts differ from the saved intent and do not confirm a transfer");
+        }
+        write(file, checked);
+        return status(checked);
     }
 
     private static Result advance(LocalWorldMemory world, Path file, Run run, long deadline) throws Exception {
@@ -79,7 +90,7 @@ final class SmeltProcedure {
             if (run.pending() != null) {
                 int moved = confirmedDelta(run, run.pending(), before);
                 if (moved <= 0) {
-                    return new Result(run, "needs_check", "Transfer outcome is uncertain; inspect the saved evidence before taking another action");
+                    return new Result(run, "needs_check", "Use reconcile to recheck the pending transfer");
                 }
                 run = run.confirm(moved);
                 write(file, run);

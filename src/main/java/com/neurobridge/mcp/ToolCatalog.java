@@ -30,7 +30,7 @@ final class ToolCatalog {
         GUI("gui", "action", "openInventory", "close", "enumerateWidgets", "clickButton", "selectListItem"),
         STORAGE("storage", "action", "scan", "find"),
         TASK("task", "action", "get", "save", "clear"),
-        SMELT("procedure/smeltIron", "action", "start", "status", "advance"),
+        SMELT("procedure/smeltIron", "action", "start", "status", "advance", "reconcile"),
         FISHING("player/fish", "action", "start", "status", "cancel", "watch");
 
         final String name;
@@ -157,7 +157,7 @@ final class ToolCatalog {
         itemList.add("items", itemType);
         itemList.addProperty("maxItems", StorageQuery.MAX_ITEMS);
         t.add(storage);
-        t.add(ToolGroup.SMELT.definition("Checkpointed iron smelting. Open stations within reach.",
+        t.add(ToolGroup.SMELT.definition("Checkpointed iron smelting. Reconcile checks pending transfers without moving items.",
                 prop("runId", "string", true, "Stable UUID per run"),
                 prop("source", "object", false, "XYZ chest/barrel"),
                 prop("furnace", "object", false, "XYZ furnace"),

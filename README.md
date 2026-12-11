@@ -125,6 +125,8 @@ Place a chest or barrel with raw iron, an empty furnace, and a separate output c
 
 Repeat `start` with the same UUID and parameters to retrieve the same run. Use `advance` with the UUID to process ready steps and wait up to `waitSeconds` (1–15) for smelting. Use `status` with the UUID to inspect the saved checkpoint in the same private single-player world. The procedure checks the counts on both sides of each transfer. When a pending transfer can be confirmed after interruption, the next advance records the effect and proceeds. `needs_check` preserves the intent and observed counts for manual inspection.
 
+After an interruption, call `reconcile` with the same `runId`. It checks server inventory counts without moving items. Matching counts on both sides of a transfer record the confirmed amount. If all observed counts still match the saved intent, it clears the pending transfer so the next `advance` can retry it. Conflicting counts leave the run at `needs_check`. Keep the batch and its containers untouched while recovering. Minecraft saves inventory and chunks separately from the procedure file, so an abrupt exit can leave conflicting counts.
+
 #### Measuring task cost
 
 Pass line-delimited JSON to `node scripts/mcp-task-cost.mjs path/to/trace.jsonl`. A call has `kind: "call"`, `task`, `run`, `reason` and optional `textChars`, `images`, and measured `tokens`. Mark the final verified result with `kind: "result"`, `task`, `run`, and boolean `ok`. Use the same task label and a distinct run ID for each attempt. The report includes failed and unfinished attempts in task cost and reports categories such as waiting, verification and recovery separately. Missing token measurements leave tokens per success unset.

@@ -47,6 +47,13 @@ final class SmeltCheckpoint {
                 case DONE -> parameters.count();
             };
         }
+
+        Run reconcile(Evidence current) {
+            if (pending == null) return this;
+            int moved = confirmedDelta(this, pending, current);
+            if (moved > 0) return confirm(moved);
+            return pending.equals(current) ? withIntent(null) : this;
+        }
     }
 
     static int confirmedDelta(Run run, Evidence before, Evidence after) {

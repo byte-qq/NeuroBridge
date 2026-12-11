@@ -7,6 +7,7 @@ import java.util.UUID;
 import static com.neurobridge.mcp.SmeltCheckpoint.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 
 class SmeltProcedureTest {
     private static Run run() {
@@ -35,5 +36,23 @@ class SmeltProcedureTest {
         var after = new Evidence(0, 0, 0, 15, 1, 0);
         assertEquals(16, confirmedDelta(run, before, after));
         assertEquals(Stage.COLLECT, run.confirm(16).stage());
+    }
+
+    @Test
+    void reconcilesUnchangedTransferWithoutAdvancing() {
+        var before = new Evidence(0, 0, 16, 0, 0, 0);
+        var run = run();
+        assertEquals(run, run.withIntent(before).reconcile(before));
+    }
+
+    @Test
+    void reconcilesPartialTransferOnlyWhenBothSidesAgree() {
+        var run = run().withIntent(new Evidence(0, 0, 16, 0, 0, 0));
+        assertSame(run, run.reconcile(new Evidence(3, 0, 16, 0, 0, 0)));
+        var reconciled = run.reconcile(new Evidence(3, 0, 13, 0, 0, 0));
+        assertEquals(3, reconciled.withdrawn());
+        assertEquals(Stage.WITHDRAW, reconciled.stage());
+        assertNull(reconciled.pending());
+        assertSame(reconciled, reconciled.reconcile(new Evidence(3, 0, 13, 0, 0, 0)));
     }
 }
