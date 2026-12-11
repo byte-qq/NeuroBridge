@@ -30,7 +30,8 @@ final class ToolCatalog {
         GUI("gui", "action", "openInventory", "close", "enumerateWidgets", "clickButton", "selectListItem"),
         STORAGE("storage", "action", "scan", "find"),
         TASK("task", "action", "get", "save", "clear"),
-        FISHING("player/fish", "action", "start", "status", "cancel");
+        SMELT("procedure/smeltIron", "action", "start", "status", "advance"),
+        FISHING("player/fish", "action", "start", "status", "cancel", "watch");
 
         final String name;
         final String selector;
@@ -83,17 +84,20 @@ final class ToolCatalog {
         t.add(tool("script/eval", "Run JS (mc.*, mc.build.*, br.*).", schema(prop("code", "string", true))));
         t.add(tool("script/evalAsync", "Start async JS.", schema(prop("code", "string", true))));
         t.add(tool("script/status", "Result, logs, telemetry.", schema(
+                prop("compactTelemetry", "boolean", false), prop("warningAfter", "string", false),
                 prop("fullResult", "boolean", false, "", false))));
         t.add(tool("script/watch", "Wait for script or trigger.", schema(
                 prop("timeoutSeconds", "number", false, "", 30),
                 prop("stallSeconds", "number", false, "0 disables", 5),
                 prop("watchWarnings", "boolean", false, "", true),
-                prop("watchDamage", "boolean", false, ">=2 HP", false))));
+                prop("watchDamage", "boolean", false, ">=2 HP", false), prop("compactTelemetry", "boolean", false),
+                prop("warningAfter", "string", false))));
         t.add(tool("script/abort", "Abort script.", schema()));
         t.add(tool("status", "Player, threats, items, guard, chat.", schema(prop("chatAfterId", "string", false))));
         t.add(tool("health", "Client, guard, chat.", schema(prop("chatAfterId", "string", false))));
         t.add(tool("chat/read", "Read chat after a cursor.", schema(
-                prop("afterId", "string", false), prop("limit", "integer", false))));
+                prop("afterId", "string", false), prop("limit", "integer", false),
+                prop("maxTextChars", "integer", false, "Page message text, 4096-204800"))));
         JsonObject screenshot = schema(
                 prop("grid", "boolean", false),
                 prop("maxWidth", "integer", false),
@@ -146,13 +150,20 @@ final class ToolCatalog {
                 prop("item", "string", true), prop("count", "integer", true))));
         JsonObject storage = ToolGroup.STORAGE.definition("Scan/find supplies.",
                 prop("radius", "integer", false), prop("item", "string", false),
-                prop("items", "array", false), prop("limit", "integer", false));
+                prop("items", "array", false), prop("limit", "integer", false), prop("compact", "boolean", false));
         JsonObject itemList = storage.getAsJsonObject("inputSchema").getAsJsonObject("properties").getAsJsonObject("items");
         JsonObject itemType = new JsonObject();
         itemType.addProperty("type", "string");
         itemList.add("items", itemType);
         itemList.addProperty("maxItems", StorageQuery.MAX_ITEMS);
         t.add(storage);
+        t.add(ToolGroup.SMELT.definition("Checkpointed iron smelting. Open stations within reach.",
+                prop("runId", "string", true, "Stable UUID per run"),
+                prop("source", "object", false, "XYZ chest/barrel"),
+                prop("furnace", "object", false, "XYZ furnace"),
+                prop("destination", "object", false, "XYZ chest/barrel"),
+                prop("count", "integer", false, "Raw iron, 1-64"),
+                prop("waitSeconds", "integer", false, "Advance wait, 1-15s")));
         t.add(ToolGroup.TASK.definition("Task memory.",
                 prop("goal", "string", false), prop("done", "string", false),
                 prop("next", "string", false), prop("checkpoint", "string", false)));
@@ -176,7 +187,8 @@ final class ToolCatalog {
         t.add(tool("player/lookForward", "Level the camera.", schema()));
         t.add(ToolGroup.FISHING.definition("Fish from here with a held rod.",
                 prop("item", "string", false), prop("count", "integer", false),
-                prop("timeoutSeconds", "integer", false)));
+                prop("timeoutSeconds", "integer", false), prop("runId", "string", false),
+                prop("waitSeconds", "integer", false, "Watch, 1-15s")));
         t.add(tool("combat/status", "Threats and events.", schema()));
         t.add(ToolGroup.COMBAT.definition("Set guard mode."));
         t.add(ToolGroup.BARITONE.definition("Control pathing."));
@@ -196,7 +208,8 @@ final class ToolCatalog {
                 prop("pressEnter", "boolean", false, "", false)));
         t.add(ToolGroup.GUI.definition("Read or operate screen.",
                 prop("compact", "boolean", false, "", false),
-                prop("target", "string", false, "Button text/class"),
+                prop("target", "string", false, "Button text/class or widget filter"),
+                prop("widgetKind", "string", false, "button, field or slot"),
                 prop("text", "string", false, "Entry substring")));
         return t;
     }

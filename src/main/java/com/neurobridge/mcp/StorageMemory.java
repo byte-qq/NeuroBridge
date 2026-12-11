@@ -51,6 +51,11 @@ final class StorageMemory {
     record ItemMatches(String item, String reason, int more, List<Match> matches) {}
     record BatchSearch(boolean ok, int indexed, int refreshed, int unverified, List<ItemMatches> results) {}
 
+    record CompactContainer(String dimension, List<Integer> pos, boolean fresh, Map<String, Integer> items) {}
+    record CompactSearch(boolean ok, int indexed, int refreshed, int unverified,
+                         List<CompactContainer> containers, List<String> missingFromIndex, List<String> unknownItems,
+                         Map<String, Integer> more) {}
+
     private record Chunk(int x, int z) {}
     private record Discovery(List<Spot> spots, int unloaded, boolean truncated) {}
     private record ItemQuery(String id, boolean known) {}
@@ -115,11 +120,12 @@ final class StorageMemory {
         if (!requested.batch() && !queries.get(0).known()) {
             throw new ApiFailure("unknown_id", "Unknown item ID: " + requested.items().get(0));
         }
-        BatchSearch found = find(LocalWorldMemory.current(), queries, requested.limit());
-        if (requested.batch()) return found;
-        ItemMatches only = found.results().get(0);
-        return new Search(true, only.item(), found.indexed(), found.refreshed(), found.unverified(),
-                only.more(), only.matches());
+        JsonElement compact = args.get("compact");
+        if (compact != null && (!compact.isJsonPrimitive() || !compact.getAsJsonPrimitive().isBoolean())) {
+            throw new IllegalArgumentException("compact must be a boolean");
+        }
+        return find(LocalWorldMemory.current(), queries, requested.limit(), requested.batch(),
+                compact != null && compact.getAsBoolean());
     }
 
     private static ItemQuery resolveItem(String requested) {
@@ -129,7 +135,8 @@ final class StorageMemory {
         return new ItemQuery(id, !id.equals("minecraft:air") && BuiltInRegistries.ITEM.containsKey(item));
     }
 
-    private static synchronized BatchSearch find(LocalWorldMemory world, List<ItemQuery> queries, int limit) {
+    private static synchronized Object find(LocalWorldMemory world, List<ItemQuery> queries, int limit,
+                                             boolean batch, boolean compact) {
         Path file = world.root().resolve(FILE);
         try {
             Map<Spot, Entry> previous = StorageIndex.read(file);
@@ -163,10 +170,39 @@ final class StorageMemory {
                             }))
                     .toList();
             List<ItemMatches> results = queries.stream().map(query -> matches(query, ordered, fresh, limit)).toList();
-            return new BatchSearch(true, next.size(), fresh.size(), next.size() - fresh.size(), results);
+            BatchSearch found = new BatchSearch(true, next.size(), fresh.size(), next.size() - fresh.size(), results);
+            if (compact) return compact(found, ordered.stream().map(Entry::spot).toList());
+            if (batch) return found;
+            ItemMatches only = results.get(0);
+            return new Search(true, only.item(), found.indexed(), found.refreshed(), found.unverified(),
+                    only.more(), only.matches());
         } catch (IOException e) {
             throw LocalWorldMemory.failure(FILE, e);
         }
+    }
+
+    static CompactSearch compact(BatchSearch found, List<Spot> ranked) {
+        Map<Spot, CompactContainer> containers = new LinkedHashMap<>();
+        List<String> unknown = new ArrayList<>();
+        List<String> missing = new ArrayList<>();
+        Map<String, Integer> more = new LinkedHashMap<>();
+        for (ItemMatches item : found.results()) {
+            if (item.reason() != null) {
+                unknown.add(item.item());
+                continue;
+            }
+            if (item.matches().isEmpty()) missing.add(item.item());
+            if (item.more() > 0) more.put(item.item(), item.more());
+            for (Match match : item.matches()) {
+                Spot spot = new Spot(match.dimension(), match.x(), match.y(), match.z());
+                CompactContainer container = containers.computeIfAbsent(spot, key -> new CompactContainer(
+                        key.dimension(), List.of(key.x(), key.y(), key.z()), match.fresh(), new LinkedHashMap<>()));
+                container.items().put(item.item(), match.count());
+            }
+        }
+        List<CompactContainer> ordered = ranked.stream().filter(containers::containsKey).map(containers::get).toList();
+        return new CompactSearch(found.ok(), found.indexed(), found.refreshed(), found.unverified(),
+                ordered, missing, unknown, more);
     }
 
     private static ItemMatches matches(ItemQuery query, List<Entry> ordered, Set<Spot> fresh, int limit) {

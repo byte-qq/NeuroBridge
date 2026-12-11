@@ -1941,9 +1941,17 @@ public final class InventoryApi {
             if (fuel == null) return furnaceLoadResult(cx, scope, ActionResult.UNKNOWN_ID, 0, 0, "Unknown fuel item: " + id);
         }
 
+        int fuelCount = 1;
+        if (args.length > 3 && args[3] != Undefined.instance && args[3] != null) {
+            if (!ActionResult.integer(args[3]) || ((Number) args[3]).intValue() <= 0) {
+                return furnaceLoadResult(cx, scope, ActionResult.INVALID_ARGUMENT, 0, 0, "Fuel count must be a positive integer");
+            }
+            fuelCount = ((Number) args[3]).intValue();
+        }
         int requested = count;
+        int requestedFuel = fuelCount;
         String fuelId = fuel;
-        FurnaceLoad load = ScriptEngine.submitToGameThread(() -> planFurnaceLoad(inputId, requested, fuelId));
+        FurnaceLoad load = ScriptEngine.submitToGameThread(() -> planFurnaceLoad(inputId, requested, fuelId, requestedFuel));
         if (!load.reason().isEmpty()) return furnaceLoadResult(cx, scope, load.reason(), 0, 0, load.detail());
         int loaded = 0;
         int fueled = 0;
@@ -1963,7 +1971,7 @@ public final class InventoryApi {
         return id != null && BuiltInRegistries.ITEM.getOptional(id).isPresent() ? id.toString() : null;
     }
 
-    private static FurnaceLoad planFurnaceLoad(String input, int count, String fuel) {
+    private static FurnaceLoad planFurnaceLoad(String input, int count, String fuel, int fuelCount) {
         if (MC.player == null || MC.level == null || MC.gameMode == null) {
             return FurnaceLoad.rejected(ActionResult.NO_WORLD, "No world loaded");
         }
@@ -1981,7 +1989,7 @@ public final class InventoryApi {
                 stack -> MC.level.getRecipeManager().getRecipeFor(recipeType, new SimpleContainer(stack), MC.level).isPresent())) {
             return FurnaceLoad.rejected(ActionResult.BLOCKED, "Need enough smeltable input and space in the input slot");
         }
-        if (fuel != null && !planFurnaceSlot(menu, AbstractFurnaceMenu.FUEL_SLOT, 1, fuel, reserved, moves,
+        if (fuel != null && !planFurnaceSlot(menu, AbstractFurnaceMenu.FUEL_SLOT, fuelCount, fuel, reserved, moves,
                 stack -> net.minecraftforge.common.ForgeHooks.getBurnTime(stack, recipeType) > 0)) {
             return FurnaceLoad.rejected(ActionResult.BLOCKED, "Need the requested fuel and space in the fuel slot");
         }

@@ -17,6 +17,8 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 /** One non-blocking fishing action, owned by the client thread. */
@@ -26,9 +28,14 @@ public final class FishingAction {
     private static final int PICKUP_TICKS = 100;
     private static final int DROP_SPAWN_TICKS = 20;
 
-    public record Result(boolean ok, boolean running, String reason, int casts, int bites, Map<String, Integer> caught) {}
+    public record Result(boolean ok, boolean running, String reason, int casts, int bites, Map<String, Integer> caught,
+                         String runId) {}
+
+    public record Watch(Result initial, CompletableFuture<Result> completion) {}
 
     private static final class Run {
+        final String id = UUID.randomUUID().toString();
+        final CompletableFuture<Result> completion = new CompletableFuture<>();
         final LocalPlayer player;
         final Vec3 position;
         final int slot;
@@ -63,7 +70,7 @@ public final class FishingAction {
     }
 
     private Run run;
-    private Result last = new Result(false, false, "idle", 0, 0, Map.of());
+    private Result last = new Result(false, false, "idle", 0, 0, Map.of(), null);
 
     public static FishingAction get() {
         return INSTANCE;
@@ -90,6 +97,13 @@ public final class FishingAction {
 
     public Result status() {
         return run == null ? last : result(run, true, true, run.phase());
+    }
+
+    public Watch observe(String id) {
+        if (run != null && id.equals(run.id)) return new Watch(status(), run.completion);
+        if (id.equals(last.runId())) return new Watch(last, CompletableFuture.completedFuture(last));
+        Result missing = failure("run_not_found");
+        return new Watch(missing, CompletableFuture.completedFuture(missing));
     }
 
     public Result cancel() {
@@ -204,8 +218,10 @@ public final class FishingAction {
     private void finish(String reason) {
         recordCatch();
         boolean ok = reason.equals("target_reached") || reason.equals("timeout") || reason.equals("cancelled");
-        last = result(run, ok, false, reason);
+        Run finished = run;
+        last = result(finished, ok, false, reason);
         run = null;
+        finished.completion.complete(last);
     }
 
     private void recordCatch() {
@@ -241,10 +257,10 @@ public final class FishingAction {
     }
 
     private static Result result(Run run, boolean ok, boolean running, String reason) {
-        return new Result(ok, running, reason, run.casts, run.bites, Map.copyOf(run.caught));
+        return new Result(ok, running, reason, run.casts, run.bites, Map.copyOf(run.caught), run.id);
     }
 
     private static Result failure(String reason) {
-        return new Result(false, false, reason, 0, 0, Map.of());
+        return new Result(false, false, reason, 0, 0, Map.of(), null);
     }
 }

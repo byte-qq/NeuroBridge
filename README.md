@@ -110,6 +110,25 @@ Read the task first, look up the whole materials list with `items`, then resume 
 
 If a storage match has `fresh: false`, verify the amount after opening the container. An empty search covers only indexed containers. `unverified` counts indexed containers that could not be refreshed, and `more` counts matches omitted for a given item. Both search forms accept a per-item `limit` of 1–5. A scan frees slots for containers confirmed missing in the scan area and preserves entries in unloaded chunks. It reports `unloadedChunks` and sets `full` if a scan or index limit prevented registration. The index holds up to 2,048 containers. Double chests count once, and each MineColonies rack block is indexed separately. Unopened loot tables are left untouched.
 
+
+### NeuroBridge 3.0 alpha
+
+- `storage` with `action: "find", compact: true` groups ranked matches by container after applying the per-item limit. Each entry has dimension, position, freshness and counts. `more` lists omitted matches per item. `missingFromIndex` and `unknownItems` are distinct.
+- `chat/read` accepts `maxTextChars` (4096–204800). The cursor advances only over returned messages. A page may end before the message count limit when the budget is used.
+- `gui` with `action: "enumerateWidgets"` accepts `widgetKind` (`button`, `field`, `slot`) and a `target` string. For a slot number, pass it as a string, such as `"target": "0"`. Filtered results include the screen class and, when present, the menu ID.
+- `script/status` and `script/watch` accept `compactTelemetry: true` to skip recent log lines. Echo the returned `warningCursor` as `warningAfter` to receive the latest warning only when it changes. The default retains the detailed view.
+- `player/fish` returns a `runId` when a run starts. Use `action: "watch"` with that ID and an optional `waitSeconds` (1–15). `wait_timeout` leaves fishing active. Calls on the same connection wait in order.
+
+#### Checkpointed iron smelting
+
+Place a chest or barrel with raw iron, an empty furnace, and a separate output container within reach. Carry enough coal for the batch. Start with `procedure/smeltIron` and pass `action: "start"`, a caller-generated UUID in `runId`, `count` (1–64), and `source`, `furnace`, and `destination` as objects containing integer `x`, `y`, and `z`.
+
+Repeat `start` with the same UUID and parameters to retrieve the same run. Use `advance` with the UUID to process ready steps and wait up to `waitSeconds` (1–15) for smelting. Use `status` with the UUID to inspect the saved checkpoint in the same private single-player world. The procedure checks the counts on both sides of each transfer. When a pending transfer can be confirmed after interruption, the next advance records the effect and proceeds. `needs_check` preserves the intent and observed counts for manual inspection.
+
+#### Measuring task cost
+
+Pass line-delimited JSON to `node scripts/mcp-task-cost.mjs path/to/trace.jsonl`. A call has `kind: "call"`, `task`, `run`, `reason` and optional `textChars`, `images`, and measured `tokens`. Mark the final verified result with `kind: "result"`, `task`, `run`, and boolean `ok`. Use the same task label and a distinct run ID for each attempt. The report includes failed and unfinished attempts in task cost and reports categories such as waiting, verification and recovery separately. Missing token measurements leave tokens per success unset.
+
 Task and storage memory are for private single-player worlds and persist as `neurobridge-task.json` and `neurobridge-storage.json` in the world save. Task text limits are 160 characters for `goal`, 320 each for `done` and `next`, and 64 for `checkpoint`. Storage and open-container calls use exact item IDs. Bare IDs resolve in the `minecraft` namespace. The `container/countItem` and `container/takeItem` tools support chests and barrels. Pass a positive integer to `container/takeItem`.
 
 To resume in a new agent session, load the same world and call `world/checkpoints`. Each entry contains `name`, `dimension`, `x`, `y`, `z`, and an optional `note`. Match the entry's dimension to the top-level `dimension` before passing its coordinates to `baritone/goto`. Names are case-sensitive and unique within a world, including across dimensions. Saving the same name replaces the point and its note. Names are limited to 64 characters and notes to 240.

@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.0.0-alpha.1
+
+- Add a checkpointed local iron-smelting procedure with repeatable run IDs and verified inventory deltas.
+- Group storage matches by container on request. Add a chat page text budget and targeted screen reads.
+- Watch a specific fishing run with a bounded wait. Offer compact script telemetry.
+- Report task cost by the reason for each call.
+
 ## 2.9.1
 
 - Confirm scripted mining when a broken waterlogged block leaves water behind.

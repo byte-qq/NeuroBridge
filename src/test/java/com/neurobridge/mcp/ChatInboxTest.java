@@ -33,6 +33,21 @@ class ChatInboxTest {
     }
 
     @Test
+    void textBudgetLeavesUnreadMessagesForTheNextPage() {
+        ChatInbox inbox = new ChatInbox();
+        inbox.receive("system", null, "a".repeat(4096));
+        inbox.receive("system", null, "second");
+        JsonObject args = new JsonObject();
+        args.addProperty("maxTextChars", 4096);
+        var page = inbox.read(args);
+        assertEquals(1, page.messages().size());
+        assertTrue(page.hasMore());
+        args.addProperty("afterId", page.nextAfterId());
+        var next = inbox.read(args);
+        assertEquals("second", next.messages().get(0).text());
+    }
+
+    @Test
     void reportsGapsOnOverflowAndAcrossGameSessions() {
         ChatInbox inbox = new ChatInbox();
         String oldCursor = inbox.read(new JsonObject()).nextAfterId();

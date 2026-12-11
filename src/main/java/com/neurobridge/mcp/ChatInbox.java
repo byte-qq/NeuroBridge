@@ -56,8 +56,14 @@ public final class ChatInbox {
         List<Message> page = new ArrayList<>(limit);
         var iterator = messages.iterator();
         for (int skip = messages.size() - unseen; skip > 0; skip--) iterator.next();
-        while (page.size() < limit) page.add(iterator.next());
-        return new Page(page, id(after + limit), unseen > limit, gap(cursor, after));
+        int budget = pageBudget(args);
+        while (page.size() < limit) {
+            Message next = iterator.next();
+            if (next.text().length() > budget) break;
+            page.add(next);
+            budget -= next.text().length();
+        }
+        return new Page(page, id(after + page.size()), unseen > page.size(), gap(cursor, after));
     }
 
     private long effectiveAfter(Cursor cursor) {
@@ -90,6 +96,20 @@ public final class ChatInbox {
             }
         }
         throw new ApiFailure("invalid_argument", key + " must be a chat cursor");
+    }
+
+    private static int pageBudget(JsonObject args) {
+        JsonElement value = args.get("maxTextChars");
+        if (value == null) return Integer.MAX_VALUE;
+        if (value.isJsonPrimitive() && value.getAsJsonPrimitive().isNumber()) {
+            try {
+                int count = value.getAsBigDecimal().intValueExact();
+                if (count >= MAX_TEXT && count <= 50 * MAX_TEXT) return count;
+            } catch (ArithmeticException ignored) {
+                // Use the range error for non-integers too.
+            }
+        }
+        throw new IllegalArgumentException("maxTextChars must be an integer from 4096 to 204800");
     }
 
     private static int limit(JsonObject args) {

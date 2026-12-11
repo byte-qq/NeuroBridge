@@ -38,6 +38,7 @@ public final class TelemetryTracker {
      * answers only for warnings that arrived after that point, without timestamp races.
      */
     private volatile long warningSequence = 0L;
+    private final String warningEpoch = java.util.UUID.randomUUID().toString();
     private volatile String lastWarningText = "";
 
     private Vec3 lastMovePos = null;
@@ -83,12 +84,12 @@ public final class TelemetryTracker {
                 baritoneEntries.pollFirst();
             }
             baritoneEntries.addLast(new BaritoneEntry(now, clean, warn));
+            if (warn) {
+                lastWarningText = clean;
+                warningSequence++;
+            }
         }
-        if (warn) {
-            lastWarningText = clean;
-            warningSequence++;
-            notifyWaiters();
-        }
+        if (warn) notifyWaiters();
     }
 
     public void onClientTick() {
@@ -247,6 +248,10 @@ public final class TelemetryTracker {
     }
 
     public JsonObject buildSnapshot(long sinceMs) {
+        return buildSnapshot(sinceMs, false, null);
+    }
+
+    public JsonObject buildSnapshot(long sinceMs, boolean compact, String warningAfter) {
         JsonObject o = new JsonObject();
         o.addProperty("progress", progressLabel);
         o.addProperty("progressAgeMs", progressTsMs > 0 ? Math.max(0L, System.currentTimeMillis() - progressTsMs) : -1L);
@@ -257,6 +262,20 @@ public final class TelemetryTracker {
             o.addProperty("damageAgeMs", System.currentTimeMillis() - lastDamageMs);
         }
 
+        if (compact) {
+            synchronized (baritoneEntries) {
+                String cursor = warningEpoch + ":" + warningSequence;
+                o.addProperty("warningCursor", cursor);
+                if (warningSequence > 0 && !cursor.equals(warningAfter)) o.addProperty("latestWarning", lastWarningText);
+            }
+        } else {
+            addHistory(o, sinceMs);
+        }
+
+        return addScriptMetrics(o);
+    }
+
+    private void addHistory(JsonObject o, long sinceMs) {
         JsonArray warns = new JsonArray();
         JsonArray logs = new JsonArray();
         List<BaritoneEntry> entries = getEntriesSince(sinceMs, false);
@@ -274,7 +293,9 @@ public final class TelemetryTracker {
             liveLogs = "...\n" + liveLogs.substring(liveLogs.length() - 1200);
         }
         o.addProperty("liveLogs", liveLogs);
+    }
 
+    private JsonObject addScriptMetrics(JsonObject o) {
         try {
             JsonObject clientState = ScriptEngine.submitToGameThread(() -> {
                 Minecraft mc = Minecraft.getInstance();

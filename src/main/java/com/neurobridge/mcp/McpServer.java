@@ -312,7 +312,7 @@ public final class McpServer {
                 }
                 case "script/status" -> {
                     boolean fullResult = args.has("fullResult") && args.get("fullResult").getAsBoolean();
-                    content.add(text(GSON.toJson(buildStatusJson(fullResult))));
+                    content.add(text(GSON.toJson(buildStatusJson(fullResult, args))));
                 }
                 case "script/watch" -> {
                     double timeoutSec = args.has("timeoutSeconds") ? args.get("timeoutSeconds").getAsDouble() : 30.0;
@@ -325,7 +325,7 @@ public final class McpServer {
                             watchWarn,
                             watchDmg
                     );
-                    JsonObject o = buildStatusJson(false);
+                    JsonObject o = buildStatusJson(false, args);
                     o.addProperty("event", ev);
                     content.add(text(GSON.toJson(o)));
                 }
@@ -353,6 +353,24 @@ public final class McpServer {
                 }
                 case "player/fish/status" -> content.add(text(GSON.toJson(
                         ScriptEngine.submitToGameThread(() -> FishingAction.get().status()))));
+                case "player/fish/watch" -> {
+                    String runId = LocalWorldMemory.field(args, "runId", 36, true);
+                    int seconds = args.has("waitSeconds") ? positiveInteger(args, "waitSeconds", 15) : 10;
+                    FishingAction.Watch watch = ScriptEngine.submitToGameThread(
+                            () -> FishingAction.get().observe(runId));
+                    JsonObject out = new JsonObject();
+                    try {
+                        out.add("result", GSON.toJsonTree(watch.completion().get(seconds, java.util.concurrent.TimeUnit.SECONDS)));
+                        out.addProperty("event", "run_not_found".equals(watch.initial().reason()) ? "run_not_found" : "finished");
+                    } catch (java.util.concurrent.TimeoutException timeout) {
+                        FishingAction.Result current = ScriptEngine.submitToGameThread(
+                                () -> FishingAction.get().observe(runId).initial());
+                        FishingAction.Result result = watch.completion().getNow(current);
+                        out.add("result", GSON.toJsonTree(result));
+                        out.addProperty("event", result.running() ? "wait_timeout" : "finished");
+                    }
+                    content.add(text(GSON.toJson(out)));
+                }
                 case "player/fish/cancel" -> content.add(text(GSON.toJson(
                         ScriptEngine.submitToGameThread(() -> FishingAction.get().cancel()))));
                 case "gui/screenshot" -> {
@@ -415,8 +433,14 @@ public final class McpServer {
                     isError = !outcome.get("ok").getAsBoolean();
                     content.add(text(GSON.toJson(outcome)));
                 }
-                case "gui/enumerateWidgets" -> content.add(text(GSON.toJson(GuiApi.enumerateWidgetsJson(
-                        args.has("compact") && args.get("compact").getAsBoolean()))));
+                case "gui/enumerateWidgets" -> {
+                    String kind = LocalWorldMemory.field(args, "widgetKind", 16, false);
+                    String target = LocalWorldMemory.field(args, "target", 160, false);
+                    boolean compact = args.has("compact") && args.get("compact").getAsBoolean();
+                    Object widgets = kind == null && target == null ? GuiApi.enumerateWidgetsJson(compact)
+                            : GuiApi.filterWidgetsJson(kind, target);
+                    content.add(text(GSON.toJson(widgets)));
+                }
                 case "simulate/click" -> {
                     int x = args.get("x").getAsInt();
                     int y = args.get("y").getAsInt();
@@ -578,6 +602,8 @@ public final class McpServer {
                 case "storage/scan" -> content.add(text(GSON.toJson(StorageMemory.scan(args))));
                 case "storage/find" -> content.add(text(GSON.toJson(StorageMemory.find(args))));
                 case "task/get" -> content.add(text(GSON.toJson(TaskMemory.get())));
+                case "procedure/smeltIron/start", "procedure/smeltIron/status", "procedure/smeltIron/advance" ->
+                        content.add(text(GSON.toJson(SmeltProcedure.call(name.substring(name.lastIndexOf('/') + 1), args))));
                 case "task/save" -> content.add(text(GSON.toJson(TaskMemory.save(args))));
                 case "task/clear" -> content.add(text(GSON.toJson(TaskMemory.clear())));
                 case "container/countItem" -> {
@@ -674,7 +700,7 @@ public final class McpServer {
         return res;
     }
 
-    private JsonObject buildStatusJson(boolean fullResult) {
+    private JsonObject buildStatusJson(boolean fullResult, JsonObject args) {
         ScriptEngine eng = ScriptEngine.get();
         JsonObject o = new JsonObject();
         o.addProperty("running", eng.isRunning());
@@ -688,7 +714,10 @@ public final class McpServer {
         o.addProperty("lastError", eng.getLastError());
         o.addProperty("startedAtMs", eng.getStartedAtMs());
         o.addProperty("finishedAtMs", eng.getFinishedAtMs());
-        o.add("telemetry", TelemetryTracker.get().buildSnapshot(eng.getStartedAtMs()));
+        String warningAfter = LocalWorldMemory.field(args, "warningAfter", 64, false);
+        boolean compactTelemetry = warningAfter != null || (args.has("compactTelemetry")
+                && args.get("compactTelemetry").getAsBoolean());
+        o.add("telemetry", TelemetryTracker.get().buildSnapshot(eng.getStartedAtMs(), compactTelemetry, warningAfter));
         return o;
     }
 

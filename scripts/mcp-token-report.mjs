@@ -1,6 +1,6 @@
 // Measures what the MCP endpoint costs an agent's context.
 //
-// Two numbers matter: the tool list, which every client pays on every single request, and the
+// Two numbers matter: the tool list, measured separately from model usage, and the
 // payload of the calls an agent actually makes. Run it against a live client:
 //
 //   node scripts/mcp-token-report.mjs 25566
@@ -105,7 +105,7 @@ function report({ toolList, calls, label }) {
     const toolChars = toolList.tools.reduce((sum, tool) => sum + JSON.stringify(tool).length, 0);
     console.log(`\n# ${label}`);
     console.log(`\ntools/list: ${toolList.tools.length} tools, ${toolChars} chars, ` +
-        `~${Math.ceil(toolChars * TEXT_TOKENS_PER_CHAR)} tokens on every request\n`);
+        `~${Math.ceil(toolChars * TEXT_TOKENS_PER_CHAR)} estimated text tokens before client caching\n`);
 
     const aliases = toolList.tools.filter(tool => tool.description?.startsWith('Use '));
     if (aliases.length > 0) {

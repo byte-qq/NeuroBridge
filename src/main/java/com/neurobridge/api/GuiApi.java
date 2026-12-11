@@ -183,6 +183,55 @@ public final class GuiApi {
         });
     }
 
+    public static JsonObject filterWidgetsJson(String kind, String target) {
+        if (kind != null && !java.util.Set.of("button", "field", "slot").contains(kind)) {
+            throw new IllegalArgumentException("widgetKind must be button, field or slot");
+        }
+        String needle = target == null ? "" : target.toLowerCase(Locale.ROOT);
+        return ScriptEngine.submitToGameThread(() -> {
+            requireScreen();
+            JsonObject result = new JsonObject();
+            result.addProperty("screen", MC.screen.getClass().getName());
+            JsonArray matches = new JsonArray();
+            if (MC.screen instanceof AbstractContainerScreen<?> container) {
+                result.addProperty("menuId", container.getMenu().containerId);
+                if (kind == null || kind.equals("slot")) {
+                    for (var slot : container.getMenu().slots) {
+                        var stack = slot.getItem();
+                        String id = BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
+                        String name = stack.isEmpty() ? "" : stack.getHoverName().getString();
+                        if (!Integer.toString(slot.index).equals(needle)
+                                && !id.contains(needle) && !name.toLowerCase(Locale.ROOT).contains(needle)) continue;
+                        JsonObject row = new JsonObject();
+                        row.addProperty("slot", slot.index);
+                        row.addProperty("id", id);
+                        row.addProperty("count", stack.getCount());
+                        row.addProperty("active", slot.isActive());
+                        setBounds(row, container.getGuiLeft() + slot.x, container.getGuiTop() + slot.y, 16, 16);
+                        matches.add(row);
+                    }
+                }
+            }
+            if (!"slot".equals(kind)) filterControls(MC.screen.children(), kind, needle, matches);
+            result.add("widgets", matches);
+            return result;
+        });
+    }
+
+    private static void filterControls(List<? extends GuiEventListener> controls, String kind, String needle, JsonArray matches) {
+        for (GuiEventListener control : controls) {
+            if (control instanceof AbstractWidget widget
+                    && (kind == null || ("field".equals(kind) && control instanceof EditBox)
+                    || ("button".equals(kind) && control instanceof net.minecraft.client.gui.components.AbstractButton))) {
+                if (widget.getMessage().getString().toLowerCase(Locale.ROOT).contains(needle)
+                        || widget.getClass().getSimpleName().toLowerCase(Locale.ROOT).contains(needle)) {
+                    matches.add(widgetToJson(widget, true));
+                }
+            }
+            if (control instanceof ContainerEventHandler container) filterControls(container.children(), kind, needle, matches);
+        }
+    }
+
     private static JsonArray describeElements() {
         return describeElements(true);
     }
