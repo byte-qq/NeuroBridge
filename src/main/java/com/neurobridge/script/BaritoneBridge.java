@@ -55,6 +55,7 @@ public final class BaritoneBridge {
 
     private enum BaritoneState {
         ACTIVE,
+        GUARD_PAUSED,
         IDLE,
         UNAVAILABLE,
         ERROR
@@ -752,6 +753,10 @@ public final class BaritoneBridge {
     }
 
     private static StateCheck queryBaritoneState() {
+        return queryBaritoneState(false);
+    }
+
+    private static StateCheck queryBaritoneState(boolean observeGuardPause) {
         if (!isAnyAvailable()) {
             return StateCheck.unavailable("Baritone is not installed.");
         }
@@ -782,6 +787,9 @@ public final class BaritoneBridge {
                         String detail = "IBaritone.getPathingBehavior() returned null";
                         lastBaritoneError = detail;
                         return StateCheck.error(detail);
+                    }
+                    if (observeGuardPause && CombatGuard.get().holdsBaritonePause()) {
+                        return new StateCheck(BaritoneState.GUARD_PAUSED, "");
                     }
                     boolean pathing = (boolean) pb.getClass().getMethod("isPathing").invoke(pb);
                     if (pathing) return StateCheck.active();
@@ -915,7 +923,7 @@ public final class BaritoneBridge {
             reason = "aborted";
             detail = "Script aborted";
         } else {
-            StateCheck initialCheck = queryBaritoneState();
+            StateCheck initialCheck = queryBaritoneState(true);
             if (initialCheck.state() == BaritoneState.UNAVAILABLE) {
                 ok = false;
                 reason = "baritone_unavailable";
@@ -925,7 +933,7 @@ public final class BaritoneBridge {
                 reason = "baritone_reflection_error";
                 detail = initialCheck.detail();
             } else {
-                if (initialCheck.state() == BaritoneState.ACTIVE) {
+                if (initialCheck.state() == BaritoneState.ACTIVE || initialCheck.state() == BaritoneState.GUARD_PAUSED) {
                     sawActive = true;
                 }
                 ScriptEngine.waitTicks(3);
@@ -949,7 +957,7 @@ public final class BaritoneBridge {
                             break;
                         }
                     }
-                    StateCheck stateCheck = queryBaritoneState();
+                    StateCheck stateCheck = queryBaritoneState(true);
                     if (stateCheck.state() == BaritoneState.UNAVAILABLE) {
                         ok = false;
                         reason = "baritone_unavailable";
@@ -963,7 +971,8 @@ public final class BaritoneBridge {
                         detail = stateCheck.detail();
                         break;
                     }
-                    if (stateCheck.state() == BaritoneState.ACTIVE) {
+                    boolean guardPaused = stateCheck.state() == BaritoneState.GUARD_PAUSED;
+                    if (guardPaused || stateCheck.state() == BaritoneState.ACTIVE) {
                         sawActive = true;
                     } else {
                         // IDLE
@@ -1013,7 +1022,7 @@ public final class BaritoneBridge {
                             break;
                         }
                     }
-                    if (stallMs > 0 && TelemetryTracker.get().getCurrentStallMs() >= stallMs) {
+                    if (!guardPaused && stallMs > 0 && TelemetryTracker.get().getCurrentStallMs() >= stallMs) {
                         cancelInternal();
                         ok = false;
                         reason = "stalled";

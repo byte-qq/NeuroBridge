@@ -23,7 +23,7 @@ public final class EscapeRoute {
      *
      * @param yaw     absolute heading to walk along
      * @param lethal  lava or fire in the cell the player would take
-     * @param drop    blocks straight down to the first floor, clamped by the caller
+     * @param drop    blocks to the first floor, or positive infinity if no landing was found
      */
     public record Candidate(double yaw, boolean lethal, double drop) {}
 
@@ -42,7 +42,7 @@ public final class EscapeRoute {
         int best = -1;
         for (int i = 0; i < candidates.size(); i++) {
             Candidate candidate = candidates.get(i);
-            if (candidate.lethal()) continue;
+            if (candidate.lethal() || !Double.isFinite(candidate.drop())) continue;
             if (candidate.drop() <= safeFall) return i;
             if (candidate.drop() <= riskyFall
                     && (best < 0 || candidate.drop() < candidates.get(best).drop())) {
@@ -64,7 +64,7 @@ public final class EscapeRoute {
 
     /** True when the guard can take this step without dying or breaking its bones. */
     public static boolean acceptable(Candidate candidate, double safeFall) {
-        return !candidate.lethal() && candidate.drop() <= safeFall;
+        return !candidate.lethal() && Double.isFinite(candidate.drop()) && candidate.drop() <= safeFall;
     }
 
     /** The heading {@code offset} degrees off {@code yaw}, normalised to a Minecraft yaw. */

@@ -68,6 +68,15 @@ class EscapeRouteTest {
     }
 
     @Test
+    void skipsAnUnknownLandingButTakesAMeasuredDropWithinTheRiskBudget() {
+        var unknown = step(0.0, false, Double.POSITIVE_INFINITY);
+        var measured = step(45.0, false, 6.0);
+        assertEquals(1, EscapeRoute.pick(List.of(unknown, measured), SAFE_FALL, RISKY_FALL));
+        assertEquals(-1, EscapeRoute.pick(List.of(unknown), SAFE_FALL, RISKY_FALL));
+        assertFalse(EscapeRoute.acceptable(unknown, SAFE_FALL));
+    }
+
+    @Test
     void neverChoosesLavaOverAFall() {
         List<EscapeRoute.Candidate> candidates = List.of(
                 step(0.0, true, 0.0),

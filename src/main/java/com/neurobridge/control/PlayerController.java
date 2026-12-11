@@ -11,7 +11,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.SectionPos;
 import net.minecraft.world.InteractionHand;
-import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkStatus;
 
 /**
@@ -26,7 +26,7 @@ public final class PlayerController {
     private final MovementState movement = new MovementState();
 
     private record Breaking(ClientLevel level, LocalPlayer player, MultiPlayerGameMode gameMode,
-                            BlockPos pos, Direction dir, Block originalBlock, MiningConfirmation confirmation) {}
+                            BlockPos pos, Direction dir, BlockState original, MiningConfirmation confirmation) {}
 
     private Breaking breaking;
     private int breakingTicks;
@@ -84,7 +84,7 @@ public final class PlayerController {
     public void setYaw(float yaw) { movement.targetYaw = yaw; }
     public void setPitch(float pitch) { movement.targetPitch = pitch; }
 
-    public MiningConfirmation startBreaking(BlockPos pos, Direction dir, Block originalBlock) {
+    public MiningConfirmation startBreaking(BlockPos pos, Direction dir, BlockState original) {
         Minecraft mc = Minecraft.getInstance();
         if (breaking != null || mc.gameMode == null || mc.player == null || mc.level == null
                 || mc.screen != null || mc.isPaused() || !mc.player.isAlive() || mc.player.isUsingItem()
@@ -94,7 +94,7 @@ public final class PlayerController {
         if (!mc.gameMode.startDestroyBlock(pos, dir)) return null;
 
         var confirmation = new MiningConfirmation();
-        breaking = new Breaking(mc.level, mc.player, mc.gameMode, pos.immutable(), dir, originalBlock, confirmation);
+        breaking = new Breaking(mc.level, mc.player, mc.gameMode, pos.immutable(), dir, original, confirmation);
         breakingTicks = 0;
         observeBreaking(breaking);
         return confirmation;
@@ -130,7 +130,11 @@ public final class PlayerController {
         var state = action.level().getBlockState(action.pos());
         boolean pending = action.level().getBlockStatePredictionHandler().serverVerifiedStates
                 .containsKey(action.pos().asLong());
-        action.confirmation().observe(state.isAir(), pending, state.is(action.originalBlock()));
+        boolean originalBlock = state.is(action.original().getBlock());
+        var fluid = action.original().getFluidState();
+        boolean removed = state.isAir()
+                || (!originalBlock && !fluid.isEmpty() && state.is(fluid.createLegacyBlock().getBlock()));
+        action.confirmation().observe(removed, pending, originalBlock);
     }
 
     private void tickBreaking(Minecraft mc, LocalPlayer player) {
@@ -147,7 +151,7 @@ public final class PlayerController {
         if (action.confirmation().canContinue()) {
             mc.gameMode.continueDestroyBlock(action.pos(), action.dir());
             player.swing(InteractionHand.MAIN_HAND);
-            // Capture predicted air before a server correction can arrive between ticks.
+            // Capture predicted removal before a server correction can arrive between ticks.
             observeBreaking(action);
         }
         if (action.confirmation().status() != MiningConfirmation.Status.PENDING) stopBreaking();

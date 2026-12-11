@@ -458,7 +458,7 @@ public final class CombatGuard {
     private static Float escapeHeading(Minecraft mc, float awayYaw, double safeFall, double riskyFall) {
         List<EscapeRoute.Candidate> candidates = new ArrayList<>(EscapeRoute.OFFSETS.length);
         for (double offset : EscapeRoute.OFFSETS) {
-            candidates.add(probe(mc, EscapeRoute.offsetYaw(awayYaw, offset), safeFall));
+            candidates.add(probe(mc, EscapeRoute.offsetYaw(awayYaw, offset), Math.max(safeFall, riskyFall)));
         }
         int index = EscapeRoute.pick(candidates, safeFall, riskyFall);
         return index < 0 ? null : (float) candidates.get(index).yaw();
@@ -473,21 +473,25 @@ public final class CombatGuard {
     }
 
     /** Reads the world the way the guard is about to walk into it. */
-    private static EscapeRoute.Candidate probe(Minecraft mc, float yaw, double safeFall) {
+    private static EscapeRoute.Candidate probe(Minecraft mc, float yaw, double maxDrop) {
         double x = mc.player.getX() + EscapeRoute.dirX(yaw) * 1.2D;
         double z = mc.player.getZ() + EscapeRoute.dirZ(yaw) * 1.2D;
         BlockPos base = BlockPos.containing(x, mc.player.getY() + 0.1D, z);
+        if (!mc.level.hasChunkAt(base)) {
+            return new EscapeRoute.Candidate(yaw, false, Double.POSITIVE_INFINITY);
+        }
         boolean lethal = deadly(mc.level.getBlockState(base)) || deadly(mc.level.getBlockState(base.above()));
         BlockPos.MutableBlockPos pos = base.below().mutable();
-        double drop = safeFall + 1.0D;
-        for (int i = 0; i <= (int) safeFall; i++) {
+        double drop = Double.POSITIVE_INFINITY;
+        for (int i = 0; i <= maxDrop && !mc.level.isOutsideBuildHeight(pos); i++) {
             BlockState state = mc.level.getBlockState(pos);
             if (deadly(state)) {
                 lethal = true;
                 drop = i;
                 break;
             }
-            if (state.getFluidState().is(FluidTags.WATER)) {
+            if (state.getFluidState().is(FluidTags.WATER)
+                    && state.getCollisionShape(mc.level, pos).isEmpty()) {
                 // Landing in water is not a fall at all.
                 drop = 0.0D;
                 break;

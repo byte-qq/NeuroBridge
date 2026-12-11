@@ -43,6 +43,7 @@ import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.chunk.ChunkStatus;
 import net.minecraft.world.level.block.BedBlock;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
@@ -1168,7 +1169,7 @@ public final class PlayerApi {
             if (!withinReach(hit.getLocation())) return BreakAttempt.rejected(OUT_OF_REACH);
             if (minDur >= 0) InventoryApi.selectBestToolInternal(pos, minDur);
             aimAt(MC.player, hit.getLocation());
-            MiningConfirmation confirmation = PlayerController.get().startBreaking(pos, hit.getDirection(), state.getBlock());
+            MiningConfirmation confirmation = PlayerController.get().startBreaking(pos, hit.getDirection(), state);
             if (confirmation == null) return BreakAttempt.rejected(BLOCKED);
             return new BreakAttempt(PlayerSession.capture(), pos, confirmation, OK);
         });
@@ -1258,7 +1259,9 @@ public final class PlayerApi {
                     if (!MC.level.getBlockState(attempt.bedHead()).is(attempt.expected())) return NOT_VERIFIED;
                 }
                 BlockState actual = MC.level.getBlockState(attempt.target);
-                return verified(actual.is(attempt.expected) && !actual.equals(attempt.before));
+                boolean expectedBlock = actual.is(attempt.expected())
+                        || (attempt.expected() == Blocks.TORCH && actual.is(Blocks.WALL_TORCH));
+                return verified(expectedBlock && !actual.equals(attempt.before()));
             });
             if (observed != null) return result(cx, scope, observed);
             if (check < 10) ScriptEngine.waitTicks(1);

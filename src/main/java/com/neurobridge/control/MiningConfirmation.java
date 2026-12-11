@@ -5,25 +5,25 @@ public final class MiningConfirmation {
     public enum Status { PENDING, CONFIRMED, REJECTED, INTERRUPTED }
 
     private Status status = Status.PENDING;
-    private boolean predictedAir;
+    private boolean predictedRemoval;
 
     public Status status() {
         return status;
     }
 
     boolean canContinue() {
-        return status == Status.PENDING && !predictedAir;
+        return status == Status.PENDING && !predictedRemoval;
     }
 
-    void observe(boolean air, boolean pendingPrediction, boolean originalBlock) {
+    void observe(boolean removed, boolean pendingPrediction, boolean originalBlock) {
         if (status != Status.PENDING) return;
         if (pendingPrediction) {
-            predictedAir |= air;
+            predictedRemoval |= removed;
             return;
         }
-        if (air) {
+        if (removed) {
             status = Status.CONFIRMED;
-        } else if (predictedAir || !originalBlock) {
+        } else if (predictedRemoval || !originalBlock) {
             status = Status.REJECTED;
         }
     }

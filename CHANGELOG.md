@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.9.1
+
+- Confirm scripted mining when a broken waterlogged block leaves water behind.
+- Verify wall torches placed by the scripted player API.
+- Have CombatGuard reject escape routes with no confirmed landing in range.
+- Keep waiting for Baritone while CombatGuard temporarily holds its route.
+
 ## 2.9.0
 
 - **Read in-game chat from MCP.** `status` and `health` show a short preview and the number of messages after the agent's cursor. Use `chat/read` to read the retained messages in order. A second Forge client can act as a companion while you keep controlling your own player.
