@@ -26,7 +26,7 @@ import java.util.concurrent.locks.ReentrantLock;
 
 final class SmeltProcedure {
     private static final Gson GSON = new Gson();
-    private static final ReentrantLock INPUT = new ReentrantLock();
+    static final ReentrantLock INPUT = new ReentrantLock();
     private static final int VERSION = 1;
 
     private SmeltProcedure() {}

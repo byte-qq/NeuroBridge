@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.0.0-alpha.3
+
+- Add checkpointed collection of requested items from multiple reachable chests and barrels.
+
 ## 3.0.0-alpha.2
 
 - Recheck interrupted iron-smelting transfers with `reconcile` and resume with the same run ID.

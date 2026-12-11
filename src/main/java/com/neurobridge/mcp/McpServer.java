@@ -605,6 +605,9 @@ public final class McpServer {
                 case "procedure/smeltIron/start", "procedure/smeltIron/status", "procedure/smeltIron/advance",
                         "procedure/smeltIron/reconcile" ->
                         content.add(text(GSON.toJson(SmeltProcedure.call(name.substring(name.lastIndexOf('/') + 1), args))));
+                case "procedure/collect/start", "procedure/collect/status", "procedure/collect/advance",
+                        "procedure/collect/reconcile" ->
+                        content.add(text(GSON.toJson(CollectProcedure.call(name.substring(name.lastIndexOf('/') + 1), args))));
                 case "task/save" -> content.add(text(GSON.toJson(TaskMemory.save(args))));
                 case "task/clear" -> content.add(text(GSON.toJson(TaskMemory.clear())));
                 case "container/countItem" -> {

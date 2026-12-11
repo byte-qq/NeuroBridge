@@ -127,6 +127,12 @@ Repeat `start` with the same UUID and parameters to retrieve the same run. Use `
 
 After an interruption, call `reconcile` with the same `runId`. It checks server inventory counts without moving items. Matching counts on both sides of a transfer record the confirmed amount. If all observed counts still match the saved intent, it clears the pending transfer so the next `advance` can retry it. Conflicting counts leave the run at `needs_check`. Keep the batch and its containers untouched while recovering. Minecraft saves inventory and chunks separately from the procedure file, so an abrupt exit can leave conflicting counts.
 
+#### Checkpointed collection
+
+Use `procedure/collect` in a private single-player world. Pass `action: "start"`, a UUID `runId`, and an ordered `steps` array. Each step contains an exact item ID in `item`, a positive `count`, and a chest or barrel `source` with integer `x`, `y`, and `z`. All sources must be loaded and reachable as the procedure runs. Specify a separate step for each item and source.
+
+Call `advance` with the same run ID to collect, optionally setting `maxTransfers` from 1 to 32. The `collected` and `remaining` arrays follow the order of the requested steps. A blocked source or full inventory preserves progress. After resolving the cause, call `advance` again. If a transfer is interrupted, `reconcile` checks the saved intent against the player and source inventories. Matching changes are recorded, unchanged counts permit a retry, and conflicting counts retain `needs_check`. Do not change the affected item counts until recovery is complete. Minecraft's world saves and the procedure file are independent.
+
 #### Measuring task cost
 
 Pass line-delimited JSON to `node scripts/mcp-task-cost.mjs path/to/trace.jsonl`. A call has `kind: "call"`, `task`, `run`, `reason` and optional `textChars`, `images`, and measured `tokens`. Mark the final verified result with `kind: "result"`, `task`, `run`, and boolean `ok`. Use the same task label and a distinct run ID for each attempt. The report includes failed and unfinished attempts in task cost and reports categories such as waiting, verification and recovery separately. Missing token measurements leave tokens per success unset.

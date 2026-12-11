@@ -31,6 +31,7 @@ final class ToolCatalog {
         STORAGE("storage", "action", "scan", "find"),
         TASK("task", "action", "get", "save", "clear"),
         SMELT("procedure/smeltIron", "action", "start", "status", "advance", "reconcile"),
+        COLLECT("procedure/collect", "action", "start", "status", "advance", "reconcile"),
         FISHING("player/fish", "action", "start", "status", "cancel", "watch");
 
         final String name;
@@ -164,6 +165,14 @@ final class ToolCatalog {
                 prop("destination", "object", false, "XYZ chest/barrel"),
                 prop("count", "integer", false, "Raw iron, 1-64"),
                 prop("waitSeconds", "integer", false, "Advance wait, 1-15s")));
+        JsonObject collect = ToolGroup.COLLECT.definition("Collect items from nearby containers using saved checkpoints.",
+                prop("runId", "string", true, "Stable UUID per run"),
+                prop("steps", "array", false, "Ordered item, count and source XYZ"),
+                prop("maxTransfers", "integer", false, "Transfers per advance, 1-32"));
+        JsonObject stepType = new JsonObject();
+        stepType.addProperty("type", "object");
+        collect.getAsJsonObject("inputSchema").getAsJsonObject("properties").getAsJsonObject("steps").add("items", stepType);
+        t.add(collect);
         t.add(ToolGroup.TASK.definition("Task memory.",
                 prop("goal", "string", false), prop("done", "string", false),
                 prop("next", "string", false), prop("checkpoint", "string", false)));
