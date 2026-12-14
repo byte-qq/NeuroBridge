@@ -30,9 +30,10 @@ class ToolCatalogTest {
         JsonArray catalog = ToolCatalog.build();
         int chars = ToolCatalog.GSON.toJson(catalog).length();
         System.out.println("tool catalog: " + catalog.size() + " tools, " + chars + " chars");
-        assertEquals(40, catalog.size());
+        assertEquals(42, catalog.size());
+        assertTrue(names(catalog).contains("script/library"));
         assertEquals(catalog.size(), new HashSet<>(names(catalog)).size(), "duplicate tool name");
-        assertTrue(chars <= 10_000, "catalog is " + chars + " chars, budget is 10000");
+        assertTrue(chars <= 11_000, "catalog is " + chars + " chars, budget is 11000");
     }
 
     @Test

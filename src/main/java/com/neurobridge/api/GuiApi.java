@@ -1,15 +1,10 @@
 package com.neurobridge.api;
 
 import com.google.gson.JsonArray;
-import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.neurobridge.control.InputInjector;
 import com.neurobridge.mcp.ScreenshotCapture;
 import com.neurobridge.script.ScriptEngine;
-import dev.latvian.mods.rhino.Context;
-import dev.latvian.mods.rhino.Function;
-import dev.latvian.mods.rhino.NativeArray;
-import dev.latvian.mods.rhino.Scriptable;
 import net.minecraft.client.gui.components.ObjectSelectionList;
 import net.minecraft.client.gui.screens.PauseScreen;
 import net.minecraft.client.gui.screens.Screen;
@@ -46,13 +41,6 @@ import static com.neurobridge.api.ActionResult.*;
 public final class GuiApi {
     private static final Minecraft MC = Minecraft.getInstance();
 
-    public static final List<String> FUNCTIONS = Arrays.asList(
-            "isOpen", "getTitle", "getScreenClass",
-            "openInventory", "openChat", "close", "pauseGame",
-            "creativeSearch", "screenshotBase64",
-            "getElements", "clickElement", "click", "clickButton", "selectListItem",
-            "pressKey", "hotkey", "typeText", "pasteText", "scroll", "mouseDrag"
-    );
 
     private GuiApi() {}
 
@@ -74,20 +62,16 @@ public final class GuiApi {
         return MC.screen instanceof PauseScreen && !MC.isWindowActive();
     }
 
-    public static boolean isOpen(Context cx, Scriptable self, Object[] args, Function fn) {
+    public static boolean isOpen() {
         return ScriptEngine.submitToGameThread(() -> MC.screen != null);
     }
 
-    public static String getTitle(Context cx, Scriptable self, Object[] args, Function fn) {
-        return ApiRead.read(cx, () -> requireScreen().getTitle().getString());
+    public static String getTitle() {
+        return ScriptEngine.submitToGameThread(() -> requireScreen().getTitle().getString());
     }
 
-    public static String getScreenClass(Context cx, Scriptable self, Object[] args, Function fn) {
-        return ApiRead.read(cx, () -> requireScreen().getClass().getSimpleName());
-    }
-
-    public static Scriptable openInventory(Context cx, Scriptable self, Object[] args, Function fn) {
-        return (Scriptable) ApiRead.toJs(cx, self, openPlayerInventory());
+    public static String getScreenClass() {
+        return ScriptEngine.submitToGameThread(() -> requireScreen().getClass().getSimpleName());
     }
 
     public static JsonObject openPlayerInventory() {
@@ -109,10 +93,10 @@ public final class GuiApi {
         return MC.screen instanceof InventoryScreen || MC.screen instanceof CreativeModeInventoryScreen;
     }
 
-    public static Scriptable creativeSearch(Context cx, Scriptable self, Object[] args, Function fn) {
-        if (args.length == 0 || !(args[0] instanceof CharSequence)) return result(cx, self, INVALID_ARGUMENT);
-        String query = cx.toString(args[0]);
-        return result(cx, self, ScriptEngine.submitToGameThread(() -> {
+    public static JsonObject creativeSearch(Object[] args) {
+        if (args.length == 0 || !(args[0] instanceof CharSequence)) return jsonResult(INVALID_ARGUMENT);
+        String query = args[0].toString();
+        return jsonResult(ScriptEngine.submitToGameThread(() -> {
             if (!inWorld()) return NO_WORLD;
             if (!(MC.screen instanceof CreativeModeInventoryScreen screen)) return BLOCKED;
             CreativeModeTab searchTab = CreativeModeTabs.searchTab();
@@ -126,20 +110,16 @@ public final class GuiApi {
         }));
     }
 
-    public static Scriptable openChat(Context cx, Scriptable self, Object[] args, Function fn) {
-        if (args.length > 0 && !(args[0] instanceof CharSequence)) return result(cx, self, INVALID_ARGUMENT);
-        String prefill = args.length == 0 ? "" : cx.toString(args[0]);
-        if (prefill.length() > 256) return result(cx, self, INVALID_ARGUMENT);
-        return result(cx, self, ScriptEngine.submitToGameThread(() -> {
+    public static JsonObject openChat(Object[] args) {
+        if (args.length > 0 && !(args[0] instanceof CharSequence)) return jsonResult(INVALID_ARGUMENT);
+        String prefill = args.length == 0 ? "" : args[0].toString();
+        if (prefill.length() > 256) return jsonResult(INVALID_ARGUMENT);
+        return jsonResult(ScriptEngine.submitToGameThread(() -> {
             if (!inWorld()) return NO_WORLD;
             ChatScreen chat = new ChatScreen(prefill);
             MC.setScreen(chat);
             return verified(MC.screen == chat && chat.getFocused() instanceof EditBox box && box.getValue().equals(prefill));
         }));
-    }
-
-    public static Scriptable close(Context cx, Scriptable self, Object[] args, Function fn) {
-        return (Scriptable) ApiRead.toJs(cx, self, closeScreen());
     }
 
     public static JsonObject closeScreen() {
@@ -159,8 +139,8 @@ public final class GuiApi {
         return jsonResult(ScriptEngine.submitToGameThread(() -> verified(MC.screen == null)));
     }
 
-    public static Scriptable pauseGame(Context cx, Scriptable self, Object[] args, Function fn) {
-        return result(cx, self, ScriptEngine.submitToGameThread(() -> {
+    public static JsonObject pauseGame() {
+        return jsonResult(ScriptEngine.submitToGameThread(() -> {
             if (!inWorld()) return NO_WORLD;
             if (!(MC.screen instanceof PauseScreen)) MC.pauseGame(false);
             return verified(MC.screen instanceof PauseScreen);
@@ -168,10 +148,10 @@ public final class GuiApi {
     }
 
 
-    public static String screenshotBase64(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static String screenshotBase64(Object[] args, boolean option) {
         int maxWidth = args.length > 0 && args[0] instanceof Number n
                 ? n.intValue() : ScreenshotCapture.DEFAULT_MAX_WIDTH;
-        boolean grid = args.length > 1 && cx.toBoolean(args[1]);
+        boolean grid = option;
         return ScreenshotCapture.get().captureBase64(maxWidth, grid);
     }
 
@@ -294,18 +274,18 @@ public final class GuiApi {
         entry.addProperty("pxHeight", (int) Math.ceil((y + height) * scaleY) - top);
     }
 
-    public static Scriptable getElements(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        JsonArray elements = ApiRead.read(cx, () -> {
+    public static JsonArray getElements() {
+        JsonArray elements = ScriptEngine.submitToGameThread(() -> {
             requireScreen();
             return describeElements();
         });
-        return (Scriptable) ApiRead.toJs(cx, thisObj, elements);
+        return elements;
     }
 
-    public static Scriptable clickElement(Context cx, Scriptable self, Object[] args, Function fn) {
-        if (args.length == 0 || !integer(args[0]) || !validButton(cx, args, 1)) return result(cx, self, INVALID_ARGUMENT);
+    public static JsonObject clickElement(Object[] args) {
+        if (args.length == 0 || !integer(args[0]) || !validButton(args, 1)) return jsonResult(INVALID_ARGUMENT);
         int index = ((Number) args[0]).intValue();
-        int button = mouseButton(cx, args, 1);
+        int button = mouseButton(args, 1);
         ClickAttempt attempt = ScriptEngine.submitToGameThread(() -> {
             if (MC.screen == null || unfocusedPause()) return ClickAttempt.rejected(BLOCKED);
             JsonArray entries = describeElements();
@@ -325,7 +305,7 @@ public final class GuiApi {
             double y = entry.get("guiY").getAsInt() + entry.get("height").getAsInt() / 2.0;
             return clickAt(x, y, button, entry.has("value"));
         });
-        return result(cx, self, verifyClick(attempt));
+        return jsonResult(verifyClick(attempt));
     }
 
     private record ClickAttempt(GuiState before, JsonObject widget, String reason) {
@@ -387,9 +367,9 @@ public final class GuiApi {
         }
     }
 
-    public static Scriptable clickButton(Context cx, Scriptable self, Object[] args, Function fn) {
-        if (args.length == 0 || !(args[0] instanceof CharSequence)) return result(cx, self, INVALID_ARGUMENT);
-        return (Scriptable) ApiRead.toJs(cx, self, clickButtonByMatch(cx.toString(args[0])));
+    public static JsonObject clickButton(Object[] args) {
+        if (args.length == 0 || !(args[0] instanceof CharSequence)) return jsonResult(INVALID_ARGUMENT);
+        return clickButtonByMatch(args[0].toString());
     }
 
     public static JsonObject clickButtonByMatch(String target) {
@@ -428,9 +408,9 @@ public final class GuiApi {
         return unavailable;
     }
 
-    public static Scriptable selectListItem(Context cx, Scriptable self, Object[] args, Function fn) {
-        if (args.length == 0 || !(args[0] instanceof CharSequence)) return result(cx, self, INVALID_ARGUMENT);
-        return (Scriptable) ApiRead.toJs(cx, self, selectListItemByMatch(cx.toString(args[0])));
+    public static JsonObject selectListItem(Object[] args) {
+        if (args.length == 0 || !(args[0] instanceof CharSequence)) return jsonResult(INVALID_ARGUMENT);
+        return selectListItemByMatch(args[0].toString());
     }
 
     private record ListMatch(AbstractSelectionList<?> list, GuiEventListener entry, int index, String text) {}
@@ -509,38 +489,38 @@ public final class GuiApi {
         }
     }
 
-    private static Scriptable inject(Context cx, Scriptable scope, boolean requireGui, Runnable event) {
+    private static JsonObject inject(boolean requireGui, Runnable event) {
         GuiState before = ScriptEngine.submitToGameThread(() -> GuiState.capture(true));
         if (before.screen == null) {
-            if (!ScriptEngine.submitToGameThread(GuiApi::inWorld)) return result(cx, scope, NO_WORLD);
-            if (requireGui) return result(cx, scope, BLOCKED);
+            if (!ScriptEngine.submitToGameThread(GuiApi::inWorld)) return jsonResult(NO_WORLD);
+            if (requireGui) return jsonResult(BLOCKED);
         }
         event.run();
-        return result(cx, scope, verifyClick(new ClickAttempt(before, null, OK)));
+        return jsonResult(verifyClick(new ClickAttempt(before, null, OK)));
     }
 
-    private static boolean validButton(Context cx, Object[] args, int index) {
+    private static boolean validButton(Object[] args, int index) {
         if (args.length <= index) return true;
         if (!(args[index] instanceof CharSequence)) return false;
-        return switch (cx.toString(args[index]).trim().toLowerCase(Locale.ROOT)) {
+        return switch (args[index].toString().trim().toLowerCase(Locale.ROOT)) {
             case "left", "right", "middle" -> true;
             default -> false;
         };
     }
 
-    private static int mouseButton(Context cx, Object[] args, int index) {
-        return args.length > index ? InputInjector.parseMouseButton(cx.toString(args[index]).trim()) : 0;
+    private static int mouseButton(Object[] args, int index) {
+        return args.length > index ? InputInjector.parseMouseButton(args[index].toString().trim()) : 0;
     }
 
-    public static Scriptable click(Context cx, Scriptable self, Object[] args, Function fn) {
-        if (args.length < 2 || !integer(args[0]) || !integer(args[1]) || !validButton(cx, args, 2)) {
-            return result(cx, self, INVALID_ARGUMENT);
+    public static JsonObject click(Object[] args) {
+        if (args.length < 2 || !integer(args[0]) || !integer(args[1]) || !validButton(args, 2)) {
+            return jsonResult(INVALID_ARGUMENT);
         }
         int x = ((Number) args[0]).intValue();
         int y = ((Number) args[1]).intValue();
-        if (!validPixel(x, y)) return result(cx, self, INVALID_ARGUMENT);
-        int button = mouseButton(cx, args, 2);
-        return inject(cx, self, false, () -> InputInjector.clickAtPixels(x, y, button));
+        if (!validPixel(x, y)) return jsonResult(INVALID_ARGUMENT);
+        int button = mouseButton(args, 2);
+        return inject(false, () -> InputInjector.clickAtPixels(x, y, button));
     }
 
     private static boolean validPixel(int x, int y) {
@@ -548,57 +528,53 @@ public final class GuiApi {
                 && x < MC.getWindow().getWidth() && y < MC.getWindow().getHeight());
     }
 
-    public static Scriptable pressKey(Context cx, Scriptable self, Object[] args, Function fn) {
+    public static JsonObject pressKey(Object[] args) {
         if (args.length == 0 || !(args[0] instanceof CharSequence) || args.length > 1 && !finiteNumber(args[1])) {
-            return result(cx, self, INVALID_ARGUMENT);
+            return jsonResult(INVALID_ARGUMENT);
         }
-        String key = cx.toString(args[0]);
+        String key = args[0].toString();
         double hold = args.length > 1 ? ((Number) args[1]).doubleValue() : 0;
-        if (InputInjector.resolveGlfwKey(key) == GLFW.GLFW_KEY_UNKNOWN || hold < 0) return result(cx, self, INVALID_ARGUMENT);
-        return inject(cx, self, false, () -> InputInjector.pressKey(key, hold));
+        if (InputInjector.resolveGlfwKey(key) == GLFW.GLFW_KEY_UNKNOWN || hold < 0) return jsonResult(INVALID_ARGUMENT);
+        return inject(false, () -> InputInjector.pressKey(key, hold));
     }
 
-    public static Scriptable hotkey(Context cx, Scriptable self, Object[] args, Function fn) {
-        if (args.length == 0 || !(args[0] instanceof CharSequence)) return result(cx, self, INVALID_ARGUMENT);
-        String keys = cx.toString(args[0]);
+    public static JsonObject hotkey(Object[] args) {
+        if (args.length == 0 || !(args[0] instanceof CharSequence)) return jsonResult(INVALID_ARGUMENT);
+        String keys = args[0].toString();
         if (Arrays.stream(keys.split(",", -1)).anyMatch(key -> InputInjector.resolveGlfwKey(key) == GLFW.GLFW_KEY_UNKNOWN)) {
-            return result(cx, self, INVALID_ARGUMENT);
+            return jsonResult(INVALID_ARGUMENT);
         }
-        return inject(cx, self, false, () -> InputInjector.hotkey(keys));
+        return inject(false, () -> InputInjector.hotkey(keys));
     }
 
-    public static Scriptable typeText(Context cx, Scriptable self, Object[] args, Function fn) {
-        if (args.length == 0 || !(args[0] instanceof CharSequence)) return result(cx, self, INVALID_ARGUMENT);
-        String text = cx.toString(args[0]);
-        boolean enter = args.length > 1 && cx.toBoolean(args[1]);
-        return inject(cx, self, true, () -> InputInjector.typeText(text, enter));
+    public static JsonObject typeText(Object[] args, boolean option) {
+        if (args.length == 0 || !(args[0] instanceof CharSequence)) return jsonResult(INVALID_ARGUMENT);
+        String text = args[0].toString();
+        boolean enter = option;
+        return inject(true, () -> InputInjector.typeText(text, enter));
     }
 
-    public static Scriptable pasteText(Context cx, Scriptable self, Object[] args, Function fn) {
-        return typeText(cx, self, args, fn);
-    }
-
-    public static Scriptable scroll(Context cx, Scriptable self, Object[] args, Function fn) {
+    public static JsonObject scroll(Object[] args) {
         if (args.length == 0 || !finiteNumber(args[0]) || args.length > 1 && !integer(args[1])
-                || args.length > 2 && !integer(args[2])) return result(cx, self, INVALID_ARGUMENT);
+                || args.length > 2 && !integer(args[2])) return jsonResult(INVALID_ARGUMENT);
         double delta = ((Number) args[0]).doubleValue();
         int x = args.length > 1 ? ((Number) args[1]).intValue()
                 : ScriptEngine.submitToGameThread(() -> MC.getWindow().getWidth() / 2);
         int y = args.length > 2 ? ((Number) args[2]).intValue()
                 : ScriptEngine.submitToGameThread(() -> MC.getWindow().getHeight() / 2);
-        if (!validPixel(x, y)) return result(cx, self, INVALID_ARGUMENT);
-        return inject(cx, self, false, () -> InputInjector.scrollAtPixels(x, y, delta));
+        if (!validPixel(x, y)) return jsonResult(INVALID_ARGUMENT);
+        return inject(false, () -> InputInjector.scrollAtPixels(x, y, delta));
     }
 
-    public static Scriptable mouseDrag(Context cx, Scriptable self, Object[] args, Function fn) {
+    public static JsonObject mouseDrag(Object[] args) {
         if (args.length < 4 || !integer(args[0]) || !integer(args[1]) || !integer(args[2]) || !integer(args[3])
-                || !validButton(cx, args, 4)) return result(cx, self, INVALID_ARGUMENT);
+                || !validButton(args, 4)) return jsonResult(INVALID_ARGUMENT);
         int x1 = ((Number) args[0]).intValue();
         int y1 = ((Number) args[1]).intValue();
         int x2 = ((Number) args[2]).intValue();
         int y2 = ((Number) args[3]).intValue();
-        if (!validPixel(x1, y1) || !validPixel(x2, y2)) return result(cx, self, INVALID_ARGUMENT);
-        int button = mouseButton(cx, args, 4);
-        return inject(cx, self, true, () -> InputInjector.dragPixels(x1, y1, x2, y2, button));
+        if (!validPixel(x1, y1) || !validPixel(x2, y2)) return jsonResult(INVALID_ARGUMENT);
+        int button = mouseButton(args, 4);
+        return inject(true, () -> InputInjector.dragPixels(x1, y1, x2, y2, button));
     }
 }

@@ -19,13 +19,18 @@ repositories {
 }
 
 dependencies {
-    modImplementation("maven.modrinth:rhino:${property("deps.rhino")}")
     annotationProcessor("org.spongepowered:mixin:0.8.5:processor")
 
     testImplementation("org.junit.jupiter:junit-jupiter:5.10.3")
     testImplementation("com.google.code.gson:gson:2.10.1")
+    // BotInput extends the game's Input. Reuse the mapped Forge jar without launching a client.
+    testImplementation(files(sourceSets.main.get().compileClasspath.filter { it.name.startsWith("forge-") }))
+    testRuntimeOnly("org.apache.commons:commons-lang3:3.12.0")
+    testRuntimeOnly("org.apache.logging.log4j:log4j-api:2.19.0")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
+
+apply(from = "gradle/graal.gradle")
 
 mixin {
     add(sourceSets["main"], "neurobridge.refmap.json")
@@ -65,6 +70,10 @@ java {
 }
 
 tasks.named<ProcessResources>("processResources") {
+    from("scripts/agent") {
+        include("mine.js", "region.js", "deposit.js", "play/*.js")
+        into("neurobridge/agent")
+    }
     val props = mapOf(
         "mod_id" to (project.property("mod.id") as String),
         "mod_name" to (project.property("mod.name") as String),
@@ -75,6 +84,42 @@ tasks.named<ProcessResources>("processResources") {
         expand(props)
     }
 }
+
+// Standalone gameplay skill. Share the tested CLI and guides without installing
+// anything into a user's skill directory or changing the project's default port.
+val exportCatalog by tasks.registering(JavaExec::class) {
+    val catalog = layout.buildDirectory.file("generated/agent/catalog.json")
+    dependsOn(tasks.compileJava)
+    classpath = files(sourceSets.main.get().output.classesDirs, configurations.compileClasspath.get().filter { it.name.startsWith("gson-") })
+    mainClass.set("com.neurobridge.mcp.ToolCatalog")
+    args(catalog.get().asFile.absolutePath)
+    outputs.file(catalog)
+}
+val playSkill by tasks.registering(Sync::class) {
+    into(layout.buildDirectory.dir("skills/neurobridge-play"))
+    duplicatesStrategy = DuplicatesStrategy.FAIL
+    filteringCharset = "UTF-8"
+    val modVersion = project.property("mod.version").toString()
+    inputs.property("modVersion", modVersion)
+    from(exportCatalog) { into("scripts") }
+    from("skills/neurobridge-play") {
+        filesMatching("SKILL.md") { filter { it.replace("@VERSION@", modVersion) } }
+    }
+    from("scripts/agent") {
+        include("*.cjs", "*.js", "examples/*.js", "examples/*.json")
+        exclude("*.test.cjs")
+        into("scripts")
+    }
+    from("docs") {
+        include("agent-cli.md", "flow.md", "script-library.md", "gameplay.md")
+        filter { it.replace("scripts/agent/", "scripts/")
+            .replace("127.0.0.1:25566", "127.0.0.1:25566")
+            .replace("из корня проекта", "из корня скилла") }
+        into("references")
+    }
+}
+
+tasks.named("assemble") { dependsOn(playSkill) }
 
 tasks.named<Jar>("jar") {
     manifest.attributes["MixinConfigs"] = "neurobridge.mixins.json"

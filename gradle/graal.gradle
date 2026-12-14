@@ -1,0 +1,44 @@
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
+def v = '23.1.13'
+def libs = configurations.create('graalRuntime')
+dependencies.add(libs.name, "org.graalvm.polyglot:polyglot:$v")
+dependencies.add(libs.name, "org.graalvm.polyglot:js-community:$v")
+tasks.named('test') {
+    def catalog = System.getenv('NB_QA_LIBRARY')
+    if (catalog) inputs.file(file(catalog)).withPropertyName('qaScriptLibrary')
+}
+sourceSets.test.compileClasspath += libs
+sourceSets.test.runtimeClasspath += libs
+sourceSets.main.compileClasspath += libs
+def out = layout.buildDirectory.dir('graalPayload')
+def lock = file('gradle/graal-sha256.txt')
+def payload = tasks.register('graalPayload') {
+    inputs.property('graalVersion', v)
+    inputs.files(libs)
+    inputs.file(lock)
+    outputs.dir(out)
+    doLast {
+        def dir = new File(out.get().asFile, 'META-INF/jarjar')
+        def expected = lock.readLines().collectEntries { line ->
+            def parts = line.tokenize()
+            [(parts[1]):parts[0]]
+        }
+        project.delete(dir)
+        dir.mkdirs()
+        new File(dir.parentFile, 'neurobridge-graal.version').text = v
+        def jars = libs.resolvedConfiguration.resolvedArtifacts.collect { a ->
+            def id = a.moduleVersion.id
+            assert id.group.startsWith('org.graalvm.') && id.version == v
+            assert expected.remove(a.file.name) == MessageDigest.getInstance('SHA-256').digest(a.file.bytes).encodeHex().toString()
+            Files.copy(a.file.toPath(), new File(dir,a.file.name).toPath(),
+                    StandardCopyOption.REPLACE_EXISTING)
+            [identifier:[group:id.group,artifact:id.name],version:[range:"[$v]",artifactVersion:v],
+                path:"META-INF/jarjar/${a.file.name}",isObfuscated:false]
+        }
+        assert expected.isEmpty()
+        new File(dir,'metadata.json').text = groovy.json.JsonOutput.toJson([jars:jars])
+    }
+}
+tasks.named('jar') { from(payload) }

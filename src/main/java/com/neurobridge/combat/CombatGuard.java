@@ -166,6 +166,11 @@ public final class CombatGuard {
             standDown("disabled");
             return;
         }
+        if (com.neurobridge.control.AirRescue.active()) {
+            savedMovement = null;
+            standDown("low_air");
+            return;
+        }
         boolean manualNow = detectManualCombat(mc);
         if (manualNow) {
             // The agent is fighting on its own; two attackers on one mob only look like

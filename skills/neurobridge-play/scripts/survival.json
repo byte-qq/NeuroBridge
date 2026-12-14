@@ -1,0 +1,107 @@
+{
+  "baritone_preset": {
+    "description": "Check personal Baritone settings or apply differences when idle",
+    "params": {
+      "apply": false
+    }
+  },
+  "grass_seeds": {
+    "description": "Prefer reachable grass and skip inaccessible targets",
+    "params": {"until":3,"max":32}
+  },
+  "shore_sow": {
+    "description": "Plant wheat, pumpkin stems or sugar cane at exact soil positions",
+    "params": {
+      "tiles": null,
+      "crop": "wheat",
+      "hoe": "minecraft:stone_hoe"
+    }
+  },
+  "mine_vein": {
+    "description": "Harvest selected logs, cane, pumpkins, leaves or ore and count drops",
+    "params": {
+      "block": "",
+      "max": 8,
+      "item": "",
+      "tool": "",
+      "radius": 14,
+      "targets": false,
+      "collect": true,
+      "collectOnly": false
+    }
+  },
+  "field_water": {
+    "description": "Fill a bucket or irrigate a contained soil cell",
+    "params": {
+      "action": null,
+      "target": null,
+      "dig": false
+    }
+  },
+  "field_hand": {
+    "description": "Equip a hotbar item or refill an explicitly checked slot",
+    "params": {
+      "item": null,
+      "slot": -1,
+      "expected": false
+    }
+  },
+  "field_ground": {
+    "description": "Rank terrain in loaded columns. Set map=true for rows, step samples the map.",
+    "params": {"origin":null,"radius":5,"step":1,"depth":30,"width":0,"length":0,"maxRise":0,"limit":3,"map":false}
+  },
+  "field_scan": {
+    "description": "Find nearby blocks, inspect points or map a small volume",
+    "params": {
+      "terrain": false,
+      "points": false,
+      "ids": false,
+      "origin": false,
+      "size": false,
+      "radius": 24,
+      "limit": 3
+    }
+  },
+  "open_station": {
+    "description": "Open a chest, barrel or work station by block position",
+    "params": {
+      "x": false,
+      "y": false,
+      "z": false,
+      "block": "",
+      "dimension": "",
+      "radius": 10,
+      "place": false
+    }
+  },
+  "store_items": {
+    "description": "Transfer exact item quantities in an open chest or barrel",
+    "params": {
+      "items": null,
+      "take": false
+    }
+  },
+  "plan_build": {
+    "description": "Preview relative blocks, boxes and protected openings for layered building. Emit absolute play fit details.",
+    "params": {
+      "kind": "structure",
+      "terrain": false,
+      "origin": false,
+      "x": false,
+      "y": false,
+      "z": false,
+      "blocks": [],
+      "boxes": [],
+      "keepClear": [],
+      "details": [],
+      "wall": "",
+      "trim": "",
+      "rows": [],
+      "palette": {},
+      "points": [],
+      "width": 1,
+      "maxFill": 2,
+      "flush": false
+    }
+  }
+}

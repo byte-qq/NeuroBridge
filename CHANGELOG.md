@@ -1,5 +1,103 @@
 # Changelog
 
+## 4.0.0
+
+**Ten raw iron. One new pickaxe. Seven ingots in the chest. One run ID.**
+
+That’s the [iron workshop example](https://github.com/byte-qq/NeuroBridge/blob/v4.0.0/scripts/agent/examples/iron-cycle.json) in NeuroBridge 4.0. The agent gathers ore, returns to the workshop, smelts the batch, walks to the crafting table, makes a pickaxe and stores the rest. If a tree grows over the chest, the agent can inspect the blocked transfer and resume from the same run ID. The pickaxe is already made.
+
+You can watch the whole trip with your mouse free. Press **F8** in the game world to switch between watching and taking control.
+
+### What to download
+
+- **Playing with an agent?** Put `neurobridge-4.0.0-1.20.1-forge.jar` and **Baritone 1.10.x** in your Forge 1.20.1 mods folder. Use Java 17.
+- **Setting up the agent?** Extract `neurobridge-play-4.0.0.zip` and open `SKILL.md`. The kit includes a standalone Node.js CLI, example plans, reusable scripts, a local tool catalog and guides. No npm install is required. The default endpoint is `127.0.0.1:25566`.
+- **Upgrading from 3.0?** Replace the old NeuroBridge JAR. GraalJS Community 23.1.13 is bundled. Keep Rhino only if another mod needs it. Test saved scripts on a copy first. Java interop is disabled. Check the original engine and run ID before resuming older work.
+
+### The full journey from 3.0 to 4.0
+
+All fifteen 3.1 development builds roll into this release. The entries below follow the order in which the features landed.
+
+#### Beta 1 · Give the agent a plan
+
+- Introduced the Node.js CLI, compact replies, single-connection batches and status cursors. Agents can ask what changed, compare saved regions and wait for combinations of game events.
+- Added local Flow plans with checkpoints, pinned waypoints, station visits, walking collection, crafting and goal verification. Recovery checks the outstanding item deficit against the current inventory.
+- Bundled bounded mining, deposit and region scripts. Added explicit aliases and checks for interrupted mining and region edits.
+
+#### Beta 2 · Keep scripts with the profile
+
+- Added a versioned script library with parameters, source inspection, patches and rollback. Bind a script to points or regions in the current world instead of hard-coding coordinates.
+- Added guarded script steps to Flow and local validation of screenshot arguments.
+
+#### Beta 3 · Let long jobs run in the background
+
+- Added asynchronous execution for saved library scripts. Start a named job, watch its exact start time and retrieve its result while the private-world guard remains active.
+
+#### Beta 4 · Turn common jobs into commands
+
+- Added managed gameplay procedures for routes, layered builds, block-state checks, wheat planting and iron production. Builders can check supplies layer by layer and verify hotbar transfers.
+- Added CLI event waits and observation cursors. Packaged the CLI, scripts and reference guides as a standalone agent skill.
+
+#### Beta 5 · Make the next decision easier
+
+- Added a single startup summary, local command help, API lookup and compact output by default. Request selected fields or `--full` when a decision needs more detail.
+- Pinned long waits to the intended script. Station checks distinguish a stale point from an unloaded chunk. Irrigation checks the destination and verifies the water source after switching tools.
+
+#### Beta 6 · Follow a moving target
+
+- Added `/nb hunt` in single-player with a 4–32 block radius, hostile or all-mob selection and a one-minute limit. Baritone follows the chosen entity. Manual input stops the session.
+- Added reusable hunting, ore gathering and field-return routines with an explicit surface checkpoint.
+
+#### Beta 7 · Stop the right job and protect the hotbar
+
+- Scoped travel settings to each library run. Owned mining stops on exit, timeout or exhausted tools. Cancellation can target a specific `startedAtMs`.
+- Verified both stacks during hotbar swaps. Improved tool replacement, approaches to blocked grass and placement against containers.
+
+#### Beta 8 · Build the way back down
+
+- Added foundation and descent checks, selective vegetation clearing, checked refills and a return to ground after high builds.
+- Wheat farming can harvest mature crops and approach missed planting spots from another side.
+
+#### Beta 9 · Check the ground and the air
+
+- Added per-tick air checks in private single-player. The agent can interrupt work to surface, yield to manual controls and verify breathing recovery.
+- Separated horizontal and vertical arrival tolerances, checked dry footing before crafting and added bounded terrain surveys, ranked building sites and optional height maps.
+- Added filtered tool schemas, compact watch summaries and targeted cancellation after failed waits.
+
+#### Beta 10 · Cross the water
+
+- Added `play boat` to launch, board, steer around obstacles and verify a dry landing. Intermediate destinations can remain on the water.
+- Added vehicle state through `mc.player.getVehicle()` and steering checks against the boat’s actual heading.
+
+#### Beta 11 · Change the engine
+
+- Replaced Rhino with bundled GraalJS Community. Added runtime startup checks, warm-up, execution limits and runtime identity for saved work.
+- Moved managed routes and core inventory operations into Java. Strengthened recovery for interrupted stack transfers, crafting, hotbar changes and world re-entry.
+
+#### Beta 12 · Connect land, boats and furnaces
+
+- `play travel` combines walking, a crossing and a verified landing. The boat pilot checks the initial route before boarding. Unknown shorelines can return partial progress.
+- Baritone can choose among up to 16 dry arrival cells. `bstatus path=true` exposes the current path and nearby obstructions.
+- Furnace loading estimates fuel for the recipe batch when the fuel item is supplied without a count. Explicit counts still take precedence.
+
+#### Beta 13 · Run the production line
+
+- Added `play sequence` for up to 32 ordered steps, plus `gather`, `smelt` and `store`. Split furnace loading and collection to do other work while the fuel burns.
+- Record the run UUID before dispatch. Inspect completed steps, remaining work and inventory changes after a disconnect. Reconcile uncertain transfers before trying again.
+- Added a hash-checked local tool catalog. Improved ore selection when a minimum mining height filters the scanner’s first candidates.
+
+#### Beta 14 · Separate the exit from the destination
+
+- Added a two-leg mine return with separate progress for reaching the surface and walking home. An unsafe landing can now suggest a nearby dry tile without changing the requested bounds.
+- Added local `help quick`, `help exit` and `help scan` topics.
+
+#### Beta 15 · Dig out and keep watching
+
+- **Behavior change** — `play exit` now lets Baritone break and place blocks on the first leg. Choose a loaded, dry exit in open terrain away from buildings, farms and fluids. Use `dig=false` for an existing tunnel. The home leg restores protected travel. Existing `goto` plans keep their original behavior.
+- Added free cursor mode. Launch with `-Dneurobridge.freeCursor=true` to keep Minecraft visible without capturing the pointer. Toggle with F8 outside menus. Health reports both the selected mode and actual mouse capture.
+
+[Quick start](https://github.com/byte-qq/NeuroBridge/blob/v4.0.0/README.md) · [Gameplay recipes](https://github.com/byte-qq/NeuroBridge/blob/v4.0.0/docs/gameplay.md) · [Recovery guide](https://github.com/byte-qq/NeuroBridge/blob/v4.0.0/docs/flow.md) · [Script library](https://github.com/byte-qq/NeuroBridge/blob/v4.0.0/docs/script-library.md)
+
 ## 3.0.0
 
 - Add resumable item collection and iron smelting with checkpoint reconciliation after interrupted transfers.

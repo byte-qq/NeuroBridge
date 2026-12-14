@@ -40,6 +40,7 @@ import java.util.concurrent.*;
  * Loopback TCP transport for newline-delimited MCP JSON-RPC.
  */
 public final class McpServer {
+    private static class CatalogDigest { static final String VALUE = ToolCatalog.hash(); }
     private static final String MCP_PROTOCOL_VERSION = "2024-11-05";
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final Gson GSON = new GsonBuilder().disableHtmlEscaping().create();
@@ -117,6 +118,8 @@ public final class McpServer {
         closeListener();
         clientPool = Executors.newCachedThreadPool(r -> {
             Thread thread = new Thread(r, "NeuroBridge-MCP-Client");
+            // Library save/patch validates GraalJS on the client thread before any worker starts.
+            thread.setContextClassLoader(McpServer.class.getClassLoader());
             thread.setDaemon(true);
             return thread;
         });
@@ -242,7 +245,17 @@ public final class McpServer {
                 }
                 case "tools/list" -> {
                     JsonObject r = new JsonObject();
-                    r.add("tools", TOOL_LIST);
+                    if (params.has("names")) {
+                        if (!params.get("names").isJsonArray() || params.getAsJsonArray("names").size() > 32)
+                            return errorJson(id,-32602,"Expected up to 32 tool names");
+                        var selected = new JsonArray();
+                        for (var entry : params.getAsJsonArray("names")) {
+                            int index = entry.isJsonPrimitive() ? TOOL_NAMES.indexOf(entry.getAsString()) : -1;
+                            if (index < 0) return errorJson(id,-32602,"Unknown tool name");
+                            selected.add(TOOL_LIST.get(index));
+                        }
+                        r.add("tools",selected);
+                    } else r.add("tools", TOOL_LIST);
                     JsonObject meta = new JsonObject();
                     meta.addProperty("neurobridge/protocolVersion", MCP_PROTOCOL_VERSION);
                     r.add("_meta", meta);
@@ -298,13 +311,15 @@ public final class McpServer {
             }
             name = ToolCatalog.resolveToolName(name, args);
             switch (name) {
+                case "script/library" -> content.add(text(LibraryRuntime.call(args).toString()));
+                case "procedure/flow" -> content.add(text(GSON.toJson(Flow.call(args))));
                 case "script/eval" -> {
-                    String code = required(args, "code");
+                    String code = AgentLibrary.expand(required(args, "code"));
                     String out = ScriptEngine.get().evalMcpSync(code);
                     content.add(text(out));
                 }
                 case "script/evalAsync" -> {
-                    String code = required(args, "code");
+                    String code = AgentLibrary.expand(required(args, "code"));
                     ScriptEngine.get().startMcpScript(code);
                     JsonObject o = new JsonObject();
                     o.addProperty("started", true);
@@ -312,7 +327,8 @@ public final class McpServer {
                 }
                 case "script/status" -> {
                     boolean fullResult = args.has("fullResult") && args.get("fullResult").getAsBoolean();
-                    content.add(text(GSON.toJson(buildStatusJson(fullResult, args))));
+                    if (fullResult && args.has("since")) throw new IllegalArgumentException("Use fullResult without since");
+                    content.add(text(project("script/status",buildStatusJson(fullResult,args),args)));
                 }
                 case "script/watch" -> {
                     double timeoutSec = args.has("timeoutSeconds") ? args.get("timeoutSeconds").getAsDouble() : 30.0;
@@ -325,12 +341,36 @@ public final class McpServer {
                             watchWarn,
                             watchDmg
                     );
-                    JsonObject o = buildStatusJson(false, args);
-                    o.addProperty("event", ev);
-                    content.add(text(GSON.toJson(o)));
+                    boolean summary = args.has("summary") && args.get("summary").getAsBoolean();
+                    JsonObject o = buildStatusJson(summary && ev.equals("script_finished"), args);
+                    if (summary) {
+                        var state = ScriptEngine.submitToGameThread(() -> {
+                            var p = Minecraft.getInstance().player;
+                            if (p == null) return new JsonObject();
+                            var record = com.neurobridge.control.AirRescue.sample(p);
+                            record.addProperty("hp",StatusNumbers.oneDecimal(p.getHealth()));
+                            var pos = new JsonArray();
+                            pos.add(StatusNumbers.oneDecimal(p.getX()));
+                            pos.add(StatusNumbers.oneDecimal(p.getY()));
+                            pos.add(StatusNumbers.oneDecimal(p.getZ()));
+                            record.add("pos",pos);
+                            return record;
+                        });
+                        o.add("state",state);
+                        if (!o.has("delta")) LibraryRuntime.attachDelta(o);
+                        var telemetry = o.getAsJsonObject("telemetry");
+                        telemetry.keySet().removeIf(k -> !k.equals("warningCursor") && !k.equals("latestWarning"));
+                    }
+                    var delta = deltas.stream(Minecraft.getInstance().level,"script/watch",o,args);
+                    delta.addProperty("event",ev);
+                    delta.add("startedAtMs",o.get("startedAtMs"));
+                    delta.add("running",o.get("running"));
+                    content.add(text(delta.toString()));
                 }
                 case "script/abort" -> {
-                    boolean stopped = ScriptEngine.get().abort();
+                    boolean stopped = args.has("startedAtMs")
+                            ? ScriptEngine.get().abortPinned(args.get("startedAtMs").getAsLong())
+                            : ScriptEngine.get().abort();
                     JsonObject o = new JsonObject();
                     o.addProperty("aborted", stopped);
                     content.add(text(GSON.toJson(o)));
@@ -538,19 +578,14 @@ public final class McpServer {
                                 + ") in config/neurobridge.json, otherwise the MCP eval aborts the path first."
                                 + " Raise the config value, or use script/evalAsync with script/watch for longer routes.");
                     }
-                    // Blocking on purpose: the wait is the tool result, so a caller never has to poll.
-                    String out = ScriptEngine.get().evalMcpSync(
-                            "JSON.stringify((function(){"
-                                    + "if (br.mode() === \"none\") return {ok:false, reason:\"baritone_unavailable\", detail:\"Baritone is not installed\", elapsedMs:0};"
-                                    + "if (!br.gotoNear(" + x + ", " + y + ", " + z + ", " + radius + ")) return {ok:false, reason:\"baritone_not_started\", detail:\"pathing did not start\", elapsedMs:0};"
-                                    + (keepRunning ? "return {ok:true, reason:\"started\", stopped:false};" : "var result = br.waitUntil(" + timeoutSec + ", " + stallSec + "); if (!result.ok) { br.cancel(); result.stopped = br.isIdle(); } return result;")
-                                    + "})())");
-                    content.add(text(out));
+                    content.add(text(ScriptEngine.get().action("baritone.goto", () ->
+                            RouteProcedure.direct(x,y,z,radius,timeoutSec,stallSec,keepRunning)).toString()));
                 }
                 case "baritone/status" -> {
                     JsonObject status = BaritoneBridge.buildStatusReport();
+                    if (args.has("path") && args.get("path").getAsBoolean()) status.add("path", BaritoneBridge.pathReport());
                     status.addProperty("etaSeconds", StatusNumbers.oneDecimal(status.get("etaSeconds").getAsDouble()));
-                    content.add(text(GSON.toJson(status)));
+                    content.add(text(project("baritone/status",status,args)));
                 }
                 case "baritone/stop" -> {
                     JsonObject report = BaritoneBridge.runCommandReport("stop");
@@ -637,9 +672,11 @@ public final class McpServer {
                 case "inv/furnaceLoad" -> {
                     String inputJson = GSON.toJson(requiredString(args, "input"));
                     int count = args.has("count") ? positiveCount(args) : 1;
+                    if (args.has("fuelCount") && !args.has("fuel")) throw new IllegalArgumentException("Expected fuel");
+                    String extra = args.has("fuelCount") ? ", " + positiveInteger(args,"fuelCount",64) : "";
                     String fuelJs = args.has("fuel") ? GSON.toJson(requiredString(args, "fuel")) : "null";
                     content.add(text(ScriptEngine.get().evalMcpSync(
-                            "JSON.stringify(mc.inv.furnaceLoad(" + inputJson + ", " + count + ", " + fuelJs + "))")));
+                            "JSON.stringify(mc.inv.furnaceLoad(" + inputJson + ", " + count + ", " + fuelJs + extra + "))")));
                 }
                 case "inv/furnaceTake" -> content.add(text(
                         ScriptEngine.get().evalMcpSync("JSON.stringify(mc.inv.furnaceTake())")));
@@ -662,7 +699,7 @@ public final class McpServer {
                 }
                 case "player/lookForward" -> content.add(text(
                         ScriptEngine.get().evalMcpSync("JSON.stringify(mc.player.lookForward())")));
-                case "combat/status" -> content.add(text(GSON.toJson(CombatGuard.get().statusJson(true))));
+                case "combat/status" -> content.add(text(project("combat/status",CombatGuard.get().statusJson(true),args)));
                 case "combat/on", "combat/off", "combat/advisory" -> {
                     NeuroConfig config = NeuroConfig.get();
                     config.combatMode = name.equals("combat/on") ? "auto" : name.substring("combat/".length());
@@ -716,8 +753,10 @@ public final class McpServer {
             o.addProperty("lastResultTruncated", true);
         }
         o.addProperty("lastError", eng.getLastError());
+        if (eng.lastTarget() != null) o.add("target",GSON.toJsonTree(eng.lastTarget()));
         o.addProperty("startedAtMs", eng.getStartedAtMs());
         o.addProperty("finishedAtMs", eng.getFinishedAtMs());
+        if (fullResult) LibraryRuntime.attachDelta(o);
         String warningAfter = LocalWorldMemory.field(args, "warningAfter", 64, false);
         boolean compactTelemetry = warningAfter != null || (args.has("compactTelemetry")
                 && args.get("compactTelemetry").getAsBoolean());
@@ -741,11 +780,19 @@ public final class McpServer {
         return o;
     }
 
+    private String project(String stream, JsonObject data, JsonObject args) {
+        if (!args.has("since")) return GSON.toJson(data);
+        return deltas.stream(Minecraft.getInstance().level,stream,data,args).toString();
+    }
+
+    private final StatusDelta deltas = new StatusDelta();
+
     private String buildStatusJsonWithChat(JsonObject args) {
         return ScriptEngine.submitToGameThread(() -> {
             JsonObject status = WorldApi.agentStatusForMcp(() -> CombatGuard.get().lineJson());
             status.add("chat", GSON.toJsonTree(ChatInbox.get().summary(args)));
-            return GSON.toJson(status);
+            // JsonElement.toString preserves explicit nulls for removed fields.
+            return deltas.project(Minecraft.getInstance().level, status, args).toString();
         });
     }
 
@@ -760,18 +807,23 @@ public final class McpServer {
             h.addProperty("screen", mc.screen != null ? mc.screen.getClass().getSimpleName() : "none");
             h.addProperty("screenPaused", mc.screen != null && mc.screen.isPauseScreen());
             h.addProperty("windowFocused", mc.isWindowActive());
+            h.addProperty("freeCursor", com.neurobridge.NeuroBridgeMod.freeCursor());
+            h.addProperty("mouseGrabbed", mc.mouseHandler.isMouseGrabbed());
             h.addProperty("clientTicks", ScriptEngine.get().getClientTicks());
             h.add("combat", CombatGuard.get().summaryJson());
             h.addProperty("baritoneNative", BaritoneBridge.isNativeAvailable());
+            h.addProperty("catalogHash", CatalogDigest.VALUE);
             h.addProperty("baritoneAvailable", BaritoneBridge.isAnyAvailable());
             h.addProperty("scriptRunning", ScriptEngine.get().isRunning());
+            LibraryRuntime.describeRuntime(h);
             h.add("chat", GSON.toJsonTree(ChatInbox.get().summary(args)));
             if (mc.player != null && mc.level != null) {
+                h.add("breath",com.neurobridge.control.AirRescue.sample(mc.player));
                 h.addProperty("hp", StatusNumbers.oneDecimal(mc.player.getHealth()));
                 h.addProperty("isDay", DayCycle.isDay(mc.level.getDayTime()));
                 h.addProperty("dayTime", mc.level.getDayTime() % 24000L);
             }
-            return GSON.toJson(h);
+            return project("health",h,args);
         });
     }
 

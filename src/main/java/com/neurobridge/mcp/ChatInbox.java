@@ -36,6 +36,8 @@ public final class ChatInbox {
         messages.addLast(shorten(message, MAX_TEXT));
     }
 
+    synchronized String cursorId() { return id(sequence); }
+
     public synchronized void clear() {
         messages.clear();
         session = UUID.randomUUID();

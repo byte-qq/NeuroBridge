@@ -1,12 +1,12 @@
-# NeuroBridge
+# NeuroBridge 4.0
 
-Client-side Minecraft automation for Forge 1.20.1, designed for AI agents to inspect and control the game through MCP. It also supports Rhino JavaScript, and its navigation runs on Baritone.
+Client-side Minecraft automation for Forge 1.20.1, designed for AI agents to inspect and control the game through MCP. It bundles GraalJS Community 23.1.13, and its navigation runs on Baritone.
 
 Created by **byte-qq**, **Gemini** & **OpenAI Codex** · MIT License
 
 ## Install
 
-Put the NeuroBridge JAR, Rhino and Baritone in your instance’s `mods/` folder. Rhino must be the 1.20.1 build; the exact version this mod is compiled against is pinned as `deps.rhino` in `gradle.properties`. Baritone 1.10.x is required, not optional: it is the navigation engine behind `mine`, `build`, `farm`, `explore` and `follow`, and the safe routeing the rest of the mod leans on. A missing install is logged at startup, and `health` already reports `baritoneAvailable: false` instead of failing every navigation call one by one. The MCP server starts on `127.0.0.1:25566` and uses newline-delimited JSON-RPC over TCP.
+Put NeuroBridge and Baritone in your instance’s mods folder. NeuroBridge no longer needs Rhino. Keep it if another mod requires it. Baritone 1.10.x is required, not optional: it is the navigation engine behind `mine`, `build`, `farm`, `explore` and `follow`, and the safe routeing the rest of the mod leans on. A missing install is logged at startup, and `health` already reports `baritoneAvailable: false` instead of failing every navigation call one by one. The MCP server starts on `127.0.0.1:25566` and uses newline-delimited JSON-RPC over TCP.
 
 > The listener carries MCP JSON-RPC messages over a raw TCP socket, which is not one of the two standard MCP transports (stdio and Streamable HTTP). A desktop MCP client cannot connect to it directly; it needs a small stdio↔TCP bridge. The supported interface for now is the MCP methods themselves: `initialize`, `ping`, `tools/list`, `tools/call`.
 
@@ -111,6 +111,26 @@ Read the task first, look up the whole materials list with `items`, then resume 
 If a storage match has `fresh: false`, verify the amount after opening the container. An empty search covers only indexed containers. `unverified` counts indexed containers that could not be refreshed, and `more` counts matches omitted for a given item. Both search forms accept a per-item `limit` of 1–5. A scan frees slots for containers confirmed missing in the scan area and preserves entries in unloaded chunks. It reports `unloadedChunks` and sets `full` if a scan or index limit prevented registration. The index holds up to 2,048 containers. Double chests count once, and each MineColonies rack block is indexed separately. Unopened loot tables are left untouched.
 
 
+### NeuroBridge 4.0
+
+Send a [sequence](docs/gameplay.md#sequence) to gather, smelt, craft and store supplies. Use `play exit` with an open surface point away from buildings. It permits excavation up to that point and then walks home without terrain edits. Use `dig=false` to stay on an existing path.
+
+Press **F8** in the world to toggle mouse capture. Start with `-Dneurobridge.freeCursor=true` to watch automation with the pointer free. Turn off pause on focus loss for background play.
+
+Upgrading from 3.0? Test your saved scripts with the bundled GraalJS runtime on a copy of the world first. Java interop is disabled.
+
+[Gameplay procedures](docs/gameplay.md) cover protected routes, layered builds with checked hotbar transfers, block-state audits, wheat planting and an iron-to-craft run. The CLI can also wait for events, keep status cursors and track task progress.
+
+`gradlew playSkill` assembles a standalone gameplay skill in `build/skills/neurobridge-play`. The normal build also assembles it. This leaves installed skills and Minecraft instances untouched. Both CLIs default to loopback port 25566.
+
+### Scripts and checkpoints
+
+[Save and reuse parameterized scripts](docs/script-library.md), bind world points and regions, patch or roll back revisions, run them in the background with `run-async '@NAME'`, and chain synchronous steps with Flow.
+
+Download the agent ZIP from the release, extract it, and start with `SKILL.md`.
+
+Use [local flows](docs/flow.md) to visit a waypoint, collect supplies, craft and verify goals in a single request. The guide covers recovery by UUID, status deltas and a measured collection example. The [agent CLI](docs/agent-cli.md) also supports bounded waits for scripts, fishing and smelting.
+
 ### NeuroBridge 3.0
 
 - `storage` with `action: "find", compact: true` groups ranked matches by container after applying the per-item limit. Each entry has dimension, position, freshness and counts. `more` lists omitted matches per item. `missingFromIndex` and `unknownItems` are distinct.
@@ -132,48 +152,6 @@ After an interruption, call `reconcile` with the same `runId`. It checks server 
 Use `procedure/collect` in a private single-player world. Pass `action: "start"`, a UUID `runId`, and an ordered `steps` array. Each step contains an exact item ID in `item`, a positive `count`, and a chest or barrel `source` with integer `x`, `y`, and `z`. All sources must be loaded and reachable as the procedure runs. Specify a separate step for each item and source.
 
 Call `advance` with the same run ID to collect, optionally setting `maxTransfers` from 1 to 32. The `collected` and `remaining` arrays follow the order of the requested steps. A blocked source or full inventory preserves progress. After resolving the cause, call `advance` again. If a transfer is interrupted, `reconcile` checks the saved intent against the player and source inventories. Matching changes are recorded, unchanged counts permit a retry, and conflicting counts retain `needs_check`. Do not change the affected item counts until recovery is complete. Minecraft's world saves and the procedure file are independent.
-
-#### Measuring task cost
-
-Pass line-delimited JSON to `node scripts/mcp-task-cost.mjs path/to/trace.jsonl`. A call has `kind: "call"`, `task`, `run`, `reason` and optional `textChars`, `images`, and measured `tokens`. Mark the final verified result with `kind: "result"`, `task`, `run`, and boolean `ok`. Use the same task label and a distinct run ID for each attempt. The report includes failed and unfinished attempts in task cost and reports categories such as waiting, verification and recovery separately. Missing token measurements leave tokens per success unset.
-
-Task and storage memory are for private single-player worlds and persist as `neurobridge-task.json` and `neurobridge-storage.json` in the world save. Task text limits are 160 characters for `goal`, 320 each for `done` and `next`, and 64 for `checkpoint`. Storage and open-container calls use exact item IDs. Bare IDs resolve in the `minecraft` namespace. The `container/countItem` and `container/takeItem` tools support chests and barrels. Pass a positive integer to `container/takeItem`.
-
-To resume in a new agent session, load the same world and call `world/checkpoints`. Each entry contains `name`, `dimension`, `x`, `y`, `z`, and an optional `note`. Match the entry's dimension to the top-level `dimension` before passing its coordinates to `baritone/goto`. Names are case-sensitive and unique within a world, including across dimensions. Saving the same name replaces the point and its note. Names are limited to 64 characters and notes to 240.
-
-Checkpoints persist across Minecraft restarts. Single-player checkpoints live in `neurobridge-checkpoints.json` inside the save folder. Multiplayer checkpoints live on the client under `config/neurobridge-checkpoints/` and use the server host and port. Reconnect through the same address to see those points. A server that hosts multiple worlds at one address shares the checkpoint list. Realms has no checkpoint storage in this version.
-
-`script/status` returns `lastResult` cut to 400 characters: `lastResultTruncated` and `lastResultLength` say so, and `fullResult: true` returns it whole. Polling a script that logs a large object is otherwise the most expensive read in the toolset.
-
-| MCP tool | Arguments | Example arguments |
-| --- | --- | --- |
-| `combat` | `mode`: `on` (auto), `off`, `advisory`. | `{"mode":"advisory"}` |
-| `baritone/control` | `action`: `stop`, `pause`, `resume`. | `{"action":"pause"}` |
-| `simulate` | `action`: `click`, `mouseDrag`, `scroll`, `pressKey`, `hotkey`, `typeText`, `pasteText`. See below for action arguments. | `{"action":"click","x":320,"y":240}` |
-| `gui` | `action`: `openInventory`, `close`, `enumerateWidgets`, `clickButton`, `selectListItem`. `enumerateWidgets` accepts `compact` (default false), `clickButton` takes `target` (text/class substring), and `selectListItem` takes `text` (entry substring). | `{"action":"enumerateWidgets","compact":true}` |
-
-For `simulate`, `click` takes `x`, `y`, and optional `button`. `mouseDrag` takes `xStart`, `yStart`, `xEnd`, `yEnd`, and optional `button` (`left`, `right`, `middle`, default `left`). Mouse coordinates are framebuffer pixels. `scroll` takes `clicks` and optional `x`, `y` (default 500 each). `pressKey` takes `key` and optional `holdSeconds`. `hotkey` takes comma-separated `keys`. `typeText` and `pasteText` take `text` and optional `pressEnter`.
-
-In MCP snapshots, `hostile` lists up to five nearest mobs within 16 blocks. `more` counts the other hostiles when present. `passive` groups mobs by ID with `count` and `nearest` distance in blocks. Empty arrays are omitted. Mob and inventory IDs omit the `minecraft:` namespace. Modded IDs retain their namespaces. Station positions are exact block coordinates. The JS method `mc.world.getSnapshot()` keeps its original shape and precision.
-
-  - **Read-fail policy (`mc.world` / `mc.inv`):** missing worlds or chunks and unknown block/tag IDs return `{ok:false, reason, detail}` rather than an invented value; see [Result objects](#result-objects).
-  - `mc.world.findBlocks()`, `findBlocksByTag()`, `findBeds()`, and `findContainers()` return `{blocks, truncated, effectiveRadius, radiusTruncated, scanLimitHit, unloadedChunks}`.
-- `mc.inv` separates **player Inventory indices (`0..40`: `0..8` hotbar, `9..35` main, `36..39` armor, `40` offhand)** from **open AbstractContainerMenu indices (`0..N`)**:
-  - `mc.inv.findSlot(query)` and `mc.inv.findSlots(query)` return `{inv, menu, container: "player"}` (or `null` / `[]`). Legacy numeric lookups remain available via `mc.inv.findSlotIndex(query)` and `mc.inv.findSlotsIndices(query)`.
-  - Item stack objects from `mc.inv` expose `damage`, `maxDamage`, and `durabilityLeft` (replacing the misnamed `durability` / `maxDurability` fields).
-  - Convert between spaces with `mc.inv.toMenuSlot(invSlot)` and `mc.inv.toInventorySlot(menuSlot)`. `mc.inv.getContainerSize()` counts only external container slots; `mc.inv.getMenuSize()` returns all slots in the active menu.
-  - Menu actions (`clickMenuSlot`, `moveMenuSlot`, `swapSlots`, `quickMove`, `dropSlot`, and aliases `clickSlot`, `moveSlot`, `moveItem`) reject bare numeric arguments with a programming error so a player inventory index can never silently click a chest or crafting slot — pass a slot object from `findSlot()` / `getContainerItem()` or `{menu: index}` (e.g. `{menu: mc.inv.toMenuSlot(12)}`).
-  - Mutating contract actions return `{ok, reason, ...}` using the codes listed in [Result objects](#result-objects):
-    - `mc.inv.refillSlot(slot, item?)` returns `{ok, reason, slot, id?, count?, detail?}` after verifying the slot updated.
-    - `mc.inv.craftGrid(recipe, repeat?)` (and `craft`) returns `{ok, reason, crafted, detail?}`.
-    - `mc.inv.depositItem()`, `mc.inv.withdrawItem()`, and `mc.inv.storeAllExcept()` return `{ok, moved, reason, detail?}`. Use `mc.inv.dropCarried()` instead of slot `-999`.
-- In creative mode, `mc.inv.creativeGive(id, count?, slot?)` sets up to `count` items in a slot. With no slot, it uses the first matching stack in the hotbar or main inventory, or the first empty slot if there is no match. `mc.inv.creativeClear(slot?)` clears one slot or the entire inventory. Player slot indices start at 0. `mc.gui.creativeSearch(query)` searches the open creative picker by name or registry ID.
-- JS exposes `mc.gui.screenshotBase64(maxWidth?, grid?)` for local capture. MCP tool `gui/screenshot` returns the image as a standard MCP `image` content block, plus a text block with image dimensions, source dimensions and horizontal `scale = sourceWidth / width`; pass `format: "base64"` for the pre-2.1.2 single JSON block, or `format: "jpeg"` for a smaller payload. The image is the whole screen scaled to fit `maxWidth` × `maxHeight` (defaults 640 × 360, ranges 1–1920 and 1–1080) with the aspect ratio kept. A model pays for pixels, not bytes: 640×360 costs about a quarter of 960×540, and JPEG changes nothing in context. Pass `grid: false` to hide the grid. Grid labels are framebuffer coordinates. For clicks, map image coordinates using `floor((x + 0.5) * inputWidth / width)` and `floor((y + 0.5) * inputHeight / height)`.
-- Click, drag, and scroll use framebuffer pixels. Widget bounds include GUI coordinates (`guiX`, `guiY`, `width`, `height`) and framebuffer coordinates (`pxX`, `pxY`, `pxWidth`, `pxHeight`). Legacy `x` and `y` are GUI coordinates. In JS, `mc.gui.clickElement(index, button?)` clicks an entry from the current `mc.gui.getElements()` list.
-- Each script starts in a fresh Rhino scope. MCP `script/eval` uses `mcpEvalTimeoutSeconds` (default 120) from `config/neurobridge.json` and automatically aborts the run on timeout.
-- Only one script runs at a time, and a second call does not queue. It returns `{ok: false, reason: "engine_busy", running: {source, script, startedAtMs, elapsedMs, progress}, hint}`. Retry only after re-reading the world: a plan made before the previous script finished is usually stale, which is why the engine refuses instead of deferring it.
-
-To let an agent keep working while you switch to chat or another app, press **F3 + P** in Minecraft until the game reports that pause on lost focus is disabled. Minecraft saves this option per instance. Explicitly opening the pause menu can still pause a single-player world.
 
 ### Optional Xaero World Map support
 

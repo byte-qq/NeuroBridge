@@ -7,11 +7,7 @@ import com.mojang.logging.LogUtils;
 import com.neurobridge.mcp.XaeroAreaSearch;
 import com.neurobridge.mcp.XaeroMapTools;
 import com.neurobridge.script.ScriptEngine;
-import dev.latvian.mods.rhino.Context;
-import dev.latvian.mods.rhino.Function;
-import dev.latvian.mods.rhino.NativeArray;
-import dev.latvian.mods.rhino.Scriptable;
-import dev.latvian.mods.rhino.Undefined;
+import com.neurobridge.script.ScriptUndefined;
 import org.slf4j.Logger;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
@@ -46,7 +42,6 @@ import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
@@ -70,18 +65,52 @@ public final class WorldApi {
     private static final long MAX_SCAN_BLOCKS = 300_000L;
     private static final long MAX_BOX_VOLUME = 100_000L;
 
-    public static final List<String> FUNCTIONS = Arrays.asList(
-            "getBlock", "getBlockInfo", "getBlockState", "isBlock", "isBlockByTag",
-            "findBlocks", "findBlocksByTag", "findBlocksInBox", "findBeds", "findContainers",
-            "isSafeStand",
-            "rayTrace", "raycast360", "facingBlock", "facingEntity", "mapLayers", "findMapSpots",
-            "getNearbyEntities", "getNearbyPlayers", "getHostileMobs", "getDroppedItems",
-            "getDayTime", "getGameTime", "isDay", "isNight", "isSleepTime", "getTimePhase",
-            "isRaining", "isThundering", "getDimension", "getBiome", "getBiomeAt",
-            "getLightLevel", "getDifficulty", "getSnapshot"
-    );
 
     private WorldApi() {}
+
+    public static String scanTerrain(Object[] args) {
+        if (args.length != 1 || !(args[0] instanceof CharSequence options)) {
+            throw new ApiFailure("invalid_argument", "Pass terrain settings as a JSON string");
+        }
+        return TerrainWorld.scan(TerrainScan.parse(options.toString()));
+    }
+
+    private static final Map<Object,String> REGION_SESSIONS = new java.util.WeakHashMap<>();
+
+    public static String regionSnapshot(Object[] args) {
+        boolean withIds = args.length == 7 && Boolean.TRUE.equals(args[6]);
+        if (args.length != 6 && !withIds) throw new IllegalArgumentException("Expected 6 coordinates and optional true");
+        int[] r = new int[6];
+        long size = 1;
+        for (int i=0;i<6;i++) {
+            if (!(args[i] instanceof Number n) || n.doubleValue()!=n.intValue() ||
+                    Math.abs(n.doubleValue()) > 30000000) throw new IllegalArgumentException("Invalid coordinate");
+            r[i]=n.intValue();
+            if (i>=3) {
+                size *= r[i]-r[i-3]+1;
+                if (size<1 || size>512) throw new IllegalArgumentException("Expected 1-512 ordered cells");
+            }
+        }
+        return ScriptEngine.submitToGameThread(() -> {
+            requirePlayerWorld();
+            JsonObject snapshot = new JsonObject();
+            snapshot.addProperty("session",REGION_SESSIONS.computeIfAbsent(MC.level,k -> java.util.UUID.randomUUID().toString()));
+            snapshot.addProperty("dimension",MC.level.dimension().location().toString());
+            snapshot.add("region",GSON.toJsonTree(r));
+            JsonArray states = new JsonArray(), ids = new JsonArray();
+            for (int x=r[0];x<=r[3];x++) for (int y=r[1];y<=r[4];y++) for (int z=r[2];z<=r[5];z++) {
+                requireLoadedChunk(x,y,z);
+                BlockPos pos = new BlockPos(x,y,z);
+                if (MC.level.isOutsideBuildHeight(pos)) throw new ApiFailure("out_of_bounds","Outside build height");
+                BlockState state = MC.level.getBlockState(pos);
+                states.add(state.toString());
+                if (withIds) ids.add(blockId(state.getBlock()));
+            }
+            snapshot.add("states",states);
+            if (withIds) snapshot.add("ids",ids);
+            return GSON.toJson(snapshot);
+        });
+    }
 
     static String blockId(Block block) {
         ResourceLocation key = BuiltInRegistries.BLOCK.getKey(block);
@@ -140,7 +169,7 @@ public final class WorldApi {
         return tag;
     }
 
-    public static String getBlock(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static String getBlock(Object[] args) {
         int x = ((Number) args[0]).intValue();
         int y = ((Number) args[1]).intValue();
         int z = ((Number) args[2]).intValue();
@@ -150,49 +179,44 @@ public final class WorldApi {
         });
     }
 
-    public static Scriptable getBlockInfo(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static JsonObject getBlockInfo(Object[] args) {
         int x = ((Number) args[0]).intValue();
         int y = ((Number) args[1]).intValue();
         int z = ((Number) args[2]).intValue();
         return ScriptEngine.submitToGameThread(() -> {
             requireLoadedChunk(x, y, z);
-            Scriptable obj = cx.newObject(thisObj);
+            JsonObject obj = new JsonObject();
             BlockPos pos = new BlockPos(x, y, z);
             BlockState st = MC.level.getBlockState(pos);
-            obj.put(cx, "id", obj, blockId(st.getBlock()));
-            obj.put(cx, "air", obj, st.isAir());
-            obj.put(cx, "liquid", obj, st.liquid());
-            obj.put(cx, "solid", obj, st.isSolid());
-            obj.put(cx, "replaceable", obj, st.canBeReplaced());
-            obj.put(cx, "hardness", obj, st.getDestroySpeed(MC.level, pos));
-            Scriptable props = cx.newObject(thisObj);
+            obj.addProperty("id", blockId(st.getBlock()));
+            obj.addProperty("air", st.isAir());
+            obj.addProperty("liquid", st.liquid());
+            obj.addProperty("solid", st.isSolid());
+            obj.addProperty("replaceable", st.canBeReplaced());
+            obj.addProperty("hardness", st.getDestroySpeed(MC.level, pos));
+            obj.addProperty("blockEntity", st.hasBlockEntity());
+            JsonObject props = new JsonObject();
             for (Property<?> prop : st.getProperties()) {
-                props.put(cx, prop.getName(), props, st.getValue(prop).toString());
+                props.addProperty(prop.getName(), st.getValue(prop).toString());
             }
-            obj.put(cx, "properties", obj, props);
+            obj.add("properties", props);
             return obj;
         });
     }
 
-    public static Scriptable getBlockState(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        return getBlockInfo(cx, thisObj, args, funObj);
-    }
-
-    public static boolean isBlock(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static boolean isBlock(String rawExpected, Object[] args) {
         int x = ((Number) args[0]).intValue();
         int y = ((Number) args[1]).intValue();
         int z = ((Number) args[2]).intValue();
-        String rawExpected = cx.toString(args[3]);
         Block expectedBlock = resolveRegisteredBlock(rawExpected);
         String expectedId = blockId(expectedBlock);
-        return getBlock(cx, thisObj, new Object[]{x, y, z}, funObj).equals(expectedId);
+        return getBlock(new Object[]{x, y, z}).equals(expectedId);
     }
 
-    public static boolean isBlockByTag(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static boolean isBlockByTag(String rawTag, Object[] args) {
         int x = ((Number) args[0]).intValue();
         int y = ((Number) args[1]).intValue();
         int z = ((Number) args[2]).intValue();
-        String rawTag = cx.toString(args[3]);
         return ScriptEngine.submitToGameThread(() -> {
             requireLoadedChunk(x, y, z);
             TagKey<Block> tag = resolveBlockTag(rawTag);
@@ -330,30 +354,29 @@ public final class WorldApi {
         }
     }
 
-    private static NativeArray toJsBlockList(Context cx, Scriptable scope, List<BlockPos> list, boolean includeId) {
-        NativeArray arr = (NativeArray) cx.newArray(scope, 0);
-        int idx = 0;
+    private static JsonArray blockList(List<BlockPos> list, boolean includeId) {
+        JsonArray arr = new JsonArray();
         for (BlockPos pos : list) {
-            Scriptable p = cx.newObject(scope);
-            p.put(cx, "x", p, pos.getX());
-            p.put(cx, "y", p, pos.getY());
-            p.put(cx, "z", p, pos.getZ());
+            JsonObject p = new JsonObject();
+            p.addProperty("x", pos.getX());
+            p.addProperty("y", pos.getY());
+            p.addProperty("z", pos.getZ());
             if (includeId && MC.level != null) {
-                p.put(cx, "id", p, blockId(MC.level.getBlockState(pos).getBlock()));
+                p.addProperty("id", blockId(MC.level.getBlockState(pos).getBlock()));
             }
-            arr.put(cx, idx++, arr, p);
+            arr.add(p);
         }
         return arr;
     }
 
-    private static Scriptable toJsSearchResult(Context cx, Scriptable scope, BlockSearchOutcome outcome, boolean includeId) {
-        Scriptable res = cx.newObject(scope);
-        res.put(cx, "blocks", res, toJsBlockList(cx, scope, outcome.blocks(), includeId));
-        res.put(cx, "truncated", res, outcome.truncated());
-        res.put(cx, "effectiveRadius", res, outcome.effectiveRadius());
-        res.put(cx, "radiusTruncated", res, outcome.radiusTruncated());
-        res.put(cx, "scanLimitHit", res, outcome.scanLimitHit());
-        res.put(cx, "unloadedChunks", res, outcome.unloadedChunks());
+    private static JsonObject searchResult(BlockSearchOutcome outcome, boolean includeId) {
+        JsonObject res = new JsonObject();
+        res.add("blocks", blockList(outcome.blocks(), includeId));
+        res.addProperty("truncated", outcome.truncated());
+        res.addProperty("effectiveRadius", outcome.effectiveRadius());
+        res.addProperty("radiusTruncated", outcome.radiusTruncated());
+        res.addProperty("scanLimitHit", outcome.scanLimitHit());
+        res.addProperty("unloadedChunks", outcome.unloadedChunks());
         return res;
     }
 
@@ -362,21 +385,17 @@ public final class WorldApi {
      * Returns an error result for an unknown block id or missing world.
      * Returns {@code {blocks, truncated, effectiveRadius, radiusTruncated, scanLimitHit, unloadedChunks}}.
      */
-    public static Scriptable findBlocks(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        List<String> rawIds = new ArrayList<>();
-        if (args[0] instanceof NativeArray array) {
-            for (int i = 0; i < array.getLength(); i++) rawIds.add(cx.toString(array.get(i, cx)));
-        } else rawIds.add(cx.toString(args[0]));
+    public static JsonObject findBlocks(List<String> rawIds, Object[] args) {
         List<String> ids = BlockIds.parse(rawIds);
         if (ids.isEmpty()) throw new ApiFailure("invalid_argument", "Expected a block id");
-        List<Block> blocks = ids.stream().map(WorldApi::resolveRegisteredBlock).toList();
         int radius = args.length > 1 ? ((Number) args[1]).intValue() : 16;
         int maxCount = args.length > 2 ? ((Number) args[2]).intValue() : 2000;
 
         return ScriptEngine.submitToGameThread(() -> {
             requirePlayerWorld();
+            List<Block> blocks = ids.stream().map(WorldApi::resolveRegisteredBlock).toList();
             BlockSearchOutcome outcome = findMatchingBlocks(st -> blocks.contains(st.getBlock()), radius, maxCount);
-            return toJsSearchResult(cx, thisObj, outcome, false);
+            return searchResult(outcome, false);
         });
     }
 
@@ -385,8 +404,7 @@ public final class WorldApi {
      * Returns an error result for an unknown/invalid tag or missing world.
      * Returns {@code {blocks, truncated, effectiveRadius, radiusTruncated, scanLimitHit, unloadedChunks}}.
      */
-    public static Scriptable findBlocksByTag(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        String rawTag = cx.toString(args[0]);
+    public static JsonObject findBlocksByTag(String rawTag, Object[] args) {
         int radius = args.length > 1 ? ((Number) args[1]).intValue() : 16;
         int maxCount = args.length > 2 ? ((Number) args[2]).intValue() : 2000;
 
@@ -394,7 +412,7 @@ public final class WorldApi {
             requirePlayerWorld();
             TagKey<Block> tag = resolveBlockTag(rawTag);
             BlockSearchOutcome outcome = findMatchingBlocks(st -> st.is(tag), radius, maxCount);
-            return toJsSearchResult(cx, thisObj, outcome, false);
+            return searchResult(outcome, false);
         });
     }
 
@@ -402,13 +420,13 @@ public final class WorldApi {
      * Finds bed blocks within {@code radius} (clamped to {@value #MAX_RADIUS}).
      * Returns {@code {blocks, truncated, effectiveRadius, radiusTruncated, scanLimitHit, unloadedChunks}}.
      */
-    public static Scriptable findBeds(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static JsonObject findBeds(Object[] args) {
         int radius = args.length > 0 ? ((Number) args[0]).intValue() : 32;
         int maxCount = args.length > 1 ? ((Number) args[1]).intValue() : 20;
         return ScriptEngine.submitToGameThread(() -> {
             requirePlayerWorld();
             BlockSearchOutcome outcome = findMatchingBlocks(st -> st.getBlock() instanceof BedBlock, radius, maxCount);
-            return toJsSearchResult(cx, thisObj, outcome, true);
+            return searchResult(outcome, true);
         });
     }
 
@@ -416,7 +434,7 @@ public final class WorldApi {
      * Finds container/workstation blocks within {@code radius} (clamped to {@value #MAX_RADIUS}).
      * Returns {@code {blocks, truncated, effectiveRadius, radiusTruncated, scanLimitHit, unloadedChunks}}.
      */
-    public static Scriptable findContainers(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static JsonObject findContainers(Object[] args) {
         int radius = args.length > 0 ? ((Number) args[0]).intValue() : 24;
         int maxCount = args.length > 1 ? ((Number) args[1]).intValue() : 50;
         return ScriptEngine.submitToGameThread(() -> {
@@ -426,11 +444,11 @@ public final class WorldApi {
                 return b instanceof ChestBlock || b instanceof BarrelBlock || b instanceof ShulkerBoxBlock
                         || b instanceof AbstractFurnaceBlock || b instanceof CraftingTableBlock;
             }, radius, maxCount);
-            return toJsSearchResult(cx, thisObj, outcome, true);
+            return searchResult(outcome, true);
         });
     }
 
-    public static boolean isSafeStand(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static boolean isSafeStand(Object[] args) {
         int x = ((Number) args[0]).intValue();
         int y = ((Number) args[1]).intValue();
         int z = ((Number) args[2]).intValue();
@@ -448,8 +466,7 @@ public final class WorldApi {
         });
     }
 
-    public static Scriptable findBlocksInBox(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        String rawId = cx.toString(args[0]);
+    public static JsonArray findBlocksInBox(String rawId, Object[] args) {
         Block block = resolveRegisteredBlock(rawId);
         int x1 = Math.min(((Number) args[1]).intValue(), ((Number) args[4]).intValue());
         int y1 = Math.min(((Number) args[2]).intValue(), ((Number) args[5]).intValue());
@@ -471,11 +488,11 @@ public final class WorldApi {
 
         return ScriptEngine.submitToGameThread(() -> {
             requireWorld();
-            if (maxCount <= 0) return (NativeArray) cx.newArray(thisObj, 0);
+            if (maxCount <= 0) return new JsonArray();
 
             int clampedY1 = Math.max(MC.level.getMinBuildHeight(), y1);
             int clampedY2 = Math.min(MC.level.getMaxBuildHeight() - 1, y2);
-            if (clampedY1 > clampedY2) return (NativeArray) cx.newArray(thisObj, 0);
+            if (clampedY1 > clampedY2) return new JsonArray();
 
             Predicate<BlockState> predicate = st -> st.is(block);
             boolean matchAir = predicate.test(Blocks.AIR.defaultBlockState());
@@ -526,85 +543,83 @@ public final class WorldApi {
             if (unloadedChunks > 0) {
                 LOGGER.debug("findBlocksInBox skipped {} unloaded chunk(s)", unloadedChunks);
             }
-            return toJsBlockList(cx, thisObj, found, false);
+            return blockList(found, false);
         });
     }
 
-    public static Scriptable mapLayers(Context cx, Scriptable scope, Object[] args, Function fn) {
+    public static com.google.gson.JsonElement mapLayers(Object[] args) {
         if (args.length < 2) throw new ApiFailure("invalid_argument", "Expected x and z");
         int x = mapInteger(args[0], "x", 30_000_000);
         int z = mapInteger(args[1], "z", 30_000_000);
-        Integer caveTopY = args.length > 2 && args[2] != null && !Undefined.isUndefined(args[2])
+        Integer caveTopY = args.length > 2 && args[2] != null && args[2] != ScriptUndefined.VALUE
                 ? mapInteger(args[2], "caveTopY", Integer.MAX_VALUE) : null;
-        return (Scriptable) ApiRead.toJs(cx, scope, GSON.toJsonTree(XaeroMapTools.column(x, z, caveTopY)));
+        return GSON.toJsonTree(XaeroMapTools.column(x, z, caveTopY));
     }
 
-    public static Scriptable findMapSpots(Context cx, Scriptable scope, Object[] args, Function fn) {
-        Scriptable options = mapObject(args.length == 0 ? null : args[0], "options");
-        Integer x = mapOption(cx, options, "x", -30_000_000, 30_000_000, null);
-        Integer z = mapOption(cx, options, "z", -30_000_000, 30_000_000, null);
+    public static com.google.gson.JsonElement findMapSpots(Object[] args) {
+        Map<?,?> options = mapObject(args.length == 0 ? null : args[0], "options");
+        Integer x = mapOption(options, "x", -30_000_000, 30_000_000, null);
+        Integer z = mapOption(options, "z", -30_000_000, 30_000_000, null);
         if ((x == null) != (z == null)) throw new ApiFailure("invalid_argument", "Provide both x and z, or neither");
-        int radius = mapOption(cx, options, "radius", 1, 96, 32);
-        int limit = mapOption(cx, options, "limit", 1, 8, 3);
-        Integer layer = mapOption(cx, options, "caveTopY", -2048, 2047, null);
+        int radius = mapOption(options, "radius", 1, 96, 32);
+        int limit = mapOption(options, "limit", 1, 8, 3);
+        Integer layer = mapOption(options, "caveTopY", -2048, 2047, null);
 
         List<XaeroAreaSearch.At> at = new ArrayList<>();
-        for (Object value : mapList(cx, options.get(cx, "at", options), "at", 24)) {
-            Scriptable clause = mapObject(value, "at entry");
-            int dx = mapOption(cx, clause, "dx", -16, 16, 0);
-            int dy = mapOption(cx, clause, "dy", -16, 16, 0);
-            int dz = mapOption(cx, clause, "dz", -16, 16, 0);
-            Object include = clause.get(cx, "is", clause);
-            Object exclude = clause.get(cx, "isNot", clause);
+        for (Object value : mapList(options.get("at"), "at", 24)) {
+            Map<?,?> clause = mapObject(value, "at entry");
+            int dx = mapOption(clause, "dx", -16, 16, 0);
+            int dy = mapOption(clause, "dy", -16, 16, 0);
+            int dz = mapOption(clause, "dz", -16, 16, 0);
+            Object include = clause.get("is");
+            Object exclude = clause.get("isNot");
             if (mapAbsent(include) == mapAbsent(exclude)) {
                 throw new ApiFailure("invalid_argument", "Each at entry needs exactly one of is or isNot");
             }
-            at.add(new XaeroAreaSearch.At(dx, dy, dz, mapIds(cx, mapAbsent(include) ? exclude : include),
+            at.add(new XaeroAreaSearch.At(dx, dy, dz, mapIds(mapAbsent(include) ? exclude : include),
                     !mapAbsent(exclude)));
         }
 
         List<XaeroAreaSearch.Near> near = new ArrayList<>();
-        for (Object value : mapList(cx, options.get(cx, "near", options), "near", 4)) {
-            Scriptable clause = mapObject(value, "near entry");
-            int distance = mapOption(cx, clause, "radius", 0, 16, 4);
+        for (Object value : mapList(options.get("near"), "near", 4)) {
+            Map<?,?> clause = mapObject(value, "near entry");
+            int distance = mapOption(clause, "radius", 0, 16, 4);
             int diameter = 2 * distance + 1;
-            int min = mapOption(cx, clause, "min", 1, diameter * diameter, 1);
-            near.add(new XaeroAreaSearch.Near(distance, min, mapIds(cx, clause.get(cx, "is", clause))));
+            int min = mapOption(clause, "min", 1, diameter * diameter, 1);
+            near.add(new XaeroAreaSearch.Near(distance, min, mapIds(clause.get("is"))));
         }
         if (at.isEmpty() && near.isEmpty()) throw new ApiFailure("invalid_argument", "Provide at or near conditions");
         var query = new XaeroAreaSearch.Query(x, z, radius, layer, limit, at, near);
-        return (Scriptable) ApiRead.toJs(cx, scope, GSON.toJsonTree(XaeroAreaSearch.find(query)));
+        return GSON.toJsonTree(XaeroAreaSearch.find(query));
     }
 
-    private static Scriptable mapObject(Object value, String name) {
-        if (value instanceof Scriptable object && "Object".equals(object.getClassName())) return object;
+    private static Map<?,?> mapObject(Object value, String name) {
+        if (value instanceof Map<?,?> object) return object;
         throw new ApiFailure("invalid_argument", name + " must be an object");
     }
 
     private static boolean mapAbsent(Object value) {
-        return value == null || value == Scriptable.NOT_FOUND || Undefined.isUndefined(value);
+        return value == null || value == ScriptUndefined.VALUE;
     }
 
-    private static Integer mapOption(Context cx, Scriptable object, String name, int min, int max, Integer fallback) {
-        Object value = object.get(cx, name, object);
+    private static Integer mapOption(Map<?,?> object, String name, int min, int max, Integer fallback) {
+        Object value = object.get(name);
         if (mapAbsent(value)) return fallback;
         int result = mapInteger(value, name, Math.max(Math.abs(min), Math.abs(max)));
         if (result >= min && result <= max) return result;
         throw new ApiFailure("invalid_argument", name + " must be between " + min + " and " + max);
     }
 
-    private static List<Object> mapList(Context cx, Object value, String name, int max) {
+    private static List<?> mapList(Object value, String name, int max) {
         if (mapAbsent(value)) return List.of();
-        if (!(value instanceof NativeArray array) || array.getLength() > max) {
+        if (!(value instanceof List<?> array) || array.size() > max) {
             throw new ApiFailure("invalid_argument", name + " must be an array of up to " + max + " entries");
         }
-        List<Object> items = new ArrayList<>();
-        for (int i = 0; i < array.getLength(); i++) items.add(array.get(cx, i, array));
-        return items;
+        return array;
     }
 
-    private static Set<String> mapIds(Context cx, Object value) {
-        List<Object> input = value instanceof CharSequence ? List.of(value) : mapList(cx, value, "block IDs", 16);
+    private static Set<String> mapIds(Object value) {
+        List<?> input = value instanceof CharSequence ? List.of(value) : mapList(value, "block IDs", 16);
         if (input.isEmpty()) throw new ApiFailure("invalid_argument", "Expected one or more block IDs");
         Set<String> ids = new HashSet<>();
         for (Object element : input) {
@@ -628,38 +643,38 @@ public final class WorldApi {
         throw new ApiFailure("invalid_argument", name + " must be an integer in range");
     }
 
-    public static Scriptable raycast360(Context cx, Scriptable scope, Object[] args, Function fn) {
+    public static com.google.gson.JsonElement raycast360(Object[] args) {
         double range = RaycastScan.DEFAULT_RANGE;
         boolean rangeSpecified = false;
         int layers = RaycastScan.DEFAULT_LAYERS;
         int sector = -1;
         String mode = "compact";
-        if (args.length > 0 && args[0] != null && !Undefined.isUndefined(args[0])) {
-            if (!(args[0] instanceof Scriptable options) || !"Object".equals(options.getClassName())) {
+        if (args.length > 0 && args[0] != null && args[0] != ScriptUndefined.VALUE) {
+            if (!(args[0] instanceof Map<?,?> options)) {
                 throw new ApiFailure("invalid_argument", "Expected raycast360 options object");
             }
-            Object value = options.get(cx, "range", options);
-            if (value != Scriptable.NOT_FOUND && !Undefined.isUndefined(value)) {
+            Object value = options.containsKey("range") ? options.get("range") : ScriptUndefined.VALUE;
+            if (value != ScriptUndefined.VALUE) {
                 if (!(value instanceof Number number) || !(number.doubleValue() >= 1 && number.doubleValue() <= RaycastScan.MAX_RANGE)) {
                     throw new ApiFailure("invalid_argument", "range must be from 1 to " + RaycastScan.MAX_RANGE);
                 }
                 range = number.doubleValue();
                 rangeSpecified = true;
             }
-            value = options.get(cx, "layers", options);
-            if (value != Scriptable.NOT_FOUND && !Undefined.isUndefined(value)) {
+            value = options.containsKey("layers") ? options.get("layers") : ScriptUndefined.VALUE;
+            if (value != ScriptUndefined.VALUE) {
                 if (!(value instanceof Number number) || (number.doubleValue() != 2 && number.doubleValue() != 5)) {
                     throw new ApiFailure("invalid_argument", "layers must be 2 or 5");
                 }
                 layers = number.intValue();
             }
-            value = options.get(cx, "sector", options);
-            if (value != Scriptable.NOT_FOUND && !Undefined.isUndefined(value)) {
+            value = options.containsKey("sector") ? options.get("sector") : ScriptUndefined.VALUE;
+            if (value != ScriptUndefined.VALUE) {
                 if (!(value instanceof CharSequence name)) throw new ApiFailure("invalid_argument", "sector must be a direction");
                 sector = RaycastScan.sector(name.toString());
             }
-            value = options.get(cx, "mode", options);
-            if (value != Scriptable.NOT_FOUND && !Undefined.isUndefined(value)) {
+            value = options.containsKey("mode") ? options.get("mode") : ScriptUndefined.VALUE;
+            if (value != ScriptUndefined.VALUE) {
                 mode = value instanceof CharSequence name ? name.toString() : "";
                 if (!mode.equals("compact") && !mode.equals("geometry") && !mode.equals("scene")) {
                     throw new ApiFailure("invalid_argument", "mode must be compact, geometry or scene");
@@ -672,7 +687,7 @@ public final class WorldApi {
         boolean scene = mode.equals("scene");
         if (scene && !rangeSpecified) range = RaycastScene.DEFAULT_RANGE;
         var query = new RaycastScan.Query(range, layers, sector, mode.equals("geometry"));
-        var snapshot = ApiRead.read(cx, () -> {
+        var snapshot = ScriptEngine.submitToGameThread(() -> {
             requirePlayerWorld();
             var level = MC.level;
             var player = MC.player;
@@ -690,74 +705,70 @@ public final class WorldApi {
                             () -> RaycastWorld.visibleEntities(level, player, eye, query.range(), loadedState))
                     : RaycastScan.scan(query, origin, player.getYRot(), cast);
         });
-        return (Scriptable) ApiRead.toJs(cx, scope, GSON.toJsonTree(snapshot));
+        return GSON.toJsonTree(snapshot);
     }
 
-    public static Scriptable rayTrace(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static JsonObject rayTrace(Object[] args) {
         double dist = args.length > 0 ? ((Number) args[0]).doubleValue() : 5.0;
         return ScriptEngine.submitToGameThread(() -> {
             requirePlayerWorld();
-            Scriptable res = cx.newObject(thisObj);
-            res.put(cx, "type", res, "miss");
+            JsonObject res = new JsonObject();
+            res.addProperty("type", "miss");
             Vec3 eye = MC.player.getEyePosition();
             Vec3 look = MC.player.getLookAngle();
             Vec3 end = eye.add(look.scale(dist));
             BlockHitResult bhr = MC.level.clip(new ClipContext(eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, MC.player));
             if (bhr.getType() == HitResult.Type.BLOCK) {
                 BlockPos pos = bhr.getBlockPos();
-                res.put(cx, "type", res, "block");
-                res.put(cx, "x", res, pos.getX());
-                res.put(cx, "y", res, pos.getY());
-                res.put(cx, "z", res, pos.getZ());
-                res.put(cx, "face", res, bhr.getDirection().getName());
-                res.put(cx, "id", res, blockId(MC.level.getBlockState(pos).getBlock()));
+                res.addProperty("type", "block");
+                res.addProperty("x", pos.getX());
+                res.addProperty("y", pos.getY());
+                res.addProperty("z", pos.getZ());
+                res.addProperty("face", bhr.getDirection().getName());
+                res.addProperty("id", blockId(MC.level.getBlockState(pos).getBlock()));
             }
             return res;
         });
     }
 
-    public static Scriptable facingBlock(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        return rayTrace(cx, thisObj, args, funObj);
-    }
-
-    public static Scriptable facingEntity(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static JsonObject facingEntity() {
         return ScriptEngine.submitToGameThread(() -> {
             requirePlayerWorld();
             if (MC.hitResult instanceof EntityHitResult ehr) {
-                return serializeEntity(cx, thisObj, ehr.getEntity());
+                return entityData(ehr.getEntity());
             }
             return null;
         });
     }
 
-    private static Scriptable serializeEntity(Context cx, Scriptable scope, Entity e) {
-        Scriptable obj = cx.newObject(scope);
-        obj.put(cx, "id", obj, e.getId());
-        obj.put(cx, "type", obj, BuiltInRegistries.ENTITY_TYPE.getKey(e.getType()).toString());
-        obj.put(cx, "name", obj, e.getName().getString());
-        obj.put(cx, "x", obj, e.getX());
-        obj.put(cx, "y", obj, e.getY());
-        obj.put(cx, "z", obj, e.getZ());
+    private static JsonObject entityData(Entity e) {
+        JsonObject obj = new JsonObject();
+        obj.addProperty("id", e.getId());
+        obj.addProperty("type", BuiltInRegistries.ENTITY_TYPE.getKey(e.getType()).toString());
+        obj.addProperty("name", e.getName().getString());
+        obj.addProperty("x", e.getX());
+        obj.addProperty("y", e.getY());
+        obj.addProperty("z", e.getZ());
         if (MC.player != null) {
-            obj.put(cx, "distance", obj, MC.player.distanceTo(e));
+            obj.addProperty("distance", MC.player.distanceTo(e));
         }
         if (e instanceof LivingEntity le) {
-            obj.put(cx, "health", obj, le.getHealth());
-            obj.put(cx, "maxHealth", obj, le.getMaxHealth());
-            obj.put(cx, "hostile", obj, e instanceof Enemy);
+            obj.addProperty("health", le.getHealth());
+            obj.addProperty("maxHealth", le.getMaxHealth());
+            obj.addProperty("hostile", e instanceof Enemy);
         }
         if (e instanceof ItemEntity ie) {
             ItemStack st = ie.getItem();
             ResourceLocation ik = BuiltInRegistries.ITEM.getKey(st.getItem());
-            obj.put(cx, "itemId", obj, ik != null ? ik.toString() : "minecraft:air");
-            obj.put(cx, "count", obj, st.getCount());
+            obj.addProperty("itemId", ik != null ? ik.toString() : "minecraft:air");
+            obj.addProperty("count", st.getCount());
         }
         return obj;
     }
 
-    private static Scriptable collectEntities(Context cx, Scriptable scope, double radius, Predicate<Entity> filter) {
+    private static JsonArray collectEntities(double radius, Predicate<Entity> filter) {
         requirePlayerWorld();
-        NativeArray arr = (NativeArray) cx.newArray(scope, 0);
+        JsonArray arr = new JsonArray();
         AABB box = MC.player.getBoundingBox().inflate(radius);
         List<Entity> list = new ArrayList<>();
         for (Entity e : MC.level.getEntities(MC.player, box)) {
@@ -766,117 +777,113 @@ public final class WorldApi {
             }
         }
         list.sort(Comparator.comparingDouble(e -> e.distanceToSqr(MC.player)));
-        int idx = 0;
         for (Entity e : list) {
-            arr.put(cx, idx++, arr, serializeEntity(cx, scope, e));
+            arr.add(entityData(e));
         }
         return arr;
     }
 
-    public static Scriptable getNearbyEntities(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static JsonArray getNearbyEntities(Object[] args) {
         double radius = args.length > 0 ? ((Number) args[0]).doubleValue() : 16.0;
-        return ScriptEngine.submitToGameThread(() -> collectEntities(cx, thisObj, radius, e -> true));
+        return ScriptEngine.submitToGameThread(() -> collectEntities(radius, e -> true));
     }
 
-    public static Scriptable getHostileMobs(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        double radius = args.length > 0 ? ((Number) args[0]).doubleValue() : 16.0;
-        return ScriptEngine.submitToGameThread(() ->
-                collectEntities(cx, thisObj, radius, e -> e instanceof Enemy && e.isAlive()));
-    }
-
-    public static Scriptable getDroppedItems(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static JsonArray getHostileMobs(Object[] args) {
         double radius = args.length > 0 ? ((Number) args[0]).doubleValue() : 16.0;
         return ScriptEngine.submitToGameThread(() ->
-                collectEntities(cx, thisObj, radius, e -> e instanceof ItemEntity && e.isAlive()));
+                collectEntities(radius, e -> e instanceof Enemy && e.isAlive()));
     }
 
-    public static Scriptable getNearbyPlayers(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static JsonArray getDroppedItems(Object[] args) {
+        double radius = args.length > 0 ? ((Number) args[0]).doubleValue() : 16.0;
+        return ScriptEngine.submitToGameThread(() ->
+                collectEntities(radius, e -> e instanceof ItemEntity && e.isAlive()));
+    }
+
+    public static JsonArray getNearbyPlayers(Object[] args) {
         double radius = args.length > 0 ? ((Number) args[0]).doubleValue() : 32.0;
         return ScriptEngine.submitToGameThread(() -> {
             requirePlayerWorld();
-            NativeArray arr = (NativeArray) cx.newArray(thisObj, 0);
-            int idx = 0;
+            JsonArray arr = new JsonArray();
             for (Player p : MC.level.players()) {
                 if (p != MC.player && p.distanceTo(MC.player) <= radius) {
-                    arr.put(cx, idx++, arr, serializeEntity(cx, thisObj, p));
+                    arr.add(entityData(p));
                 }
             }
             return arr;
         });
     }
 
-    public static double getDayTime(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static double getDayTime() {
         return ScriptEngine.submitToGameThread(() -> {
             requireWorld();
             return (double) (MC.level.getDayTime() % 24000L);
         });
     }
 
-    public static double getGameTime(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static double getGameTime() {
         return ScriptEngine.submitToGameThread(() -> {
             requireWorld();
             return (double) MC.level.getGameTime();
         });
     }
 
-    public static boolean isDay(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static boolean isDay() {
         return ScriptEngine.submitToGameThread(() -> {
             requireWorld();
             return DayCycle.isDay(MC.level.getDayTime());
         });
     }
 
-    public static boolean isNight(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static boolean isNight() {
         return ScriptEngine.submitToGameThread(() -> {
             requireWorld();
             return !DayCycle.isDay(MC.level.getDayTime());
         });
     }
 
-    public static boolean isSleepTime(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        return ApiRead.read(cx, () -> {
+    public static boolean isSleepTime() {
+        return ScriptEngine.submitToGameThread(() -> {
             if (MC.level == null) throw new ApiFailure("no_world", "No world loaded");
             return DayCycle.isSleepTime(MC.level.getDayTime(), MC.level.isThundering());
         });
     }
 
-    public static String getTimePhase(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        return ApiRead.read(cx, () -> {
+    public static String getTimePhase() {
+        return ScriptEngine.submitToGameThread(() -> {
             if (MC.level == null) throw new ApiFailure("no_world", "No world loaded");
             return DayCycle.phase(MC.level.getDayTime());
         });
     }
 
-    public static boolean isRaining(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static boolean isRaining() {
         return ScriptEngine.submitToGameThread(() -> {
             requireWorld();
             return MC.level.isRaining();
         });
     }
 
-    public static boolean isThundering(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static boolean isThundering() {
         return ScriptEngine.submitToGameThread(() -> {
             requireWorld();
             return MC.level.isThundering();
         });
     }
 
-    public static String getDimension(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static String getDimension() {
         return ScriptEngine.submitToGameThread(() -> {
             requireWorld();
             return MC.level.dimension().location().toString();
         });
     }
 
-    public static String getBiome(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        return getBiomeAt(cx, thisObj, args, funObj);
-    }
-
-    public static String getBiomeAt(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static String getBiomeAt(Object[] args) {
+        BlockPos given = args.length < 3 ? null : new BlockPos(((Number) args[0]).intValue(),
+                ((Number) args[1]).intValue(), ((Number) args[2]).intValue());
         return ScriptEngine.submitToGameThread(() -> {
             BlockPos pos;
-            if (args.length >= 3) {
-                pos = new BlockPos(((Number) args[0]).intValue(), ((Number) args[1]).intValue(), ((Number) args[2]).intValue());
+            if (given != null) {
+                pos = given;
             } else {
                 requirePlayerWorld();
                 pos = MC.player.blockPosition();
@@ -888,7 +895,7 @@ public final class WorldApi {
         });
     }
 
-    public static double getLightLevel(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static double getLightLevel(Object[] args) {
         int x = ((Number) args[0]).intValue();
         int y = ((Number) args[1]).intValue();
         int z = ((Number) args[2]).intValue();
@@ -898,8 +905,8 @@ public final class WorldApi {
         });
     }
 
-    public static Scriptable getSnapshot(Context cx, Scriptable scope, Object[] args, Function fn) {
-        return (Scriptable) ApiRead.toJs(cx, scope, ApiRead.read(cx, () -> captureSnapshot(20, true)));
+    public static JsonObject getSnapshot() {
+        return ScriptEngine.submitToGameThread(() -> captureSnapshot(20, true));
     }
 
     public static JsonObject snapshotForMcp() {
@@ -989,7 +996,7 @@ public final class WorldApi {
         return result;
     }
 
-    public static String getDifficulty(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static String getDifficulty() {
         return ScriptEngine.submitToGameThread(() -> {
             requireWorld();
             return MC.level.getDifficulty().getKey();

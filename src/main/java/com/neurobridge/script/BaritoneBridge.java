@@ -5,9 +5,6 @@ import com.neurobridge.combat.CombatGuard;
 import com.google.gson.JsonObject;
 import com.mojang.logging.LogUtils;
 import com.neurobridge.config.NeuroConfig;
-import dev.latvian.mods.rhino.Context;
-import dev.latvian.mods.rhino.Function;
-import dev.latvian.mods.rhino.Scriptable;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
@@ -39,19 +36,9 @@ import java.util.function.Predicate;
 @SuppressWarnings("unused")
 public final class BaritoneBridge {
     private static final Logger LOGGER = LogUtils.getLogger();
-    private static ClearSettings activeClear;
+    private static BuildSettings activeBuild;
     private static final StackWalker PLACEMENT_STACK = StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE);
 
-    public static final List<String> FUNCTIONS = Arrays.asList(
-            "isLoaded", "mode",
-            "goal", "gotoNear", "waitUntil", "path", "mine", "follow", "farm", "explore",
-            "build", "tunnel", "come", "axis", "thisWay", "surface",
-            "stop", "cancel", "forceCancel", "pause", "resume",
-            "isActive", "isIdle", "isPaused", "paused",
-            "command", "commandReport", "statusReport", "watchReport",
-            "mineReport", "buildReport", "farmReport", "exploreReport", "followReport", "tunnelReport",
-            "setting", "eta", "version"
-    );
 
     private enum BaritoneState {
         ACTIVE,
@@ -244,6 +231,68 @@ public final class BaritoneBridge {
         return hasStandaloneOrMod();
     }
 
+    /** Client thread only. Keep the predicate identity so a replacement follow is never cancelled. */
+    public static final class HuntFollow implements AutoCloseable {
+        private final Object process;
+        private final Method filter, follow, cancel;
+        private final SettingOverride radius;
+        private final Object settings;
+        private final Predicate<Object> predicate;
+
+        private HuntFollow(Object process, Object settings, Object target) throws ReflectiveOperationException {
+            this.process = process;
+            this.settings = settings;
+            predicate = entity -> entity == target;
+            Class<?> type = process.getClass();
+            filter = type.getMethod("currentFilter");
+            follow = type.getMethod("follow", Predicate.class);
+            cancel = type.getMethod("cancel");
+            radius = settingOverride(settings, "followRadius", 1);
+        }
+
+        public boolean valid() throws ReflectiveOperationException {
+            return filter.invoke(process) == predicate && noTerrainEdits(settings)
+                    && Objects.equals(settingValue(settings, "followRadius"), 1);
+        }
+
+        @Override public void close() {
+            try {
+                if (filter.invoke(process) == predicate) cancel.invoke(process);
+            } catch (ReflectiveOperationException e) {
+                LOGGER.warn("Cannot release hunt follow", e);
+            } finally {
+                restoreOverrides(List.of(radius));
+            }
+        }
+    }
+
+    private static boolean noTerrainEdits(Object settings) throws ReflectiveOperationException {
+        return Boolean.FALSE.equals(settingValue(settings, "allowBreak"))
+                && Boolean.FALSE.equals(settingValue(settings, "allowPlace"))
+                && List.of().equals(settingValue(settings, "allowBreakAnyway"));
+    }
+
+    public static HuntFollow huntFollow(Object target) throws ReflectiveOperationException {
+        Object br = getPrimaryBaritone();
+        Class<?> api = resolveBaritoneApiClass();
+        if (br == null || api == null || !idleForFlow()) return null;
+        Object settings = api.getMethod("getSettings").invoke(null);
+        if (!noTerrainEdits(settings)) return null;
+        Object process = br.getClass().getMethod("getFollowProcess").invoke(br);
+        HuntFollow handle = new HuntFollow(process, settings, target);
+        if (handle.filter.invoke(process) != null) return null;
+        try {
+            handle.radius.field().set(handle.radius.setting(), 1);
+            handle.follow.invoke(process, handle.predicate);
+            if (handle.valid()) return handle;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            handle.close();
+            throw e;
+        }
+        handle.close();
+        return null;
+    }
+
     private static Object getPrimaryBaritone() {
         Class<?> api = resolveBaritoneApiClass();
         if (api == null) return null;
@@ -276,7 +325,7 @@ public final class BaritoneBridge {
             return ScriptEngine.submitToGameThread(() -> {
                 try {
                     Object mgr = br.getClass().getMethod("getCommandManager").invoke(br);
-                    boolean executed = (boolean) mgr.getClass().getMethod("execute", String.class).invoke(mgr, cmd);
+                    boolean executed = executeNative(mgr,cmd);
                     if (executed) trackCommand(cmd);
                     return executed;
                 } catch (Exception e) {
@@ -303,17 +352,17 @@ public final class BaritoneBridge {
 
     // ==================== JS API ====================
 
-    public static boolean isLoaded(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static boolean isLoaded(Object[] args) {
         return isAnyAvailable();
     }
 
-    public static String mode(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static String mode(Object[] args) {
         if (isNativeAvailable()) return "native";
         if (hasStandaloneOrMod()) return "chat_fallback";
         return "none";
     }
 
-    public static boolean goto_(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static boolean goto_(Object[] args) {
         if (args.length < 3) throw new IllegalArgumentException("br.goto(x, y, z) requires 3 args");
         int x = ((Number) args[0]).intValue();
         int y = ((Number) args[1]).intValue();
@@ -324,13 +373,98 @@ public final class BaritoneBridge {
         return ok;
     }
 
-    public static boolean gotoNear(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static boolean gotoNear(Object[] args) {
         if (args.length < 3) throw new IllegalArgumentException("br.gotoNear(x, y, z, radius?) requires at least 3 args");
         int x = ((Number) args[0]).intValue();
         int y = ((Number) args[1]).intValue();
         int z = ((Number) args[2]).intValue();
         int radius = args.length > 3 ? Math.max(0, ((Number) args[3]).intValue()) : 2;
         return gotoNearInternal(x, y, z, radius);
+    }
+
+    // Only approach from dry, supported positions. Stop as soon as the real interaction ray succeeds.
+    public static boolean approachBlock(Object[] args) {
+        if (args.length < 3) throw new IllegalArgumentException("Expected x,y,z");
+        BlockPos target = new BlockPos(((Number)args[0]).intValue(), ((Number)args[1]).intValue(),
+                ((Number)args[2]).intValue());
+        int seconds = args.length > 3 ? Math.max(1, Math.min(30, ((Number)args[3]).intValue())) : 12;
+        long deadline = System.nanoTime() + seconds * 1_000_000_000L;
+        var mc = Minecraft.getInstance();
+        boolean reposition = args.length > 4 && Boolean.TRUE.equals(args[4]);
+        var sides = ScriptEngine.submitToGameThread(() -> {
+            var result = new java.util.ArrayList<BlockPos>();
+            if (!safeApproach(mc) || !idleForFlow() || !mc.level.hasChunkAt(target)) return result;
+            for (var dir : net.minecraft.core.Direction.Plane.HORIZONTAL) {
+                for (int dy : new int[]{0, 1, -1}) {
+                    BlockPos feet = target.relative(dir).above(dy);
+                    if (!mc.level.hasChunkAt(feet) || (reposition && feet.equals(mc.player.blockPosition()))) continue;
+                    var floor = mc.level.getBlockState(feet.below());
+                    if (mc.level.isEmptyBlock(feet) && mc.level.isEmptyBlock(feet.above())
+                            && floor.isFaceSturdy(mc.level, feet.below(), net.minecraft.core.Direction.UP)
+                            && floor.getFluidState().isEmpty() && !floor.is(net.minecraft.world.level.block.Blocks.MAGMA_BLOCK)
+                            && !floor.is(net.minecraft.world.level.block.Blocks.FARMLAND)) result.add(feet);
+                }
+            }
+            result.sort(java.util.Comparator.comparingDouble(p -> mc.player.distanceToSqr(Vec3.atBottomCenterOf(p))));
+            return result;
+        });
+        if (!reposition && ScriptEngine.submitToGameThread(() -> safeApproach(mc) && idleForFlow()
+                && com.neurobridge.api.PlayerApi.canReachBlock(target))) return true;
+        for (var feet : sides) {
+            if (System.nanoTime() >= deadline) break;
+            if (!ScriptEngine.submitToGameThread(() -> safeApproach(mc) && idleForFlow()
+                    && gotoNearInternal(feet.getX(),feet.getY(),feet.getZ(),0))) return false;
+            try {
+                long until = Math.min(deadline, System.nanoTime() + 4_000_000_000L);
+                while (System.nanoTime() < until) {
+                    ScriptEngine.waitTicks(4);
+                    if (!ScriptEngine.submitToGameThread(() -> safeApproach(mc) && ScriptEngine.ownsNavigation())) return false;
+                    if (ScriptEngine.submitToGameThread(() -> (!reposition || feet.equals(mc.player.blockPosition()))
+                            && com.neurobridge.api.PlayerApi.canReachBlock(target))) return true;
+                    if (ScriptEngine.submitToGameThread(BaritoneBridge::idleForFlow)) break;
+                }
+            } finally {
+                ScriptEngine.submitToGameThread(() -> { if (ScriptEngine.ownsNavigation()) cancelInternal(); });
+            }
+        }
+        return false;
+    }
+
+    private static boolean safeApproach(Minecraft mc) {
+        try {
+            return guardedSettings != null && mc.player != null && mc.level != null && mc.screen == null
+                    && mc.player.hurtTime == 0 && !CombatGuard.get().blocksActions() && noTerrainEdits(guardedSettings);
+        } catch (ReflectiveOperationException e) {
+            return false;
+        }
+    }
+
+    /** Client thread. Let Baritone compare the costs of live, dry alternatives. */
+    public static boolean gotoAnyDry(BlockPos center, List<BlockPos> cells) {
+        Object br=getPrimaryBaritone();
+        Class<?> api=resolveBaritoneApiClass();
+        if (br==null || api==null || cells.size()<2 || cells.size()>16) return false;
+        try {
+            var loader=api.getClassLoader();
+            var goal=Class.forName("baritone.api.pathing.goals.Goal",true,loader);
+            var block=Class.forName("baritone.api.pathing.goals.GoalBlock",true,loader).getConstructor(BlockPos.class);
+            var goals=java.lang.reflect.Array.newInstance(goal,cells.size());
+            double radius=0;
+            for (int i=0;i<cells.size();i++) {
+                java.lang.reflect.Array.set(goals,i,block.newInstance(cells.get(i)));
+                radius=Math.max(radius,Math.sqrt(center.distSqr(cells.get(i))));
+            }
+            var composite=Class.forName("baritone.api.pathing.goals.GoalComposite",true,loader)
+                    .getConstructor(goals.getClass()).newInstance(goals);
+            var process=read(br,"getCustomGoalProcess");
+            var start=process.getClass().getMethod("setGoalAndPath",goal);
+            setKnownGoal(center.getX(),center.getY(),center.getZ(),radius+1.5);
+            start.invoke(process,composite);
+            ScriptEngine.claimNavigation();
+            return true;
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            throw new IllegalStateException("Native goal rejected",e);
+        } catch (ReflectiveOperationException e) { return false; }
     }
 
     public static boolean gotoNearInternal(int x, int y, int z, int radius) {
@@ -363,7 +497,7 @@ public final class BaritoneBridge {
         return ok;
     }
 
-    public static boolean goal(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static boolean goal(Object[] args) {
         if (args.length == 0) {
             clearKnownGoal(false);
             return execCommand("goal clear");
@@ -378,28 +512,51 @@ public final class BaritoneBridge {
             return ok;
         }
         clearKnownGoal(false);
-        return execCommand("goal " + cx.toString(args[0]));
+        return execCommand("goal " + String.valueOf(args[0]));
     }
 
-    public static boolean path(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static boolean path(Object[] args) {
         markNavigationStarted();
         return execCommand("path");
     }
 
-    public static boolean mine(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        clearKnownGoal(true);
-        String blockId = cx.toString(args[0]);
-        if (args.length > 1) {
-            int count = ((Number) args[1]).intValue();
-            return execCommand("mine " + count + " " + blockId);
-        }
-        return execCommand("mine " + blockId);
+    /** Exact fallback for loaded ore overlooked by MineProcess across a chunk boundary. */
+    public static boolean mineCell(BlockPos cell,String id,int seconds) {
+        return ScriptEngine.submitToGameThread(() -> {
+            var mc=Minecraft.getInstance();
+            if (guardedSettings==null || !idleForFlow() || mc.level==null || !mc.level.hasChunkAt(cell)) return false;
+            var guard=MiningGuard.create(id,seconds);
+            if (!mc.level.getBlockState(cell).is(guard.target().getBlock()) ||
+                    !mc.level.getBlockState(cell.below()).isFaceSturdy(mc.level,cell.below(),net.minecraft.core.Direction.UP)
+                    || !mc.level.getBlockState(cell.above()).isAir()) return false;
+            String reason=guard.check();
+            if (reason!=null) throw new IllegalStateException(reason);
+            if (!gotoNearInternal(cell.getX(),cell.getY(),cell.getZ(),0)) return false;
+            ScriptEngine.guardMine(guard);
+            return true;
+        });
     }
 
-    public static boolean follow(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static boolean mine(Object[] args) {
+        clearKnownGoal(true);
+        String blockId = String.valueOf(args[0]);
+        String cmd = "mine " + (args.length > 1 ? ((Number) args[1]).intValue() + " " : "") + blockId;
+        int seconds = args.length > 2 ? ((Number) args[2]).intValue() : 120;
+        return ScriptEngine.submitToGameThread(() -> {
+            if (guardedSettings == null) return execCommand(cmd);
+            var guard = MiningGuard.create(blockId, seconds);
+            String reason = guard.check();
+            if (reason != null) throw new IllegalStateException(reason);
+            if (!execCommand(cmd)) return false;
+            ScriptEngine.guardMine(guard);
+            return true;
+        });
+    }
+
+    public static boolean follow(Object[] args) {
         clearKnownGoal(true);
         if (args.length == 0) return execCommand("follow entities");
-        String target = cx.toString(args[0]);
+        String target = String.valueOf(args[0]);
         Object br = getPrimaryBaritone();
         if (br != null) {
             return ScriptEngine.submitToGameThread(() -> {
@@ -426,12 +583,12 @@ public final class BaritoneBridge {
         return execCommand("follow " + target);
     }
 
-    public static boolean farm(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static boolean farm(Object[] args) {
         clearKnownGoal(true);
         return execCommand(args.length > 0 ? "farm " + ((Number) args[0]).intValue() : "farm");
     }
 
-    public static boolean explore(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static boolean explore(Object[] args) {
         clearKnownGoal(true);
         if (args.length >= 2) {
             return execCommand("explore " + ((Number) args[0]).intValue() + " " + ((Number) args[1]).intValue());
@@ -439,9 +596,9 @@ public final class BaritoneBridge {
         return execCommand("explore");
     }
 
-    public static boolean build(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static boolean build(Object[] args) {
         clearKnownGoal(true);
-        String file = cx.toString(args[0]);
+        String file = String.valueOf(args[0]);
         if (args.length >= 4) {
             return execCommand("build " + file + " " + ((Number) args[1]).intValue() + " "
                     + ((Number) args[2]).intValue() + " " + ((Number) args[3]).intValue());
@@ -449,28 +606,28 @@ public final class BaritoneBridge {
         return execCommand("build " + file);
     }
 
-    public static boolean tunnel(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static boolean tunnel(Object[] args) {
         clearKnownGoal(true);
         return execCommand("tunnel");
     }
 
-    public static boolean come(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static boolean come(Object[] args) {
         clearKnownGoal(true);
         return execCommand("come");
     }
 
-    public static boolean axis(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static boolean axis(Object[] args) {
         clearKnownGoal(true);
         return execCommand("axis");
     }
 
-    public static boolean thisWay(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static boolean thisWay(Object[] args) {
         clearKnownGoal(true);
         int dist = args.length > 0 ? ((Number) args[0]).intValue() : 10;
         return execCommand("thisway " + dist);
     }
 
-    public static boolean surface(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static boolean surface(Object[] args) {
         clearKnownGoal(true);
         return execCommand("surface");
     }
@@ -479,15 +636,15 @@ public final class BaritoneBridge {
     // The boolean methods above keep their old "was the command accepted" answer. These build the
     // same command line and return what runCommandReport knows: accepted, started, failed, paused.
 
-    public static String mineReport(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        String blockId = cx.toString(args[0]);
+    public static String mineReport(Object[] args) {
+        String blockId = String.valueOf(args[0]);
         return runCommandReport(args.length > 1
                 ? "mine " + ((Number) args[1]).intValue() + " " + blockId
                 : "mine " + blockId).toString();
     }
 
-    public static String buildReport(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        String file = cx.toString(args[0]);
+    public static String buildReport(Object[] args) {
+        String file = String.valueOf(args[0]);
         return runCommandReport(args.length >= 4
                 ? "build " + file + " " + ((Number) args[1]).intValue() + " "
                         + ((Number) args[2]).intValue() + " " + ((Number) args[3]).intValue()
@@ -496,8 +653,8 @@ public final class BaritoneBridge {
 
     /** Called on the game thread after the plan has been checked against the world. */
     public static JsonObject startBuildPlan(String name, BlockPos origin, Vec3i size, Map<BlockPos, BlockState> cells,
-                                            BiPredicate<BlockPos, BlockState> replaceable, boolean clear) {
-        updateClearSettings();
+                                            BiPredicate<BlockPos, BlockState> replaceable, boolean clear, boolean layers) {
+        updateBuildSettings();
         Class<?> api = resolveBaritoneApiClass();
         if (api == null) return buildPlanResult("baritone_native_required", "The Baritone API is required for in-memory plans");
         Object br = getPrimaryBaritone();
@@ -518,7 +675,7 @@ public final class BaritoneBridge {
             }
 
             Object settings = api.getMethod("getSettings").invoke(null);
-            String incompatible = incompatibleBuildSetting(settings, clear);
+            String incompatible = incompatibleBuildSetting(settings, clear, layers);
             if (incompatible != null) return buildPlanResult("baritone_build_settings", incompatible);
 
             Object schematic = Proxy.newProxyInstance(loader, new Class<?>[]{schematicType}, (proxy, method, args) -> {
@@ -541,25 +698,34 @@ public final class BaritoneBridge {
                 };
             });
             Method build = builderType.getMethod("build", String.class, schematicType, Vec3i.class);
-            if (clear) {
+            if (clear || layers) {
                 Method isActive = builderType.getMethod("isActive");
-                List<SettingOverride> overrides = List.of(
+                List<SettingOverride> overrides = clear ? List.of(
                         settingOverride(settings, "allowBreak", false),
                         settingOverride(settings, "allowBreakAnyway", List.of()),
-                        settingOverride(settings, "allowInventory", true));
-                ClearSettings scoped = new ClearSettings(Minecraft.getInstance().level, builder, isActive, overrides);
+                        settingOverride(settings, "allowInventory", true)) : List.of(
+                        // The managed runner does verified swaps itself. Native automatic
+                        // selection could otherwise evict tools between two samples.
+                        settingOverride(settings, "allowInventory", false),
+                        settingOverride(settings, "allowBreak", false),
+                        settingOverride(settings, "allowBreakAnyway", List.of()),
+                        settingOverride(settings, "allowPlace", true),
+                        settingOverride(settings, "buildInLayers", true),
+                        settingOverride(settings, "layerOrder", false),
+                        settingOverride(settings, "layerHeight", 1));
+                BuildSettings scoped = new BuildSettings(Minecraft.getInstance().level, builder, isActive, overrides, clear);
                 boolean started = false;
                 try {
                     for (SettingOverride override : overrides) override.field().set(override.setting(), override.value());
                     build.invoke(builder, name, schematic, origin);
-                    activeClear = scoped;
+                    activeBuild = scoped;
                     started = true;
                 } finally {
                     if (!started) {
                         try {
                             if (Boolean.TRUE.equals(isActive.invoke(builder))) cancelInternal();
                         } finally {
-                            restoreClearSettings(scoped);
+                            restoreBuildSettings(scoped);
                         }
                     }
                 }
@@ -576,13 +742,13 @@ public final class BaritoneBridge {
         }
     }
 
-    private static String incompatibleBuildSetting(Object settings, boolean clear) throws ReflectiveOperationException {
+    private static String incompatibleBuildSetting(Object settings, boolean clear, boolean layers) throws ReflectiveOperationException {
         if (!clear && (!Boolean.FALSE.equals(settingValue(settings, "allowBreak"))
                 || !List.of().equals(settingValue(settings, "allowBreakAnyway")))) {
             return "Set Baritone allowBreak to false and keep allowBreakAnyway empty";
         }
         boolean allowPlace = Boolean.TRUE.equals(settingValue(settings, "allowPlace"));
-        if (!clear && !allowPlace) return "Set Baritone allowPlace to true";
+        if (!clear && !layers && !allowPlace) return "Set Baritone allowPlace to true";
         if (clear && allowPlace && !NeuroConfig.get().allowPlace) {
             return "Set Baritone allowPlace to false when NeuroBridge disallows placement";
         }
@@ -613,7 +779,7 @@ public final class BaritoneBridge {
     }
 
     private record SettingOverride(Object setting, Field field, Object before, Object value) {}
-    private record ClearSettings(ClientLevel level, Object builder, Method isActive, List<SettingOverride> overrides) {}
+    private record BuildSettings(ClientLevel level, Object builder, Method isActive, List<SettingOverride> overrides, boolean clearing) {}
 
     private static SettingOverride settingOverride(Object settings, String name, Object value) throws ReflectiveOperationException {
         Object setting = settings.getClass().getField(name).get(settings);
@@ -621,35 +787,156 @@ public final class BaritoneBridge {
         return new SettingOverride(setting, field, field.get(setting), value);
     }
 
-    private static void restoreClearSettings(ClearSettings clear) {
-        for (SettingOverride override : clear.overrides()) {
+    // Only accessed on the client thread. Library runs are serialized by the input lease.
+    private static List<SettingOverride> travelOverrides = List.of();
+    private static final List<String> SCOPED = List.of("allowBreak", "allowPlace", "failureTimeoutMS", "followRadius",
+            "minYLevelWhileMining","allowDownward","mineScanDroppedItems","mineMaxOreLocationsCount");
+    private static Object guardedSettings;
+
+    static int toolReserve() {
+        try {
+            Object settings = guardedSettings;
+            if (settings == null) settings = resolveBaritoneApiClass().getMethod("getSettings").invoke(null);
+            return Boolean.TRUE.equals(settingValue(settings, "itemSaver"))
+                    ? ((Number) settingValue(settings, "itemSaverThreshold")).intValue() : 0;
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("Cannot check Baritone item saver", e);
+        }
+    }
+
+    // Avoid Baritone's persistent set command. Repeated writes keep the initial value.
+    private static boolean scopedSetting(String name, String value) {
+        try {
+            Object current = settingValue(guardedSettings, name);
+            Object next;
+            if (current instanceof Boolean && ("true".equals(value) || "false".equals(value))) next = Boolean.valueOf(value);
+            else if (current instanceof Integer) next = Integer.valueOf(value);
+            else if (current instanceof Long) next = Long.valueOf(value);
+            else return false;
+            var change = settingOverride(guardedSettings, name, next);
+            for (int i = 0; i < travelOverrides.size(); i++) {
+                var old = travelOverrides.get(i);
+                if (old.setting() != change.setting()) continue;
+                if (!Objects.equals(old.value(), current)) return false;
+                change = new SettingOverride(old.setting(), old.field(), old.before(), next);
+                change.field().set(change.setting(), next);
+                travelOverrides.set(i, change);
+                return true;
+            }
+            change.field().set(change.setting(), next);
+            travelOverrides.add(change);
+            return true;
+        } catch (ReflectiveOperationException | NumberFormatException e) {
+            throw new IllegalArgumentException("Invalid temporary setting " + name, e);
+        }
+    }
+
+    private static final List<String> TRAVEL_SETTINGS = List.of("allowWaterBucketFall",
+            "allowPlaceInFluidsSource","allowPlaceInFluidsFlow","rightClickContainerOnArrival");
+
+    // Baritone's set command saves the entire settings object. Keep temporary values
+    // out of that file when a saved script changes an unrelated setting.
+    private static boolean executeNative(Object manager, String command) throws ReflectiveOperationException {
+        Method method = manager.getClass().getMethod("execute",String.class);
+        String[] parts = command.strip().split("\\s+",3);
+        if (travelOverrides.isEmpty() || !parts[0].equalsIgnoreCase("set"))
+            return (boolean) method.invoke(manager,command);
+        if (parts.length > 1 && TRAVEL_SETTINGS.stream().anyMatch(parts[1]::equalsIgnoreCase)) return false;
+        var resume = new java.util.ArrayList<SettingOverride>();
+        try {
+            for (var change : travelOverrides) {
+                if (Objects.equals(change.field().get(change.setting()),change.value())) {
+                    change.field().set(change.setting(),change.before());
+                    resume.add(change);
+                }
+            }
+            return (boolean) method.invoke(manager,command);
+        } finally {
+            for (var change : resume) {
+                if (Objects.equals(change.field().get(change.setting()),change.before()))
+                    change.field().set(change.setting(),change.value());
+            }
+        }
+    }
+
+    /** Refuse persistent writes outside an owned travel scope. */
+    public static boolean enableMineExit() {
+        return ScriptEngine.submitToGameThread(() -> {
+            try {
+                return guardedSettings != null && NeuroConfig.get().allowBreak && NeuroConfig.get().allowPlace
+                        && noTerrainEdits(guardedSettings)
+                        && scopedSetting("failureTimeoutMS","2000")
+                        && scopedSetting("allowBreak","true") && scopedSetting("allowPlace","true");
+            } catch (ReflectiveOperationException e) {
+                return false;
+            }
+        });
+    }
+
+    /** Scoped to managed gameplay and library runs. */
+    public static AutoCloseable protectTravel() {
+        var api = resolveBaritoneApiClass();
+        if (api == null) return () -> {};
+        var changes = ScriptEngine.submitToGameThread(() -> {
+            var applied = new java.util.ArrayList<SettingOverride>();
+            try {
+                Object settings = api.getMethod("getSettings").invoke(null);
+                for (String name : TRAVEL_SETTINGS) {
+                    var change = settingOverride(settings,name,false);
+                    change.field().set(change.setting(),false);
+                    applied.add(change);
+                }
+                travelOverrides = applied;
+                guardedSettings = settings;
+                return applied;
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                restoreOverrides(applied);
+                throw new IllegalStateException("Cannot guard Baritone fluid settings",e);
+            }
+        });
+        return () -> ScriptEngine.runUnownedOnGameThread(() -> {
+            if (travelOverrides == changes) {
+                travelOverrides = List.of();
+                guardedSettings = null;
+            }
+            restoreOverrides(changes);
+        });
+    }
+
+    private static void restoreBuildSettings(BuildSettings clear) {
+        restoreOverrides(clear.overrides());
+    }
+
+    private static void restoreOverrides(List<SettingOverride> changes) {
+        for (SettingOverride override : changes) {
             try {
                 if (Objects.equals(override.field().get(override.setting()), override.value())) {
                     override.field().set(override.setting(), override.before());
                 }
             } catch (ReflectiveOperationException error) {
-                LOGGER.warn("Could not restore a Baritone setting after clearing", error);
+                LOGGER.warn("Could not restore a scoped Baritone setting", error);
             }
         }
     }
 
     /** Runs on the game thread and leaves any unrelated Baritone settings alone. */
-    public static void updateClearSettings() {
-        ClearSettings clear = activeClear;
+    public static void updateBuildSettings() {
+        BuildSettings clear = activeBuild;
         if (clear == null) return;
         try {
             if (!Boolean.TRUE.equals(clear.isActive().invoke(clear.builder()))) {
-                activeClear = null;
-                restoreClearSettings(clear);
+                activeBuild = null;
+                restoreBuildSettings(clear);
                 return;
             }
-            boolean cancel = clear.level() != Minecraft.getInstance().level || !NeuroConfig.get().allowBreak;
+            boolean cancel = clear.level() != Minecraft.getInstance().level
+                    || !(clear.clearing() ? NeuroConfig.get().allowBreak : NeuroConfig.get().allowPlace);
             for (SettingOverride override : clear.overrides()) {
                 cancel |= !Objects.equals(override.field().get(override.setting()), override.value());
             }
             if (cancel) cancelInternal();
         } catch (ReflectiveOperationException error) {
-            LOGGER.warn("Could not inspect the active Baritone clear task", error);
+            LOGGER.warn("Could not inspect the active Baritone build task", error);
             cancelInternal();
         }
     }
@@ -662,35 +949,35 @@ public final class BaritoneBridge {
         return result;
     }
 
-    public static String farmReport(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static String farmReport(Object[] args) {
         return runCommandReport(args.length > 0
                 ? "farm " + ((Number) args[0]).intValue()
                 : "farm").toString();
     }
 
-    public static String exploreReport(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static String exploreReport(Object[] args) {
         return runCommandReport(args.length >= 2
                 ? "explore " + ((Number) args[0]).intValue() + " " + ((Number) args[1]).intValue()
                 : "explore").toString();
     }
 
-    public static String followReport(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        String target = args.length > 0 ? cx.toString(args[0]) : "entities";
+    public static String followReport(Object[] args) {
+        String target = args.length > 0 ? String.valueOf(args[0]) : "entities";
         return runCommandReport("follow " + target).toString();
     }
 
-    public static String tunnelReport(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static String tunnelReport(Object[] args) {
         return runCommandReport("tunnel").toString();
     }
 
     /** JS binding for {@link #runWatch(double)}, as a JSON string. */
-    public static String watchReport(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static String watchReport(Object[] args) {
         double timeoutSec = args.length > 0 && args[0] instanceof Number n ? n.doubleValue() : 60.0;
         return runWatch(timeoutSec).toString();
     }
 
-    public static boolean stop(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        return cancel(cx, thisObj, args, funObj);
+    public static boolean stop(Object[] args) {
+        return cancel(args);
     }
 
     public static boolean cancelInternal() {
@@ -701,9 +988,9 @@ public final class BaritoneBridge {
                 try {
                     Object pb = br.getClass().getMethod("getPathingBehavior").invoke(br);
                     pb.getClass().getMethod("cancelEverything").invoke(pb);
-                    if (activeClear != null) {
-                        restoreClearSettings(activeClear);
-                        activeClear = null;
+                    if (activeBuild != null) {
+                        restoreBuildSettings(activeBuild);
+                        activeBuild = null;
                     }
                     ScriptEngine.clearNavigationOwner();
                     try {
@@ -720,22 +1007,26 @@ public final class BaritoneBridge {
         return execCommand("cancel");
     }
 
-    public static boolean cancel(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static boolean cancel(Object[] args) {
         return cancelInternal();
     }
 
-    public static boolean forceCancel(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static boolean cancelOwned(Object[] args) {
+        return ScriptEngine.submitToGameThread(() -> ScriptEngine.ownsNavigation() && cancelInternal());
+    }
+
+    public static boolean forceCancel(Object[] args) {
         clearKnownGoal(false);
         boolean ok = execCommand("forcecancel");
         cancelInternal();
         return ok;
     }
 
-    public static boolean pause(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static boolean pause(Object[] args) {
         return execCommand("pause");
     }
 
-    public static boolean resume(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static boolean resume(Object[] args) {
         return execCommand("resume");
     }
 
@@ -763,7 +1054,7 @@ public final class BaritoneBridge {
         Class<?> api = resolveBaritoneApiClass();
         if (api == null) {
             String detail = "Baritone native API (baritone.api.BaritoneAPI) is unavailable in "
-                    + mode(null, null, null, null) + " mode; cannot observe Baritone state.";
+                    + mode(null) + " mode; cannot observe Baritone state.";
             lastBaritoneError = detail;
             return StateCheck.error(detail);
         }
@@ -843,16 +1134,16 @@ public final class BaritoneBridge {
         }
     }
 
+    public static boolean idleForFlow() {
+        return queryBaritoneState(true).state() == BaritoneState.IDLE && !isPausedNow();
+    }
+
     public static boolean idleForBuildCleanup() {
         return queryBaritoneState().state() == BaritoneState.IDLE && !probeProcess("getBuilderProcess").active();
     }
 
-    public static boolean isIdle(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static boolean idle() {
         return queryBaritoneState().state() == BaritoneState.IDLE;
-    }
-
-    public static boolean isActive(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        return isActiveInternal();
     }
 
     /**
@@ -898,10 +1189,10 @@ public final class BaritoneBridge {
      * checks warnings before completion, verifies known coordinate goals, and requires either an observed
      * active sample or a verified coordinate goal before reporting completion.
      */
-    public static Scriptable waitUntil(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static JsonObject waitUntil(Object[] args) {
         double timeoutSec = args.length > 0 && args[0] instanceof Number n ? n.doubleValue() : 15.0;
         double stallSec = args.length > 1 && args[1] instanceof Number n2 ? n2.doubleValue() : 4.0;
-        boolean failOnWarning = args.length <= 2 || cx.toBoolean(args[2]);
+        boolean failOnWarning = args.length <= 2 || (boolean) args[2];
 
         long startMs = System.currentTimeMillis();
         long warnSinceMs = (lastNavStartMs > 0L && startMs - lastNavStartMs <= 10_000L) ? lastNavStartMs : startMs;
@@ -1041,24 +1332,16 @@ public final class BaritoneBridge {
             }
         }
 
-        Scriptable res = cx.newObject(thisObj);
-        res.put(cx, "ok", res, ok);
-        res.put(cx, "reason", res, reason);
-        res.put(cx, "detail", res, detail);
-        res.put(cx, "elapsedMs", res, System.currentTimeMillis() - startMs);
+        JsonObject res = new JsonObject();
+        res.addProperty("ok", ok);
+        res.addProperty("reason", reason);
+        res.addProperty("detail", detail);
+        res.addProperty("elapsedMs", System.currentTimeMillis() - startMs);
         return res;
-    }
-
-    public static boolean isPaused(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        return paused(cx, thisObj, args, funObj);
     }
 
     /** Pause state for the MCP control tools, which answer without entering the script engine. */
     public static boolean isPausedNow() {
-        return paused(null, null, null, null);
-    }
-
-    public static boolean paused(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
         Object br = getPrimaryBaritone();
         if (br == null) return false;
         return ScriptEngine.submitToGameThread(() -> {
@@ -1103,8 +1386,8 @@ public final class BaritoneBridge {
         return runQuietCommand("resume");
     }
 
-    public static boolean command(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        String raw = cx.toString(args[0]).trim();
+    public static boolean command(Object[] args) {
+        String raw = String.valueOf(args[0]).trim();
         trackCommandState(raw);
         return execCommand(raw);
     }
@@ -1134,13 +1417,13 @@ public final class BaritoneBridge {
      * JS binding for {@link #runCommandReport(String)}. Returns the report as a JSON string so
      * scripts can {@code JSON.parse} it and the MCP layer can pass it through unchanged.
      */
-    public static String commandReport(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        String raw = args.length > 0 && args[0] != null ? cx.toString(args[0]) : "";
+    public static String commandReport(Object[] args) {
+        String raw = args.length > 0 && args[0] != null ? String.valueOf(args[0]) : "";
         return runCommandReport(raw).toString();
     }
 
     /** JS binding for {@link #buildStatusReport()}, as a JSON string. */
-    public static String statusReport(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static String statusReport(Object[] args) {
         return buildStatusReport().toString();
     }
 
@@ -1160,7 +1443,7 @@ public final class BaritoneBridge {
 
         JsonObject out = new JsonObject();
         out.addProperty("command", normalized);
-        out.addProperty("mode", mode(null, null, null, null));
+        out.addProperty("mode", mode(null));
         out.addProperty("accepted", false);
         out.addProperty("active", false);
 
@@ -1229,7 +1512,7 @@ public final class BaritoneBridge {
             out.addProperty("ok", true);
             out.addProperty("reason", "");
             out.addProperty("detail", detail);
-            out.addProperty("etaSeconds", started ? eta(null, null, null, null) : -1.0);
+            out.addProperty("etaSeconds", started ? eta(null) : -1.0);
             out.addProperty("elapsedMs", System.currentTimeMillis() - startMs);
             return out;
         }
@@ -1336,17 +1619,98 @@ public final class BaritoneBridge {
     }
 
     /** Mode, activity, current process, ETA and the most recent Baritone complaint. */
+    private static Object read(Object instance, String method) throws ReflectiveOperationException {
+        return instance.getClass().getMethod(method).invoke(instance);
+    }
+
+    /** Client thread only. No disk reads, region loading or cache writes. */
+    public static BlockState cachedBlock(BlockPos pos) {
+        var level = Minecraft.getInstance().level;
+        if (level == null || level.isOutsideBuildHeight(pos)) return null;
+        try {
+            Object br = getPrimaryBaritone();
+            if (br == null) return null;
+            Object world = read(read(br,"getWorldProvider"),"getCurrentWorld");
+            if (world == null) return null;
+            Object cache = read(world,"getCachedWorld");
+            int x = pos.getX(), z = pos.getZ();
+            if (!Boolean.TRUE.equals(cache.getClass().getMethod("isCached",int.class,int.class).invoke(cache,x,z))) return null;
+            Object region = cache.getClass().getMethod("getRegion",int.class,int.class).invoke(cache,x>>9,z>>9);
+            return region == null ? null : (BlockState)region.getClass().getMethod("getBlock",int.class,int.class,int.class)
+                    .invoke(region,x & 511,pos.getY(),z & 511);
+        } catch (ReflectiveOperationException | RuntimeException ignored) { return null; }
+    }
+
+    /** Bounded native path snapshot. Never start, cancel or recalculate a process here. */
+    public static JsonObject pathReport() {
+        return ScriptEngine.submitToGameThread(() -> {
+            var out = new JsonObject();
+            var p = Minecraft.getInstance().player;
+            if (p == null) return out;
+            var feet = p.blockPosition();
+            var sides = new JsonObject();
+            for (var dir : net.minecraft.core.Direction.Plane.HORIZONTAL) {
+                var cell = feet.relative(dir);
+                if (!p.level().hasChunkAt(cell)) continue;
+                for (int h=0;h<2;h++) {
+                    var q = cell.above(h);
+                    var state = p.level().getBlockState(q);
+                    if (!state.getCollisionShape(p.level(),q).isEmpty()) {
+                        sides.addProperty(dir.getName(),net.minecraft.core.registries.BuiltInRegistries.BLOCK
+                                .getKey(state.getBlock()).toString()+"@"+h);
+                        break;
+                    }
+                }
+            }
+            out.add("blocked",sides);
+            try {
+                Object br = getPrimaryBaritone();
+                if (br == null) return out;
+                Object behavior = read(br,"getPathingBehavior");
+                Object goal = read(behavior,"getGoal");
+                if (goal != null) out.addProperty("goal",goal.getClass().getSimpleName());
+                out.addProperty("calculating",((java.util.Optional<?>)read(behavior,"getInProgress")).isPresent());
+                out.addProperty("nextSegment",read(behavior,"getNext")!=null);
+                var active = new com.google.gson.JsonArray();
+                for (String name : List.of("CustomGoal","Mine","Builder","Follow","Explore","Farm","GetToBlock")) {
+                    var state = probeProcess("get"+name+"Process");
+                    if (state.active()) active.add(name);
+                }
+                out.add("processes",active);
+                Object executor = read(behavior,"getCurrent");
+                if (executor == null) return out;
+                Object path = read(executor,"getPath");
+                int index = (int)read(executor,"getPosition");
+                // Path itself is package-private in 1.10.5. Invoke its public contract.
+                var contract=Class.forName("baritone.api.pathing.calc.IPath",true,br.getClass().getClassLoader());
+                var nodes = (List<?>)contract.getMethod("positions").invoke(path);
+                out.addProperty("index",index);
+                out.addProperty("length",nodes.size());
+                out.addProperty("expanded",(int)contract.getMethod("getNumNodesConsidered").invoke(path));
+                var ahead = new com.google.gson.JsonArray();
+                for (int i=Math.max(0,index);i<Math.min(nodes.size(),index+5);i++) {
+                    var q = (BlockPos)nodes.get(i);
+                    var xyz = new com.google.gson.JsonArray();
+                    xyz.add(q.getX()); xyz.add(q.getY()); xyz.add(q.getZ());
+                    ahead.add(xyz);
+                }
+                out.add("ahead",ahead);
+            } catch (ReflectiveOperationException | RuntimeException e) { out.addProperty("nativeUnavailable",true); }
+            return out;
+        });
+    }
+
     public static JsonObject buildStatusReport() {
         JsonObject out = new JsonObject();
-        out.addProperty("mode", mode(null, null, null, null));
+        out.addProperty("mode", mode(null));
         out.addProperty("loaded", isAnyAvailable());
 
         StateCheck state = queryBaritoneState();
         out.addProperty("state", state.state().name().toLowerCase(Locale.ROOT));
         out.addProperty("active", state.state() == BaritoneState.ACTIVE);
-        out.addProperty("paused", paused(null, null, null, null));
+        out.addProperty("paused", isPausedNow());
         if (!state.detail().isEmpty()) out.addProperty("detail", state.detail());
-        out.addProperty("etaSeconds", state.state() == BaritoneState.ACTIVE ? eta(null, null, null, null) : -1.0);
+        out.addProperty("etaSeconds", state.state() == BaritoneState.ACTIVE ? eta(null) : -1.0);
 
         ProcessInfo process = currentProcess();
         if (process != null && !process.name().isEmpty()) out.addProperty("process", process.name());
@@ -1445,11 +1809,34 @@ public final class BaritoneBridge {
         });
     }
 
-    public static Object setting(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        String name = cx.toString(args[0]);
+    /** Read a consistent set of setting values on one client tick. No setters here. */
+    public static JsonObject settings(Object[] args) {
+        if (args.length == 0 || args.length > 16) throw new IllegalArgumentException("Expected 1-16 setting names");
+        String[] names = Arrays.stream(args).map(String::valueOf).toArray(String[]::new);
+        Class<?> api = resolveBaritoneApiClass();
+        return ScriptEngine.submitToGameThread(() -> {
+            JsonObject result = new JsonObject();
+            if (api == null) return result;
+            try {
+                Object settings = api.getMethod("getSettings").invoke(null);
+                for (String name : names) {
+                    Object value = settingValue(settings, name);
+                    if (value != null) result.addProperty(name, value.toString());
+                }
+            } catch (ReflectiveOperationException error) {
+                // A partial sample cannot establish safety.
+                return new JsonObject();
+            }
+            return result;
+        });
+    }
+
+    public static Object setting(Object[] args) {
+        String name = String.valueOf(args[0]);
         if (args.length > 1) {
-            String val = cx.toString(args[1]);
-            return execCommand("set " + name + " " + val);
+            String val = String.valueOf(args[1]);
+            return ScriptEngine.submitToGameThread(() -> guardedSettings != null && SCOPED.contains(name)
+                    ? scopedSetting(name, val) : execCommand("set " + name + " " + val));
         }
         Class<?> api = resolveBaritoneApiClass();
         if (api == null) return null;
@@ -1467,7 +1854,7 @@ public final class BaritoneBridge {
         });
     }
 
-    public static double eta(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static double eta(Object[] args) {
         Object br = getPrimaryBaritone();
         if (br == null) return -1;
         return ScriptEngine.submitToGameThread(() -> {
@@ -1483,7 +1870,7 @@ public final class BaritoneBridge {
         });
     }
 
-    public static String version(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static String version(Object[] args) {
         var baritone = ModList.get().getModContainerById("baritone");
         if (baritone.isEmpty()) {
             baritone = ModList.get().getModContainerById("baritones");

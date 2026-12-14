@@ -1,0 +1,8 @@
+{"timeout":280,"steps":[
+  {"op":"gather","item":"minecraft:raw_iron","gain":10,"seconds":80},
+  {"op":"travel","home":"$point:home"},
+  {"op":"smelt","station":"$point:furnace","input":"minecraft:raw_iron","fuel":"minecraft:coal","count":10},
+  {"op":"visit","position":"$point:bench","block":"minecraft:crafting_table"},
+  {"op":"craft","items":{"minecraft:iron_pickaxe":1}},
+  {"op":"store","station":"$point:chest","items":{"minecraft:iron_ingot":7}}
+]}

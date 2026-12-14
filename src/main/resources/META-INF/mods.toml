@@ -23,13 +23,6 @@ versionRange = "[1.20,1.20.2)"
 ordering = "NONE"
 side = "CLIENT"
 
-[[dependencies.${mod_id}]]
-modId = "rhino"
-mandatory = true
-versionRange = "[0,)"
-ordering = "NONE"
-side = "CLIENT"
-
 # Baritone is required to navigate: mine, build, farm, explore and follow are its processes, and the
 # combat guard hands routeing back to it between fights. It still cannot be a mandatory dependency,
 # because some distributions ship it as a plain library jar without mods.toml - Forge then does not

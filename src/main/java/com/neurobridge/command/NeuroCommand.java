@@ -3,6 +3,7 @@ package com.neurobridge.command;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
+import com.neurobridge.combat.AutoHunt;
 import com.neurobridge.combat.CombatGuard;
 import com.neurobridge.combat.CombatMode;
 import com.neurobridge.config.NeuroConfig;
@@ -25,6 +26,8 @@ public final class NeuroCommand {
     public static LiteralArgumentBuilder<CommandSourceStack> create(String rootName) {
         return Commands.literal(rootName)
                 .executes(ctx -> sendStatus(ctx.getSource()))
+                .then(Commands.literal("hunt").executes(ctx -> { AutoHunt.menu(); return 1; })
+                        .then(Commands.literal("off").executes(ctx -> { AutoHunt.stop(); return 1; })))
                 .then(Commands.literal("status").executes(ctx -> sendStatus(ctx.getSource())))
                 .then(Commands.literal("start").executes(ctx -> {
                     NeuroConfig cfg = NeuroConfig.get();

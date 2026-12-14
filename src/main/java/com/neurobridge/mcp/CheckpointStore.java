@@ -27,7 +27,19 @@ final class CheckpointStore {
         }
     }
 
-    synchronized List<Checkpoint> list(Path file) throws IOException {
+    private static TaskMemory.Bundle bundle(Path file) throws IOException {
+        return file.getFileName().toString().equals("neurobridge-checkpoints.json") ? TaskMemory.bundle(file) : null;
+    }
+
+    List<Checkpoint> list(Path file) throws IOException {
+        synchronized (TaskMemory.class) {
+            var data = bundle(file);
+            if (data!=null) return data.points();
+            return legacy(file);
+        }
+    }
+
+    private List<Checkpoint> legacy(Path file) throws IOException {
         String json = WorldMemoryFiles.read(file);
         if (json == null) return List.of();
         try {
@@ -47,12 +59,16 @@ final class CheckpointStore {
     }
 
     // Serialize the full read-modify-write across MCP connections.
-    synchronized void save(Path file, Checkpoint checkpoint) throws IOException {
-        checkpoint.validate();
-        List<Checkpoint> checkpoints = new ArrayList<>(list(file));
-        checkpoints.removeIf(existing -> existing.name().equals(checkpoint.name()));
-        checkpoints.add(0, checkpoint);
-
-        WorldMemoryFiles.write(file, GSON.toJson(checkpoints));
+    void save(Path file, Checkpoint checkpoint) throws IOException {
+        synchronized (TaskMemory.class) {
+            checkpoint.validate();
+            var data = bundle(file);
+            List<Checkpoint> checkpoints = new ArrayList<>(data == null ? legacy(file) : data.points());
+            checkpoints.removeIf(existing -> existing.name().equals(checkpoint.name()));
+            checkpoints.add(0, checkpoint);
+            if (data == null) WorldMemoryFiles.write(file, GSON.toJson(checkpoints));
+            else WorldMemoryFiles.write(TaskMemory.bundleFile(file),
+                    GSON.toJson(new TaskMemory.Bundle(data.task(),checkpoints)));
+        }
     }
 }

@@ -1,8 +1,6 @@
 package com.neurobridge.api;
 
 import com.google.gson.JsonObject;
-import dev.latvian.mods.rhino.Context;
-import dev.latvian.mods.rhino.Scriptable;
 
 final class ActionResult {
     static final String OK = "";
@@ -18,20 +16,19 @@ final class ActionResult {
 
     private ActionResult() {}
 
-    static Scriptable result(Context cx, Scriptable scope, String reason, Object... payload) {
-        Scriptable obj = cx.newObject(scope);
-        obj.put(cx, "ok", obj, reason.isEmpty());
-        obj.put(cx, "reason", obj, reason);
-        for (int i = 0; i < payload.length; i += 2) {
-            obj.put(cx, (String) payload[i], obj, payload[i + 1]);
-        }
-        return obj;
-    }
-
-    static JsonObject jsonResult(String reason) {
+    static JsonObject jsonResult(String reason, Object... payload) {
         JsonObject obj = new JsonObject();
         obj.addProperty("ok", reason.isEmpty());
         obj.addProperty("reason", reason);
+        for (int i = 0; i < payload.length; i += 2) {
+            String key = (String) payload[i];
+            Object value = payload[i + 1];
+            if (value == null || value instanceof com.google.gson.JsonElement) obj.add(key, (com.google.gson.JsonElement) value);
+            else if (value instanceof Number n) obj.addProperty(key, n);
+            else if (value instanceof Boolean b) obj.addProperty(key, b);
+            else if (value instanceof String text) obj.addProperty(key, text);
+            else throw new IllegalArgumentException("Invalid action result field: " + key);
+        }
         return obj;
     }
 

@@ -5,6 +5,10 @@ import static com.neurobridge.mcp.CollectCheckpoint.*;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 import com.neurobridge.api.ApiFailure;
+import com.neurobridge.api.GuiApi;
+import com.neurobridge.api.InventoryApi;
+import com.neurobridge.api.PlayerApi;
+import com.neurobridge.api.WorldApi;
 import com.neurobridge.script.ScriptEngine;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
@@ -155,22 +159,26 @@ final class CollectProcedure {
             throw new ApiFailure("world_changed", "Return to the run's world and dimension");
         Step step = run.steps().get(index);
         Point p = step.source();
-        String script = """
-                (function() {
-                  function blocked(reason) { return JSON.stringify({ok:false,reason:reason}); }
-                  if (mc.world.getDimension() !== %s) return blocked('world_changed');
-                  if (mc.gui.isOpen() && !mc.gui.close().ok) return blocked('screen_blocked');
-                  var check = mc.player.canInteract(%d,%d,%d);
-                  if (!check.ok) return blocked(check.reason);
-                  var opened = mc.player.interactBlock(%d,%d,%d);
-                  if (!opened.ok || !mc.gui.isOpen()) return blocked(opened.reason || 'screen_not_opened');
-                  var result = mc.inv.takeContainerItem(%s,%d);
-                  mc.waitTick();
-                  return JSON.stringify(result);
-                })()
-                """.formatted(GSON.toJson(run.dimension()), p.x(), p.y(), p.z(), p.x(), p.y(), p.z(),
-                        GSON.toJson(step.item()), amount);
-        return GSON.fromJson(ScriptEngine.get().evalMcpSync(script), JsonObject.class);
+        return ScriptEngine.get().action("collect.transfer", () -> {
+            if (!run.dimension().equals(WorldApi.getDimension())) return rejected("world_changed");
+            if (GuiApi.isOpen() && !GuiApi.closeScreen().get("ok").getAsBoolean()) return rejected("screen_blocked");
+            Object[] coords = {p.x(),p.y(),p.z()};
+            var check = PlayerApi.canInteract(coords);
+            if (!check.get("ok").getAsBoolean()) return check;
+            var opened = PlayerApi.interactBlock(coords);
+            if (!opened.get("ok").getAsBoolean()) return opened;
+            if (!GuiApi.isOpen()) return rejected("screen_not_opened");
+            var result = InventoryApi.takeContainerItem(new Object[]{step.item(),amount});
+            ScriptEngine.waitTicks(1);
+            return result;
+        });
+    }
+
+    private static JsonObject rejected(String reason) {
+        var result = new JsonObject();
+        result.addProperty("ok",false);
+        result.addProperty("reason",reason);
+        return result;
     }
 
     private static List<Step> parse(JsonObject args) {

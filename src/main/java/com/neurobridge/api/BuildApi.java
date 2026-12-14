@@ -5,11 +5,7 @@ import com.google.gson.JsonObject;
 import com.neurobridge.config.NeuroConfig;
 import com.neurobridge.script.BaritoneBridge;
 import com.neurobridge.script.ScriptEngine;
-import dev.latvian.mods.rhino.Context;
-import dev.latvian.mods.rhino.Function;
-import dev.latvian.mods.rhino.NativeArray;
-import dev.latvian.mods.rhino.Scriptable;
-import dev.latvian.mods.rhino.Undefined;
+import com.neurobridge.script.ScriptUndefined;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
@@ -39,7 +35,6 @@ import java.util.function.Predicate;
 
 /** In-memory plans and world comparisons. The stored plan is only accessed on the game thread. */
 public final class BuildApi {
-    public static final List<String> FUNCTIONS = List.of("create", "road", "clear", "preview", "start", "verify", "cleanup");
     private static final Minecraft MC = Minecraft.getInstance();
     private static final int MAX_BLOCKS = 2048;
     private static final int MAX_COLUMNS = 512;
@@ -61,22 +56,22 @@ public final class BuildApi {
     private record Height(BlockPos column, int y) {}
 
     /** create([x,y,z], [[dx,dy,dz,blockId], ...]); block IDs use default states. */
-    public static Scriptable create(Context cx, Scriptable self, Object[] args, Function fn) {
-        BlockPos origin = position(array(arg(args, 0), 3, 3, "origin"), cx, 30_000_000);
-        NativeArray input = array(arg(args, 1), 1, MAX_BLOCKS, "blocks");
+    public static JsonObject create(Object[] args) {
+        BlockPos origin = position(array(arg(args, 0), 3, 3, "origin"), 30_000_000);
+        List<?> input = array(arg(args, 1), 1, MAX_BLOCKS, "blocks");
         Set<BlockPos> keepClear = new LinkedHashSet<>();
-        if (args.length > 2 && args[2] != null && !Undefined.isUndefined(args[2])) {
-            NativeArray spaces = array(args[2], 0, MAX_BLOCKS, "keepClear");
-            for (int i = 0; i < spaces.getLength(); i++) {
-                NativeArray row = array(spaces.get(cx, i, spaces), 3, 3, "keepClear entry");
-                keepClear.add(origin.offset(position(row, cx, MAX_BLOCKS)));
+        if (args.length > 2 && args[2] != null && args[2] != ScriptUndefined.VALUE) {
+            List<?> spaces = array(args[2], 0, MAX_BLOCKS, "keepClear");
+            for (int i = 0; i < spaces.size(); i++) {
+                List<?> row = array(spaces.get(i), 3, 3, "keepClear entry");
+                keepClear.add(origin.offset(position(row, MAX_BLOCKS)));
             }
         }
         List<Cell> cells = new ArrayList<>();
-        for (int index = 0; index < input.getLength(); index++) {
-            NativeArray row = array(input.get(cx, index, input), 4, 4, "block entry");
-            BlockPos offset = position(row, cx, MAX_BLOCKS);
-            Object item = row.get(cx, 3, row);
+        for (int index = 0; index < input.size(); index++) {
+            List<?> row = array(input.get(index), 4, 4, "block entry");
+            BlockPos offset = position(row, MAX_BLOCKS);
+            Object item = row.get(3);
             ResourceLocation id = item instanceof CharSequence
                     ? ResourceLocation.tryParse(BlockIds.normalize(item.toString())) : null;
             if (id == null) throw failure("invalid_argument", "Each block entry needs a valid block id");
@@ -102,21 +97,21 @@ public final class BuildApi {
             }
             return store(level, blocks, keepClear, Kind.STRUCTURE, Map.of());
         });
-        return (Scriptable) ApiRead.toJs(cx, self, report);
+        return report;
     }
 
     /** road([[x,y,z],...], width?, maxFill?, {flush: boolean}); Y is the approximate road surface. */
-    public static Scriptable road(Context cx, Scriptable self, Object[] args, Function fn) {
-        NativeArray input = array(arg(args, 0), 2, 32, "waypoints");
+    public static JsonObject road(Object[] args) {
+        List<?> input = array(arg(args, 0), 2, 32, "waypoints");
         Object widthArg = arg(args, 1);
-        int width = widthArg == null || Undefined.isUndefined(widthArg) ? 1 : integer(widthArg, 1, 5, "width");
+        int width = widthArg == null || widthArg == ScriptUndefined.VALUE ? 1 : integer(widthArg, 1, 5, "width");
         if ((width & 1) == 0) throw failure("invalid_argument", "Width must be 1, 3 or 5");
         Object fillArg = arg(args, 2);
-        int maxFill = fillArg == null || Undefined.isUndefined(fillArg) ? 2 : integer(fillArg, 0, 4, "maxFill");
-        boolean flush = flushOption(cx, arg(args, 3));
+        int maxFill = fillArg == null || fillArg == ScriptUndefined.VALUE ? 2 : integer(fillArg, 0, 4, "maxFill");
+        boolean flush = flushOption(arg(args, 3));
         List<BlockPos> points = new ArrayList<>();
-        for (int index = 0; index < input.getLength(); index++) {
-            points.add(position(array(input.get(cx, index, input), 3, 3, "waypoint"), cx, 30_000_000));
+        for (int index = 0; index < input.size(); index++) {
+            points.add(position(array(input.get(index), 3, 3, "waypoint"), 30_000_000));
         }
         Map<BlockPos, Integer> footprint = footprint(points, width / 2);
         JsonObject report = ScriptEngine.submitToGameThread(() -> {
@@ -144,12 +139,12 @@ public final class BuildApi {
             }
             return store(level, blocks, Set.of(), Kind.ROAD, Map.of());
         });
-        return (Scriptable) ApiRead.toJs(cx, self, report);
+        return report;
     }
 
-    public static Scriptable clear(Context cx, Scriptable self, Object[] args, Function fn) {
-        BlockPos a = position(array(arg(args, 0), 3, 3, "first corner"), cx, 30_000_000);
-        BlockPos b = position(array(arg(args, 1), 3, 3, "second corner"), cx, 30_000_000);
+    public static JsonObject clear(Object[] args) {
+        BlockPos a = position(array(arg(args, 0), 3, 3, "first corner"), 30_000_000);
+        BlockPos b = position(array(arg(args, 1), 3, 3, "second corner"), 30_000_000);
         long volume = (Math.abs((long) a.getX() - b.getX()) + 1)
                 * (Math.abs((long) a.getY() - b.getY()) + 1);
         if (volume > MAX_BLOCKS / (Math.abs((long) a.getZ() - b.getZ()) + 1)) {
@@ -166,22 +161,30 @@ public final class BuildApi {
             }
             return store(level, cells, Set.of(), Kind.CLEAR, Map.of());
         });
-        return (Scriptable) ApiRead.toJs(cx, self, report);
+        return report;
     }
 
-    public static Scriptable preview(Context cx, Scriptable self, Object[] args, Function fn) {
-        return (Scriptable) ApiRead.toJs(cx, self, inspect(args, false));
+    public static JsonObject preview(Object[] args) {
+        return inspect(args, false);
     }
 
-    public static Scriptable verify(Context cx, Scriptable self, Object[] args, Function fn) {
-        return (Scriptable) ApiRead.toJs(cx, self, inspect(args, false));
+    public static JsonObject verify(Object[] args) {
+        return inspect(args, false);
     }
 
-    public static Scriptable start(Context cx, Scriptable self, Object[] args, Function fn) {
-        return (Scriptable) ApiRead.toJs(cx, self, inspect(args, true));
+    public static JsonObject start(Object[] args) {
+        return inspect(args, true);
     }
 
-    public static Scriptable cleanup(Context cx, Scriptable self, Object[] args, Function fn) {
+    public static JsonObject progress(Object[] args) {
+        return inspect(args, false, true);
+    }
+
+    public static JsonObject startLayers(Object[] args) {
+        return inspect(args, true, true);
+    }
+
+    public static JsonObject cleanup(Object[] args) {
         int id = integer(arg(args, 0), 1, Integer.MAX_VALUE, "plan id");
         List<BlockPos> targets = ScriptEngine.submitToGameThread(() -> {
             requireLevel();
@@ -206,11 +209,11 @@ public final class BuildApi {
                 continue;
             }
             if (attempts++ >= MAX_EXAMPLES) break;
-            Scriptable result = PlayerApi.breakScaffold(cx, self, pos, eligible);
-            if (Boolean.TRUE.equals(result.get(cx, "ok", result))) {
+            JsonObject result = PlayerApi.breakScaffold(pos, eligible);
+            if (result.get("ok").getAsBoolean()) {
                 removed++;
             } else {
-                String reason = cx.toString(result.get(cx, "reason", result));
+                String reason = result.get("reason").getAsString();
                 sample(blocked, pos, "out_of_reach".equals(reason) ? "blocked_or_out_of_reach" : reason);
             }
         }
@@ -224,10 +227,14 @@ public final class BuildApi {
         report.addProperty("removed", removed);
         report.addProperty("remaining", remaining);
         report.add("examples", blocked);
-        return (Scriptable) ApiRead.toJs(cx, self, report);
+        return report;
     }
 
     private static JsonObject inspect(Object[] args, boolean start) {
+        return inspect(args, start, false);
+    }
+
+    private static JsonObject inspect(Object[] args, boolean start, boolean layers) {
         int id = integer(arg(args, 0), 1, Integer.MAX_VALUE, "plan id");
         return ScriptEngine.submitToGameThread(() -> {
             ClientLevel level = requireLevel();
@@ -235,12 +242,14 @@ public final class BuildApi {
                 throw failure("unknown_plan", "Create a plan in this world first");
             }
             Plan current = plan;
-            JsonObject report = compare(level, current);
-            return start ? startPlan(level, current, report) : report;
+            if (layers && current.kind() != Kind.STRUCTURE && current.kind() != Kind.ROAD)
+                throw failure("unsupported_plan", "Layered placement requires a structure or non-flush road");
+            JsonObject report = compare(level, current, layers);
+            return start ? startPlan(level, current, report, layers) : report;
         });
     }
 
-    private static JsonObject startPlan(ClientLevel level, Plan current, JsonObject report) {
+    private static JsonObject startPlan(ClientLevel level, Plan current, JsonObject report, boolean layers) {
         int id = current.id();
         boolean clear = current.kind() == Kind.CLEAR;
         if (report.get("complete").getAsBoolean()) {
@@ -260,7 +269,7 @@ public final class BuildApi {
         } else {
             String name = "NeuroBridge " + (clear ? "clear " : "plan ") + id;
             JsonObject started = BaritoneBridge.startBuildPlan(name, current.min(), current.size(),
-                    current.cells(), (pos, state) -> canReplace(current, pos, state), clear);
+                    current.cells(), (pos, state) -> canReplace(current, pos, state), clear, layers);
             if (!clear && started.get("ok").getAsBoolean()) {
                 BuildScaffolds.start(level, id, name, current.cells().keySet());
             }
@@ -294,9 +303,9 @@ public final class BuildApi {
         int id = sequence == Integer.MAX_VALUE ? 1 : sequence + 1;
         Plan next = new Plan(id, new BlockPos(minX, minY, minZ), size, Collections.unmodifiableMap(blocks),
                 Collections.unmodifiableSet(keepClear), kind, Collections.unmodifiableMap(replaceable));
-        JsonObject report = compare(level, next);
+        JsonObject report = compare(level, next, false);
         if (kind == Kind.CLEAR) {
-            startPlan(level, next, report);
+            startPlan(level, next, report, false);
             if (!report.get("ok").getAsBoolean()) {
                 report.remove("planId");
                 return report;
@@ -308,7 +317,10 @@ public final class BuildApi {
         return report;
     }
 
-    private static JsonObject compare(ClientLevel level, Plan plan) {
+    private static JsonObject compare(ClientLevel level, Plan plan, boolean layers) {
+        int layer = Integer.MAX_VALUE;
+        Map<Block,Integer> needs = new LinkedHashMap<>();
+        BlockPos first = null;
         int matched = 0, missing = 0, conflicts = 0, unread = 0, unsupported = 0, vegetation = 0;
         int obstructed = 0, replacements = 0;
         JsonArray examples = new JsonArray();
@@ -346,6 +358,14 @@ public final class BuildApi {
                 if (plan.kind() == Kind.FLUSH_ROAD) replacements++;
             }
             missing++;
+            if (layers && !desired.isAir() && pos.getY() <= layer) {
+                if (pos.getY() < layer) {
+                    needs.clear();
+                    first = pos;
+                    layer = pos.getY();
+                }
+                needs.merge(desired.getBlock(), 1, Integer::sum);
+            }
             if (!desired.isAir()) required.merge(desired.getBlock(), 1, Integer::sum);
             if (desired.getBlock() instanceof FallingBlock && !hasSupport(level, plan, pos.below())) {
                 unsupported++;
@@ -376,6 +396,30 @@ public final class BuildApi {
         result.addProperty("planId", plan.id());
         result.add("origin", coordinates(plan.min()));
         result.add("size", coordinates(plan.size()));
+        if (layers && first != null) {
+            result.addProperty("layer", layer);
+            result.add("target", coordinates(first));
+            JsonArray stock = new JsonArray();
+            var inv = MC.player.getInventory();
+            for (var entry : needs.entrySet()) {
+                var item = entry.getKey().asItem();
+                int bar = 0, total = 0;
+                for (int i = 0; i < 36; i++) {
+                    var stack = inv.getItem(i);
+                    if (stack.is(item)) {
+                        if (i < 9) bar += stack.getCount();
+                        total += stack.getCount();
+                    }
+                }
+                JsonObject row = new JsonObject();
+                row.addProperty("item", BuiltInRegistries.ITEM.getKey(item).toString());
+                row.addProperty("need", entry.getValue());
+                row.addProperty("bar", bar);
+                row.addProperty("total", total);
+                stock.add(row);
+            }
+            result.add("stock", stock);
+        }
         result.addProperty("matched", matched);
         result.addProperty("missing", missing);
         result.addProperty("conflicts", conflicts);
@@ -393,7 +437,80 @@ public final class BuildApi {
         result.add("shortage", shortage);
         if (shortageTypes > MAX_SHORTAGE_TYPES) result.addProperty("moreShortageTypes", shortageTypes - MAX_SHORTAGE_TYPES);
         result.add("examples", examples);
+        if (!layers && plan.kind() == Kind.STRUCTURE) inspectSite(level, plan, result);
         return result;
+    }
+
+    // Only inspect requested cells and openings. Never clear a bounding rectangle.
+    private static void inspectSite(ClientLevel level, Plan plan, JsonObject report) {
+        var footprint = new LinkedHashSet<>(plan.cells().keySet());
+        footprint.addAll(plan.keepClear());
+        var tops = new LinkedHashMap<BlockPos,Integer>();
+        int ground = plan.cells().keySet().stream().mapToInt(BlockPos::getY).min().orElseThrow();
+        int plants = 0, gaps = 0;
+        for (BlockPos pos : footprint) {
+            if (plan.cells().containsKey(pos)) {
+                tops.merge(new BlockPos(pos.getX(), 0, pos.getZ()), pos.getY(), Math::max);
+                if (pos.getY() == ground && !hasSupport(level, plan, pos.below())) {
+                    if (gaps++ == 0) report.add("gapAt", coordinates(pos));
+                }
+            }
+            if (!loaded(level,pos) || pending(level,pos)) continue;
+            var state = level.getBlockState(pos);
+            if (isSiteVegetation(state)) {
+                if (plants++ == 0) {
+                    report.add("plantAt", coordinates(pos));
+                    report.addProperty("plantId", BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString());
+                }
+            }
+        }
+        report.addProperty("groundY", ground);
+        if (gaps > 0) report.addProperty("foundationGaps", gaps);
+        if (plants > 0) {
+            report.addProperty("plants", plants);
+            report.addProperty("canPrepare", report.get("conflicts").getAsInt() + report.get("obstructed").getAsInt() == plants
+                    && report.get("unverified").getAsInt() == 0 && report.get("unsupported").getAsInt() == 0
+                    && report.getAsJsonObject("shortage").size() == 0 && gaps == 0);
+        }
+        // Reverse search from ground-level exits over the planned top surfaces.
+        // This is a geometric warning only. Baritone still validates the live route.
+        int top = Collections.max(tops.values());
+        if (top - ground < 3) return;
+        var exits = new LinkedHashMap<BlockPos,BlockPos>();
+        var queue = new java.util.ArrayDeque<BlockPos>();
+        for (var entry : tops.entrySet()) {
+            var col = entry.getKey();
+            for (var dir : CARDINAL) {
+                var side = col.relative(dir);
+                if (tops.containsKey(side)) continue;
+                var feet = side.above(ground);
+                if (entry.getValue() + 1 - ground <= 3 && loaded(level, feet)
+                        && level.isEmptyBlock(feet) && level.isEmptyBlock(feet.above())
+                        && level.getBlockState(feet.below()).isFaceSturdy(level, feet.below(), Direction.UP)
+                        && !level.getBlockState(feet.below()).is(Blocks.MAGMA_BLOCK)) {
+                    exits.put(col, feet);
+                    queue.add(col);
+                    break;
+                }
+            }
+        }
+        while (!queue.isEmpty()) {
+            var col = queue.remove();
+            for (var dir : CARDINAL) {
+                var next = col.relative(dir);
+                if (!tops.containsKey(next)) continue;
+                int drop = tops.get(next) - tops.get(col);
+                if (drop >= 0 && drop <= 3 && exits.putIfAbsent(next, exits.get(col)) == null) queue.add(next);
+            }
+        }
+        for (var entry : tops.entrySet()) {
+            if (entry.getValue() != top) continue;
+            if (!exits.containsKey(entry.getKey())) {
+                report.add("descentRisk", coordinates(entry.getKey().above(top)));
+                break;
+            }
+            if (!report.has("exit")) report.add("exit", coordinates(exits.get(entry.getKey())));
+        }
     }
 
     private static boolean hasSupport(ClientLevel level, Plan plan, BlockPos below) {
@@ -472,11 +589,11 @@ public final class BuildApi {
         return store(level, blocks, Set.of(), Kind.FLUSH_ROAD, replaceable);
     }
 
-    private static boolean flushOption(Context cx, Object value) {
-        if (value == null || Undefined.isUndefined(value)) return false;
-        if (value instanceof Scriptable options && "Object".equals(options.getClassName())) {
-            Object flush = options.get(cx, "flush", options);
-            if (flush == Scriptable.NOT_FOUND || Undefined.isUndefined(flush)) return false;
+    private static boolean flushOption(Object value) {
+        if (value == null || value == ScriptUndefined.VALUE) return false;
+        if (value instanceof Map<?,?> options) {
+            Object flush = options.get("flush");
+            if (!options.containsKey("flush") || flush == ScriptUndefined.VALUE) return false;
             if (flush instanceof Boolean enabled) return enabled;
         }
         throw failure("invalid_argument", "Road options must be an object with an optional boolean flush");
@@ -504,6 +621,14 @@ public final class BuildApi {
     private static boolean isRoadVegetation(BlockState state) {
         return state.is(Blocks.GRASS) || state.is(Blocks.TALL_GRASS)
                 || state.is(Blocks.FERN) || state.is(Blocks.LARGE_FERN);
+    }
+
+    static boolean isSiteVegetation(BlockState state) {
+        return isRoadVegetation(state) || state.is(Blocks.DANDELION) || state.is(Blocks.POPPY)
+                || state.is(Blocks.BLUE_ORCHID) || state.is(Blocks.ALLIUM) || state.is(Blocks.AZURE_BLUET)
+                || state.is(Blocks.RED_TULIP) || state.is(Blocks.ORANGE_TULIP) || state.is(Blocks.WHITE_TULIP)
+                || state.is(Blocks.PINK_TULIP) || state.is(Blocks.OXEYE_DAISY) || state.is(Blocks.CORNFLOWER)
+                || state.is(Blocks.LILY_OF_THE_VALLEY);
     }
 
     /** Raise low columns until adjacent road heights differ by at most one. */
@@ -543,14 +668,14 @@ public final class BuildApi {
         return args.length > index ? args[index] : null;
     }
 
-    private static NativeArray array(Object value, int min, int max, String name) {
-        if (value instanceof NativeArray arr && arr.getLength() >= min && arr.getLength() <= max) return arr;
+    private static List<?> array(Object value, int min, int max, String name) {
+        if (value instanceof List<?> arr && arr.size() >= min && arr.size() <= max) return arr;
         throw failure("invalid_argument", name + " must be an array with " + min + (min == max ? "" : ".." + max) + " entries");
     }
 
-    private static BlockPos position(NativeArray arr, Context cx, int limit) {
-        return new BlockPos(integer(arr.get(cx, 0, arr), -limit, limit, "x"),
-                integer(arr.get(cx, 1, arr), -limit, limit, "y"), integer(arr.get(cx, 2, arr), -limit, limit, "z"));
+    private static BlockPos position(List<?> arr, int limit) {
+        return new BlockPos(integer(arr.get(0), -limit, limit, "x"),
+                integer(arr.get(1), -limit, limit, "y"), integer(arr.get(2), -limit, limit, "z"));
     }
 
     private static int integer(Object value, int min, int max, String name) {

@@ -9,13 +9,7 @@ public class BotInput extends Input {
     @Override
     public void tick(boolean isSneaking, float f) {
         PlayerController ctrl = PlayerController.get();
-        this.forwardImpulse = 0.0F;
-        this.leftImpulse = 0.0F;
-
-        if (ctrl.isForward()) this.forwardImpulse += 1.0F;
-        if (ctrl.isBackward()) this.forwardImpulse -= 1.0F;
-        if (ctrl.isLeft()) this.leftImpulse += 1.0F;
-        if (ctrl.isRight()) this.leftImpulse -= 1.0F;
+        directions(ctrl.isForward(), ctrl.isBackward(), ctrl.isLeft(), ctrl.isRight());
 
         this.jumping = ctrl.isJumpHold();
         this.shiftKeyDown = ctrl.isSneakHold();
@@ -27,5 +21,15 @@ public class BotInput extends Input {
             this.leftImpulse *= f;
             this.forwardImpulse *= f;
         }
+    }
+
+    // LocalPlayer.rideTick reads the four keys, while walking uses the impulses.
+    void directions(boolean forward, boolean backward, boolean left, boolean right) {
+        this.up = forward;
+        this.down = backward;
+        this.left = left;
+        this.right = right;
+        this.forwardImpulse = forward == backward ? 0 : forward ? 1 : -1;
+        this.leftImpulse = left == right ? 0 : left ? 1 : -1;
     }
 }

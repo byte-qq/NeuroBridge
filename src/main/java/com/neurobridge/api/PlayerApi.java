@@ -1,5 +1,7 @@
 package com.neurobridge.api;
 
+import com.google.gson.JsonObject;
+
 import com.neurobridge.combat.CombatGuard;
 
 import com.neurobridge.config.NeuroConfig;
@@ -7,10 +9,6 @@ import com.neurobridge.control.MiningConfirmation;
 import com.neurobridge.control.PlayerController;
 import com.neurobridge.script.BaritoneBridge;
 import com.neurobridge.script.ScriptEngine;
-import dev.latvian.mods.rhino.Context;
-import dev.latvian.mods.rhino.Function;
-import dev.latvian.mods.rhino.NativeArray;
-import dev.latvian.mods.rhino.Scriptable;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.InBedChatScreen;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -28,10 +26,11 @@ import net.minecraft.world.inventory.ClickType;
 import net.minecraft.world.item.context.BlockPlaceContext;
 import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
+import net.minecraft.network.protocol.game.ServerboundPlayerCommandPacket;
 import net.minecraft.util.Mth;
-import dev.latvian.mods.rhino.Undefined;
-import net.minecraft.world.effect.MobEffectInstance;
+import com.neurobridge.script.ScriptUndefined;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.vehicle.Boat;
 import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.BlockItem;
@@ -50,9 +49,7 @@ import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
-import java.util.Arrays;
 import java.util.Comparator;
-import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
@@ -69,34 +66,6 @@ import static com.neurobridge.api.ActionResult.*;
 public final class PlayerApi {
     private static final Minecraft MC = Minecraft.getInstance();
 
-    public static final List<String> FUNCTIONS = Arrays.asList(
-            // Movement
-            "forward", "back", "left", "right", "strafe", "stop",
-            "jump", "jumpHold", "sneak", "sprint", "stopSprint",
-            // Rotation
-            "lookAt", "lookAtBlock", "lookForward", "setYaw", "setPitch", "getYaw", "getPitch",
-            // Position & physics
-            "getX", "getY", "getZ", "getPos", "getEyePos", "getVelocity",
-            "distanceTo", "eyeDistanceTo",
-            "isOnGround", "isInWater", "isSneaking", "isSprinting", "isSleeping",
-            // Stats
-            "getHealth", "getPlayerHealth", "getMaxHealth",
-            "getHunger", "getPlayerHunger", "getSaturation",
-            "getArmor", "getPlayerArmor", "getXpLevel", "getEffects",
-            "getAttackCooldown", "getReachDistance",
-            // Visibility & reach
-            "canReach", "canSeeBlock", "canInteract",
-            // Chat & commands
-            "chat", "sendChat", "command",
-            // Interactions & survival actions
-            "attack", "attackEntity", "attackNearestHostile", "interactEntity", "interactBlock",
-            "use", "useItem", "startUse", "stopUse", "eat", "eatSmart",
-            "sleepAt", "sleepNearestBed", "skipNight", "wakeUp",
-            "collectNearbyDrops",
-            "breakBlock", "breakBlockAt",
-            "placeBlock", "placeBlockAt", "placeNear", "jumpAndPlaceBelow",
-            "swapHands", "drop", "dropSelectedStack", "pickBlock"
-    );
 
     private PlayerApi() {}
 
@@ -125,11 +94,11 @@ public final class PlayerApi {
         return new BlockPos(((Number) args[0]).intValue(), ((Number) args[1]).intValue(), ((Number) args[2]).intValue());
     }
 
-    private static Scriptable vector(Context cx, Scriptable scope, Vec3 point) {
-        Scriptable value = cx.newObject(scope);
-        value.put(cx, "x", value, point.x);
-        value.put(cx, "y", value, point.y);
-        value.put(cx, "z", value, point.z);
+    private static JsonObject vector(Vec3 point) {
+        JsonObject value = new JsonObject();
+        value.addProperty("x", point.x);
+        value.addProperty("y", point.y);
+        value.addProperty("z", point.z);
         return value;
     }
 
@@ -153,72 +122,79 @@ public final class PlayerApi {
 
     // ==================== Movement ====================
 
-    public static Scriptable forward(Context cx, Scriptable self, Object[] args, Function fn) {
-        return move(cx, self, args, 10, PlayerController.get()::setForward, 0);
+    public static JsonObject forward(Object[] args) {
+        return move(args, 10, PlayerController.get()::setForward, 0);
     }
 
-    public static Scriptable back(Context cx, Scriptable self, Object[] args, Function fn) {
-        return move(cx, self, args, 10, PlayerController.get()::setBackward, 180);
+    public static JsonObject back(Object[] args) {
+        return move(args, 10, PlayerController.get()::setBackward, 180);
     }
 
-    public static Scriptable left(Context cx, Scriptable self, Object[] args, Function fn) {
-        return move(cx, self, args, 10, PlayerController.get()::setLeft, -90);
+    public static JsonObject left(Object[] args) {
+        return move(args, 10, PlayerController.get()::setLeft, -90);
     }
 
-    public static Scriptable right(Context cx, Scriptable self, Object[] args, Function fn) {
-        return move(cx, self, args, 10, PlayerController.get()::setRight, 90);
+    public static JsonObject right(Object[] args) {
+        return move(args, 10, PlayerController.get()::setRight, 90);
     }
 
-    public static Scriptable strafe(Context cx, Scriptable self, Object[] args, Function fn) {
-        if (args.length > 0 && !integer(args[0])) return result(cx, self, INVALID_ARGUMENT);
+    public static JsonObject strafe(Object[] args) {
+        if (args.length > 0 && !integer(args[0])) return ActionResult.jsonResult(INVALID_ARGUMENT);
         int ticks = args.length == 0 ? 5 : ((Number) args[0]).intValue();
-        if (ticks == Integer.MIN_VALUE) return result(cx, self, INVALID_ARGUMENT);
-        return ticks < 0 ? left(cx, self, new Object[]{-ticks}, fn) : right(cx, self, new Object[]{ticks}, fn);
+        if (ticks == Integer.MIN_VALUE) return ActionResult.jsonResult(INVALID_ARGUMENT);
+        return ticks < 0 ? left(new Object[]{-ticks}) : right(new Object[]{ticks});
     }
 
     private record Movement(PlayerSession session, Vec3 start, Vec3 direction) {}
 
-    private static Scriptable move(Context cx, Scriptable scope, Object[] args, int defaultTicks,
+    private record Drive(PlayerSession session, Boat boat, Vec3 start, float yaw) {}
+
+    private static JsonObject move(Object[] args, int defaultTicks,
                                    Consumer<Boolean> setMovement, float yawOffset) {
-        if (args.length > 0 && !integer(args[0])) return result(cx, scope, INVALID_ARGUMENT);
+        if (args.length > 0 && !integer(args[0])) return ActionResult.jsonResult(INVALID_ARGUMENT);
         int ticks = args.length == 0 ? defaultTicks : ((Number) args[0]).intValue();
-        if (ticks <= 0) return result(cx, scope, INVALID_ARGUMENT);
-        Movement movement = ScriptEngine.submitToGameThread(() -> {
+        if (ticks <= 0) return ActionResult.jsonResult(INVALID_ARGUMENT);
+        Drive movement = ScriptEngine.submitToGameThread(() -> {
             PlayerSession session = PlayerSession.capture();
             if (session == null) return null;
+            Boat boat = session.player.getVehicle() instanceof Boat b ? b : null;
+            Entity body = boat == null ? session.player : boat;
             setMovement.accept(true);
-            return new Movement(session, session.player.position(),
-                    Vec3.directionFromRotation(0, session.player.getYRot() + yawOffset));
+            return new Drive(session, boat, body.position(), body.getYRot());
         });
-        if (movement == null) return result(cx, scope, NO_WORLD);
+        if (movement == null) return ActionResult.jsonResult(NO_WORLD);
         try {
             ScriptEngine.waitTicks(ticks);
-            return result(cx, scope, ScriptEngine.submitToGameThread(() -> {
+            return ActionResult.jsonResult(ScriptEngine.submitToGameThread(() -> {
                 if (!movement.session.current()) return NO_WORLD;
-                return verified(MC.player.position().subtract(movement.start).dot(movement.direction) > 0.001);
+                Boat boat = movement.boat;
+                if (boat != null && (MC.player.getVehicle() != boat || boat.getControllingPassenger() != MC.player))
+                    return verified(false);
+                // Boat.controlBoat accumulates yaw. Wrapping a long turn would reverse its sign.
+                if (boat != null && Math.abs(yawOffset) == 90)
+                    return verified((boat.getYRot() - movement.yaw) * Math.signum(yawOffset) > 0.01);
+                Entity body = boat == null ? MC.player : boat;
+                Vec3 direction = Vec3.directionFromRotation(0, movement.yaw + yawOffset);
+                return verified(body.position().subtract(movement.start).dot(direction) > 0.001);
             }));
         } finally {
             ScriptEngine.runOnGameThread(() -> setMovement.accept(false));
         }
     }
 
-    public static Scriptable stop(Context cx, Scriptable self, Object[] args, Function fn) {
+    public static JsonObject stopMovement() {
         PlayerController controller = PlayerController.get();
-        return result(cx, self, performPlayerChange(player -> controller.stopAll(),
+        return ActionResult.jsonResult(performPlayerChange(player -> controller.stopAll(),
                 player -> !controller.hasActiveMovement() && !player.isSprinting() && !player.isShiftKeyDown()));
     }
 
-    public static Scriptable jump(Context cx, Scriptable self, Object[] args, Function fn) {
-        return jumpFor(cx, self, 2, false);
-    }
-
-    public static Scriptable jumpHold(Context cx, Scriptable self, Object[] args, Function fn) {
-        if (args.length > 0 && !integer(args[0])) return result(cx, self, INVALID_ARGUMENT);
+    public static JsonObject jumpHold(Object[] args) {
+        if (args.length > 0 && !integer(args[0])) return ActionResult.jsonResult(INVALID_ARGUMENT);
         int ticks = args.length == 0 ? 10 : ((Number) args[0]).intValue();
-        return ticks <= 0 ? result(cx, self, INVALID_ARGUMENT) : jumpFor(cx, self, ticks, true);
+        return ticks <= 0 ? ActionResult.jsonResult(INVALID_ARGUMENT) : jumpFor(ticks, true);
     }
 
-    private static Scriptable jumpFor(Context cx, Scriptable scope, int ticks, boolean hold) {
+    public static JsonObject jumpFor(int ticks, boolean hold) {
         PlayerController controller = PlayerController.get();
         Movement movement = ScriptEngine.submitToGameThread(() -> {
             PlayerSession session = PlayerSession.capture();
@@ -227,14 +203,14 @@ public final class PlayerApi {
             else controller.setJumpOnce();
             return new Movement(session, MC.player.position(), new Vec3(0, 1, 0));
         });
-        if (movement == null) return result(cx, scope, NO_WORLD);
+        if (movement == null) return ActionResult.jsonResult(NO_WORLD);
         boolean rose = false;
         try {
             for (int i = 0; i < ticks; i++) {
                 ScriptEngine.waitTicks(1);
                 String observed = ScriptEngine.submitToGameThread(() -> !movement.session.current() ? NO_WORLD
                         : verified(MC.player.getY() > movement.start.y + 0.01));
-                if (NO_WORLD.equals(observed)) return result(cx, scope, NO_WORLD);
+                if (NO_WORLD.equals(observed)) return ActionResult.jsonResult(NO_WORLD);
                 rose |= observed.isEmpty();
                 if (rose && i + 1 < ticks) {
                     ScriptEngine.waitTicks(ticks - i - 1);
@@ -245,38 +221,34 @@ public final class PlayerApi {
             if (hold) ScriptEngine.runOnGameThread(() -> controller.setJumpHold(false));
         }
         boolean sameWorld = ScriptEngine.submitToGameThread(movement.session::current);
-        return result(cx, scope, sameWorld ? verified(rose) : NO_WORLD);
+        return ActionResult.jsonResult(sameWorld ? verified(rose) : NO_WORLD);
     }
 
-    public static Scriptable sneak(Context cx, Scriptable self, Object[] args, Function fn) {
-        boolean on = args.length == 0 || cx.toBoolean(args[0]);
-        return result(cx, self, performPlayerChange(player -> {
+    public static JsonObject sneak(boolean on) {
+        return ActionResult.jsonResult(performPlayerChange(player -> {
             PlayerController.get().setSneak(on);
             player.setShiftKeyDown(on);
         }, player -> player.isShiftKeyDown() == on));
     }
 
-    public static Scriptable sprint(Context cx, Scriptable self, Object[] args, Function fn) {
-        boolean on = args.length == 0 || cx.toBoolean(args[0]);
+    public static JsonObject sprint(boolean on) {
         String status = performPlayerChange(player -> {
             PlayerController.get().setSprinting(on);
             if (!on) player.setSprinting(false);
         }, player -> player.isSprinting() == on);
-        return result(cx, self, status, "armed", on && !NO_WORLD.equals(status));
-    }
-
-    public static Scriptable stopSprint(Context cx, Scriptable self, Object[] args, Function fn) {
-        return sprint(cx, self, new Object[]{false}, fn);
+        var result = ActionResult.jsonResult(status);
+        result.addProperty("armed", on && !NO_WORLD.equals(status));
+        return result;
     }
 
     // ==================== Rotation ====================
 
-    public static Scriptable lookAt(Context cx, Scriptable self, Object[] args, Function fn) {
+    public static JsonObject lookAt(Object[] args) {
         if (args.length < 3 || !finiteNumber(args[0]) || !finiteNumber(args[1]) || !finiteNumber(args[2])) {
-            return result(cx, self, INVALID_ARGUMENT);
+            return ActionResult.jsonResult(INVALID_ARGUMENT);
         }
         Vec3 target = new Vec3(((Number) args[0]).doubleValue(), ((Number) args[1]).doubleValue(), ((Number) args[2]).doubleValue());
-        return result(cx, self, ScriptEngine.submitToGameThread(() -> {
+        return ActionResult.jsonResult(ScriptEngine.submitToGameThread(() -> {
             if (!inWorld()) return NO_WORLD;
             return verified(aimAt(MC.player, target));
         }));
@@ -293,33 +265,33 @@ public final class PlayerApi {
         return player.getYRot() == yaw && player.getXRot() == pitch;
     }
 
-    public static Scriptable lookAtBlock(Context cx, Scriptable self, Object[] args, Function fn) {
+    public static JsonObject lookAtBlock(Object[] args) {
         BlockPos pos = position(args);
-        if (pos == null) return result(cx, self, INVALID_ARGUMENT);
-        return result(cx, self, ScriptEngine.submitToGameThread(() -> {
+        if (pos == null) return ActionResult.jsonResult(INVALID_ARGUMENT);
+        return ActionResult.jsonResult(ScriptEngine.submitToGameThread(() -> {
             String ready = blockStatus(pos);
             return ready.isEmpty() ? verified(aimAt(MC.player, Vec3.atCenterOf(pos))) : ready;
         }));
     }
 
-    public static Scriptable setYaw(Context cx, Scriptable self, Object[] args, Function fn) {
-        if (args.length == 0 || !finiteNumber(args[0])) return result(cx, self, INVALID_ARGUMENT);
+    public static JsonObject setYaw(Object[] args) {
+        if (args.length == 0 || !finiteNumber(args[0])) return ActionResult.jsonResult(INVALID_ARGUMENT);
         float yaw = (float) (((Number) args[0]).doubleValue() % 360.0);
-        return result(cx, self, performPlayerChange(player -> {
+        return ActionResult.jsonResult(performPlayerChange(player -> {
             player.setYRot(yaw);
             player.yHeadRot = yaw;
             PlayerController.get().setYaw(yaw);
         }, player -> player.getYRot() == yaw));
     }
 
-    public static Scriptable setPitch(Context cx, Scriptable self, Object[] args, Function fn) {
-        if (args.length == 0 || !finiteNumber(args[0])) return result(cx, self, INVALID_ARGUMENT);
+    public static JsonObject setPitch(Object[] args) {
+        if (args.length == 0 || !finiteNumber(args[0])) return ActionResult.jsonResult(INVALID_ARGUMENT);
         float pitch = Math.max(-90, Math.min(90, ((Number) args[0]).floatValue()));
-        return result(cx, self, changePitch(pitch));
+        return ActionResult.jsonResult(changePitch(pitch));
     }
 
-    public static Scriptable lookForward(Context cx, Scriptable self, Object[] args, Function fn) {
-        return result(cx, self, changePitch(0));
+    public static JsonObject lookForward() {
+        return ActionResult.jsonResult(changePitch(0));
     }
 
     private static String changePitch(float pitch) {
@@ -330,148 +302,59 @@ public final class PlayerApi {
     }
 
 
-    public static double getYaw(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        return ApiRead.read(cx, () -> (double) requirePlayer().getYRot());
-    }
-
-    public static double getPitch(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        return ApiRead.read(cx, () -> (double) requirePlayer().getXRot());
-    }
-
     // ==================== Position & Stats ====================
 
-    public static double getX(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        return ApiRead.read(cx, () -> requirePlayer().getX());
+    public static JsonObject landing(Object[] args) {
+        if (args.length != 7 || !(args[5] instanceof Boolean swim) || !(args[6] instanceof Boolean search))
+            throw new IllegalArgumentException("Expected x,y,z,radius,maxDy,allowWater,search");
+        int[] v = new int[5];
+        for (int i=0;i<5;i++) {
+            if (!ActionResult.integer(args[i]) || Math.abs(((Number)args[i]).doubleValue()) > 30000000)
+                throw new IllegalArgumentException("Expected bounded integers");
+            v[i] = ((Number)args[i]).intValue();
+        }
+        if (v[3]<0 || v[3]>8 || v[4]<0 || v[4]>8) throw new IllegalArgumentException("Expected radius and maxDy 0..8");
+        return ScriptEngine.submitToGameThread(() -> Landing.inspect(requirePlayer(),new BlockPos(v[0],v[1],v[2]),
+                v[3],v[4],swim,search));
     }
 
-    public static double getY(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        return ApiRead.read(cx, () -> requirePlayer().getY());
+    public static JsonObject pilotBoat(Object[] args) {
+        if (args.length!=7 || position(args)==null || !integer(args[3]) || !(args[4] instanceof Boolean land)
+                || !(args[5] instanceof Boolean launch) || !integer(args[6])) return ActionResult.jsonResult(INVALID_ARGUMENT);
+        var goal=position(args);
+        int radius=((Number)args[3]).intValue(), seconds=((Number)args[6]).intValue();
+        if (radius<1 || radius>12 || seconds<1 || seconds>280 || Math.abs((long)goal.getX())>30000000
+                || Math.abs((long)goal.getZ())>30000000 || goal.getY() < -2048 || goal.getY()>2048)
+            return ActionResult.jsonResult(INVALID_ARGUMENT);
+        return BoatPilot.run(goal.getX(),goal.getY(),goal.getZ(),radius,land,launch,seconds);
     }
 
-    public static double getZ(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        return ApiRead.read(cx, () -> requirePlayer().getZ());
-    }
-
-    public static Scriptable getPos(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        Vec3 value = ApiRead.read(cx, () -> requirePlayer().position());
-        return vector(cx, thisObj, value);
-    }
-
-    public static Scriptable getEyePos(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        Vec3 value = ApiRead.read(cx, () -> requirePlayer().getEyePosition());
-        return vector(cx, thisObj, value);
-    }
-
-    public static Scriptable getVelocity(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        Vec3 value = ApiRead.read(cx, () -> requirePlayer().getDeltaMovement());
-        return vector(cx, thisObj, value);
-    }
-
-    public static boolean isOnGround(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        return ApiRead.read(cx, () -> requirePlayer().onGround());
-    }
-
-    public static boolean isInWater(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        return ApiRead.read(cx, () -> requirePlayer().isInWater());
-    }
-
-    public static boolean isSneaking(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        return ApiRead.read(cx, () -> requirePlayer().isShiftKeyDown());
-    }
-
-    public static boolean isSprinting(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        return ApiRead.read(cx, () -> requirePlayer().isSprinting());
-    }
-
-    public static boolean isSleeping(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        return ApiRead.read(cx, () -> requirePlayer().isSleeping());
-    }
-
-    public static double distanceTo(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        double x = ((Number) args[0]).doubleValue();
-        double y = ((Number) args[1]).doubleValue();
-        double z = ((Number) args[2]).doubleValue();
-        return ApiRead.read(cx, () -> {
-            return requirePlayer().position().distanceTo(new Vec3(x, y, z));
-        });
-    }
-
-    public static double eyeDistanceTo(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        double x = ((Number) args[0]).doubleValue();
-        double y = ((Number) args[1]).doubleValue();
-        double z = ((Number) args[2]).doubleValue();
-        return ApiRead.read(cx, () -> {
-            return requirePlayer().getEyePosition().distanceTo(new Vec3(x, y, z));
-        });
-    }
-
-    public static double getHealth(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        return ApiRead.read(cx, () -> (double) requirePlayer().getHealth());
-    }
-
-    public static double getPlayerHealth(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        return getHealth(cx, thisObj, args, funObj);
-    }
-
-    public static double getMaxHealth(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        return ApiRead.read(cx, () -> (double) requirePlayer().getMaxHealth());
-    }
-
-    public static double getHunger(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        return ApiRead.read(cx, () -> (double) requirePlayer().getFoodData().getFoodLevel());
-    }
-
-    public static double getPlayerHunger(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        return getHunger(cx, thisObj, args, funObj);
-    }
-
-    public static double getSaturation(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        return ApiRead.read(cx, () -> (double) requirePlayer().getFoodData().getSaturationLevel());
-    }
-
-    public static double getArmor(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        return ApiRead.read(cx, () -> (double) requirePlayer().getArmorValue());
-    }
-
-    public static double getPlayerArmor(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        return getArmor(cx, thisObj, args, funObj);
-    }
-
-    public static double getXpLevel(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        return ApiRead.read(cx, () -> (double) requirePlayer().experienceLevel);
-    }
-
-    public static Scriptable getEffects(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        return ApiRead.read(cx, () -> {
-            NativeArray arr = (NativeArray) cx.newArray(thisObj, 0);
-            int idx = 0;
-            for (MobEffectInstance eff : requirePlayer().getActiveEffects()) {
-                Scriptable o = cx.newObject(thisObj);
-                var key = BuiltInRegistries.MOB_EFFECT.getKey(eff.getEffect());
-                o.put(cx, "id", o, java.util.Objects.requireNonNull(key, "Unregistered mob effect").toString());
-                o.put(cx, "amplifier", o, eff.getAmplifier());
-                o.put(cx, "duration", o, eff.getDuration());
-                arr.put(cx, idx++, arr, o);
+    public static JsonObject vehicle() {
+        return ScriptEngine.submitToGameThread(() -> {
+            LocalPlayer player = requirePlayer();
+            Entity vehicle = player.getVehicle();
+            var value = new com.google.gson.JsonObject();
+            value.addProperty("mounted", vehicle != null);
+            if (vehicle != null) {
+                value.addProperty("id", vehicle.getId());
+                value.addProperty("type", BuiltInRegistries.ENTITY_TYPE.getKey(vehicle.getType()).toString());
+                value.addProperty("boat", vehicle instanceof Boat);
+                value.addProperty("driver", vehicle.getControllingPassenger() == player);
+                value.addProperty("yaw", Mth.wrapDegrees(vehicle.getYRot()));
+                value.addProperty("speed", vehicle.getDeltaMovement().horizontalDistance());
+                value.addProperty("inWater", vehicle.isInWater());
             }
-            return arr;
+            return value;
         });
-    }
-
-    public static double getAttackCooldown(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        return ApiRead.read(cx, () -> (double) requirePlayer().getAttackStrengthScale(0.0F));
-    }
-
-    public static double getReachDistance(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
-        return ApiRead.read(cx, () -> (double) requirePlayer().getBlockReach());
     }
 
     // ==================== Reach & Fixed Visibility ====================
 
-    public static boolean canReach(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static boolean canReach(Object[] args) {
         int x = ((Number) args[0]).intValue();
         int y = ((Number) args[1]).intValue();
         int z = ((Number) args[2]).intValue();
-        return ApiRead.read(cx, () -> {
+        return ScriptEngine.submitToGameThread(() -> {
             requireChunk(new BlockPos(x, y, z));
             double reach = requirePlayer().getBlockReach() + 0.5;
             return requirePlayer().getEyePosition().distanceTo(new Vec3(x + 0.5, y + 0.5, z + 0.5)) <= reach;
@@ -479,12 +362,12 @@ public final class PlayerApi {
     }
 
     /** Samples the block outline so partial blocks such as slabs can be seen. */
-    public static boolean canSeeBlock(Context cx, Scriptable thisObj, Object[] args, Function funObj) {
+    public static boolean canSeeBlock(Object[] args) {
         int x = ((Number) args[0]).intValue();
         int y = ((Number) args[1]).intValue();
         int z = ((Number) args[2]).intValue();
         final BlockPos pos = new BlockPos(x, y, z);
-        return ApiRead.read(cx, () -> {
+        return ScriptEngine.submitToGameThread(() -> {
             requireChunk(pos);
             return hitOnBlock(pos) != null;
         });
@@ -509,6 +392,11 @@ public final class PlayerApi {
 
     private record BlockAccess(String reason, BlockHitResult hit, Obstruction obstruction) {}
 
+    /** Game thread only. Reuse the same reach and occlusion test as canInteract. */
+    public static boolean canReachBlock(BlockPos pos) {
+        return OK.equals(blockAccess(pos).reason());
+    }
+
     private static BlockAccess blockAccess(BlockPos pos) {
         String ready = blockStatus(pos);
         if (!ready.isEmpty()) return new BlockAccess(ready, null, null);
@@ -520,12 +408,12 @@ public final class PlayerApi {
         return new BlockAccess(BLOCKED, null, traced.obstruction());
     }
 
-    public static Scriptable canInteract(Context cx, Scriptable self, Object[] args, Function fn) {
+    public static JsonObject canInteract(Object[] args) {
         BlockPos pos = position(args);
-        if (pos == null) return result(cx, self, INVALID_ARGUMENT);
+        if (pos == null) return jsonResult(INVALID_ARGUMENT);
         BlockAccess access = ScriptEngine.submitToGameThread(() -> blockAccess(pos));
-        if (access.obstruction() == null) return result(cx, self, access.reason());
-        return result(cx, self, access.reason(), "blockedBy", serializeObstruction(cx, self, access.obstruction()));
+        if (access.obstruction() == null) return jsonResult(access.reason());
+        return jsonResult(access.reason(), "blockedBy", serializeObstruction(access.obstruction()));
     }
 
     private static BlockTrace traceBlock(BlockPos pos) {
@@ -553,33 +441,33 @@ public final class PlayerApi {
         return new BlockTrace(null, new Obstruction(id, blocker));
     }
 
-    private static Scriptable serializeObstruction(Context cx, Scriptable scope, Obstruction obstruction) {
-        Scriptable block = cx.newObject(scope);
-        block.put(cx, "id", block, obstruction.id());
-        block.put(cx, "pos", block, vector(cx, scope, Vec3.atLowerCornerOf(obstruction.pos())));
+    private static JsonObject serializeObstruction(Obstruction obstruction) {
+        JsonObject block = new JsonObject();
+        block.addProperty("id", obstruction.id());
+        block.add("pos", vector(Vec3.atLowerCornerOf(obstruction.pos())));
         return block;
     }
 
 
-    public static Scriptable chat(Context cx, Scriptable self, Object[] args, Function fn) {
-        return sendMessage(cx, self, args, false);
+    public static JsonObject chat(Object[] args) {
+        return sendMessage(args, false);
     }
 
-    public static Scriptable sendChat(Context cx, Scriptable self, Object[] args, Function fn) {
-        return chat(cx, self, args, fn);
+    public static JsonObject sendChat(Object[] args) {
+        return chat(args);
     }
 
-    public static Scriptable command(Context cx, Scriptable self, Object[] args, Function fn) {
-        return sendMessage(cx, self, args, true);
+    public static JsonObject command(Object[] args) {
+        return sendMessage(args, true);
     }
 
-    private static Scriptable sendMessage(Context cx, Scriptable scope, Object[] args, boolean command) {
-        if (args.length == 0 || !(args[0] instanceof CharSequence)) return result(cx, scope, INVALID_ARGUMENT);
-        String text = cx.toString(args[0]);
+    private static JsonObject sendMessage(Object[] args, boolean command) {
+        if (args.length == 0 || !(args[0] instanceof CharSequence)) return jsonResult(INVALID_ARGUMENT);
+        String text = args[0].toString();
         boolean sendCommand = command || text.startsWith("/");
         String message = text.startsWith("/") ? text.substring(1) : text;
         if (message.isBlank() || message.length() > 256 || message.indexOf('\n') >= 0 || message.indexOf('\r') >= 0) {
-            return result(cx, scope, INVALID_ARGUMENT);
+            return jsonResult(INVALID_ARGUMENT);
         }
         String status = ScriptEngine.submitToGameThread(() -> {
             if (!inWorld() || MC.getConnection() == null) return NO_WORLD;
@@ -587,7 +475,7 @@ public final class PlayerApi {
             else MC.getConnection().sendChat(message);
             return NOT_VERIFIED;
         });
-        return result(cx, scope, status, "sent", NOT_VERIFIED.equals(status));
+        return jsonResult(status, "sent", NOT_VERIFIED.equals(status));
     }
 
     // ==================== Interaction ====================
@@ -600,19 +488,19 @@ public final class PlayerApi {
         return MC.player.canReach(entity, 0);
     }
 
-    public static Scriptable attack(Context cx, Scriptable self, Object[] args, Function fn) {
+    public static JsonObject attack(Object[] args) {
         // Tell the combat guard the agent is fighting, so it does not swing at the same mob.
         CombatGuard.get().noteManualCombat();
-        if (args.length > 0 && !integer(args[0])) return result(cx, self, INVALID_ARGUMENT);
-        return attackTarget(cx, self, () -> {
+        if (args.length > 0 && !integer(args[0])) return jsonResult(INVALID_ARGUMENT);
+        return attackTarget(() -> {
             if (args.length > 0) return MC.level.getEntity(((Number) args[0]).intValue());
             return MC.hitResult instanceof EntityHitResult hit ? hit.getEntity() : null;
         }, args.length > 0 ? UNKNOWN_ID : BLOCKED, false);
     }
 
-    public static Scriptable attackEntity(Context cx, Scriptable self, Object[] args, Function fn) {
-        if (args.length == 0) return result(cx, self, INVALID_ARGUMENT);
-        return attack(cx, self, args, fn);
+    public static JsonObject attackEntity(Object[] args) {
+        if (args.length == 0) return jsonResult(INVALID_ARGUMENT);
+        return attack(args);
     }
 
     private record AttackAttempt(PlayerSession session, Entity target, float health, int hurtTime, String reason) {
@@ -621,7 +509,7 @@ public final class PlayerApi {
         }
     }
 
-    private static Scriptable attackTarget(Context cx, Scriptable scope, Supplier<Entity> select, String missing, boolean aim) {
+    private static JsonObject attackTarget(Supplier<Entity> select, String missing, boolean aim) {
         AttackAttempt attempt = ScriptEngine.submitToGameThread(() -> {
             PlayerSession session = PlayerSession.capture();
             if (session == null) return AttackAttempt.rejected(NO_WORLD);
@@ -637,7 +525,7 @@ public final class PlayerApi {
             MC.player.swing(InteractionHand.MAIN_HAND);
             return new AttackAttempt(session, target, health, hurtTime, OK);
         });
-        if (!attempt.reason.isEmpty()) return result(cx, scope, attempt.reason);
+        if (!attempt.reason.isEmpty()) return jsonResult(attempt.reason);
         ScriptEngine.waitTicks(2);
         String observed = ScriptEngine.submitToGameThread(() -> {
             if (!attempt.session.current()) return NO_WORLD;
@@ -645,7 +533,7 @@ public final class PlayerApi {
             return verified(entity.getRemovalReason() == Entity.RemovalReason.KILLED || entity instanceof LivingEntity living
                     && (living.getHealth() < attempt.health || living.hurtTime > attempt.hurtTime));
         });
-        return result(cx, scope, observed, "target", attempt.target.getName().getString(), "entityId", attempt.target.getId());
+        return jsonResult(observed, "target", attempt.target.getName().getString(), "entityId", attempt.target.getId());
     }
 
     private record InteractionState(PlayerSession session, Object screen, Object menu, ItemStack hand,
@@ -676,10 +564,10 @@ public final class PlayerApi {
         }
     }
 
-    public static Scriptable interactEntity(Context cx, Scriptable self, Object[] args, Function fn) {
-        if (args.length == 0 || !integer(args[0])) return result(cx, self, INVALID_ARGUMENT);
+    public static JsonObject interactEntity(Object[] args) {
+        if (args.length == 0 || !integer(args[0])) return jsonResult(INVALID_ARGUMENT);
         int entityId = ((Number) args[0]).intValue();
-        return finishInteraction(cx, self, ScriptEngine.submitToGameThread(() -> {
+        return finishInteraction(ScriptEngine.submitToGameThread(() -> {
             if (!inWorld()) return InteractionAttempt.rejected(NO_WORLD);
             Entity target = MC.level.getEntity(entityId);
             if (target == null) return InteractionAttempt.rejected(UNKNOWN_ID);
@@ -691,10 +579,10 @@ public final class PlayerApi {
         }));
     }
 
-    public static Scriptable interactBlock(Context cx, Scriptable self, Object[] args, Function fn) {
+    public static JsonObject interactBlock(Object[] args) {
         BlockPos pos = position(args);
-        if (pos == null) return result(cx, self, INVALID_ARGUMENT);
-        return finishInteraction(cx, self, ScriptEngine.submitToGameThread(() -> {
+        if (pos == null) return jsonResult(INVALID_ARGUMENT);
+        return finishInteraction(ScriptEngine.submitToGameThread(() -> {
             if (inWorld() && MC.player.getMainHandItem().getItem() instanceof BucketItem) return useBucketAt(pos);
             BlockAccess access = blockAccess(pos);
             if (!access.reason().isEmpty()) {
@@ -708,6 +596,28 @@ public final class PlayerApi {
             if (interaction == InteractionResult.FAIL) return InteractionAttempt.rejected(BLOCKED);
             if (interaction.shouldSwing()) MC.player.swing(InteractionHand.MAIN_HAND);
             return new InteractionAttempt(before, hit, next, OK);
+        }));
+    }
+
+    /** Target is the destination cell. Reject side hits before sending a use packet. */
+    public static JsonObject pourWaterAt(Object[] args) {
+        BlockPos target = position(args);
+        if (target == null) return jsonResult(INVALID_ARGUMENT);
+        return finishInteraction(ScriptEngine.submitToGameThread(() -> {
+            if (!inWorld()) return InteractionAttempt.rejected(NO_WORLD);
+            if (!chunkLoaded(target) || !chunkLoaded(target.below())) return InteractionAttempt.rejected(CHUNK_NOT_LOADED);
+            if (!MC.player.getMainHandItem().is(Items.WATER_BUCKET) || !MC.level.isEmptyBlock(target)
+                    || MC.player.getBoundingBox().intersects(new net.minecraft.world.phys.AABB(target)))
+                return InteractionAttempt.rejected(BLOCKED);
+            Vec3 aim = Vec3.atBottomCenterOf(target).add(0,-0.01,0);
+            if (!withinReach(aim)) return InteractionAttempt.rejected(OUT_OF_REACH);
+            aimAt(MC.player,aim);
+            Vec3 eye = MC.player.getEyePosition();
+            Vec3 end = eye.add(MC.player.getViewVector(1.0f).scale(MC.gameMode.getPickRange()));
+            var hit = MC.level.clip(new ClipContext(eye,end,ClipContext.Block.OUTLINE,ClipContext.Fluid.NONE,MC.player));
+            if (hit.getType() != HitResult.Type.BLOCK || !hit.getBlockPos().equals(target.below())
+                    || hit.getDirection() != net.minecraft.core.Direction.UP) return InteractionAttempt.rejected("bucket_aim");
+            return useBucketHit(hit);
         }));
     }
 
@@ -733,14 +643,14 @@ public final class PlayerApi {
         if (interaction == InteractionResult.FAIL || interaction == InteractionResult.PASS) return InteractionAttempt.rejected(BLOCKED);
         return new InteractionAttempt(before, hit, next, OK);
     }
-    private static Scriptable finishInteraction(Context cx, Scriptable scope, InteractionAttempt attempt) {
-        if ("bucket_aim".equals(attempt.reason)) return result(cx, scope, BLOCKED, "detail", "Aim at a fluid source or a block");
+    private static JsonObject finishInteraction(InteractionAttempt attempt) {
+        if ("bucket_aim".equals(attempt.reason)) return jsonResult(BLOCKED, "detail", "Aim at a fluid source or a block");
         if (attempt.obstruction() != null) {
-            Scriptable detail = cx.newObject(scope);
-            detail.put(cx, "obstructedBy", detail, serializeObstruction(cx, scope, attempt.obstruction()));
-            return result(cx, scope, attempt.reason(), "detail", detail);
+            JsonObject detail = new JsonObject();
+            detail.add("obstructedBy", serializeObstruction(attempt.obstruction()));
+            return jsonResult(attempt.reason(), "detail", detail);
         }
-        if (!attempt.reason.isEmpty()) return result(cx, scope, attempt.reason);
+        if (!attempt.reason.isEmpty()) return jsonResult(attempt.reason);
         ScriptEngine.waitTicks(2);
         BlockPos pos = attempt.hit == null ? null : attempt.hit.getBlockPos();
         String observed = NOT_VERIFIED;
@@ -759,13 +669,13 @@ public final class PlayerApi {
             }
             if (check < 10) ScriptEngine.waitTicks(1);
         }
-        if (attempt.hit == null) return result(cx, scope, observed);
-        return result(cx, scope, observed, "face", attempt.hit.getDirection().getName(),
-                "hit", vector(cx, scope, attempt.hit.getLocation()));
+        if (attempt.hit == null) return jsonResult(observed);
+        return jsonResult(observed, "face", attempt.hit.getDirection().getName(),
+                "hit", vector(attempt.hit.getLocation()));
     }
 
-    public static Scriptable use(Context cx, Scriptable self, Object[] args, Function fn) {
-        return useItem(cx, self, args, fn);
+    public static JsonObject use(Object[] args) {
+        return useItem(args);
     }
 
     private static int optionalHotbarSlot(Object[] args, int index) {
@@ -775,12 +685,12 @@ public final class PlayerApi {
         return slot >= -1 && slot <= 8 ? slot : -2;
     }
 
-    public static Scriptable useItem(Context cx, Scriptable self, Object[] args, Function fn) {
+    public static JsonObject useItem(Object[] args) {
         int slot = optionalHotbarSlot(args, 0);
-        if (slot == -2) return result(cx, self, INVALID_ARGUMENT);
-        boolean sneak = args.length > 1 && cx.toBoolean(args[1]);
+        if (slot == -2) return jsonResult(INVALID_ARGUMENT);
+        boolean sneak = args.length > 1 && (boolean) args[1];
         try {
-            return finishInteraction(cx, self, ScriptEngine.submitToGameThread(() -> {
+            return finishInteraction(ScriptEngine.submitToGameThread(() -> {
                 if (!inWorld()) return InteractionAttempt.rejected(NO_WORLD);
                 if (slot >= 0) MC.player.getInventory().selected = slot;
                 if (sneak) {
@@ -809,15 +719,15 @@ public final class PlayerApi {
         }
     }
 
-    public static Scriptable startUse(Context cx, Scriptable self, Object[] args, Function fn) {
-        return holdUse(cx, self, true);
+    public static JsonObject startUse(Object[] args) {
+        return holdUse(true);
     }
 
-    public static Scriptable stopUse(Context cx, Scriptable self, Object[] args, Function fn) {
-        return holdUse(cx, self, false);
+    public static JsonObject stopUse(Object[] args) {
+        return holdUse(false);
     }
 
-    private static Scriptable holdUse(Context cx, Scriptable scope, boolean start) {
+    private static JsonObject holdUse(boolean start) {
         PlayerSession session = ScriptEngine.submitToGameThread(() -> {
             PlayerSession current = PlayerSession.capture();
             if (current == null) return null;
@@ -825,9 +735,9 @@ public final class PlayerApi {
             else PlayerController.get().stopUseItem();
             return current;
         });
-        if (session == null) return result(cx, scope, NO_WORLD);
+        if (session == null) return jsonResult(NO_WORLD);
         ScriptEngine.waitTicks(2);
-        return result(cx, scope, ScriptEngine.submitToGameThread(() -> !session.current() ? NO_WORLD
+        return jsonResult(ScriptEngine.submitToGameThread(() -> !session.current() ? NO_WORLD
                 : verified(MC.player.isUsingItem() == start)));
     }
 
@@ -839,42 +749,42 @@ public final class PlayerApi {
         }
     }
 
-    public static Scriptable eat(Context cx, Scriptable self, Object[] args, Function fn) {
-        return eatSmart(cx, self, args, fn);
+    public static JsonObject eat(Object[] args) {
+        return eatSmart(args);
     }
 
-    public static Scriptable eatSmart(Context cx, Scriptable self, Object[] args, Function fn) {
+    public static JsonObject eatSmart(Object[] args) {
         Integer slot = null;
         String query = null;
-        if (args.length > 0 && args[0] != null && args[0] != Undefined.instance) {
+        if (args.length > 0 && args[0] != null && args[0] != ScriptUndefined.VALUE) {
             if (args[0] instanceof Number && integer(args[0])) {
                 slot = ((Number) args[0]).intValue();
-                if (slot < 0 || slot > 35) return result(cx, self, INVALID_ARGUMENT);
+                if (slot < 0 || slot > 35) return jsonResult(INVALID_ARGUMENT);
             } else if (args[0] instanceof CharSequence) {
-                query = cx.toString(args[0]).trim().toLowerCase(Locale.ROOT);
-                if (query.isEmpty()) return result(cx, self, INVALID_ARGUMENT);
-            } else return result(cx, self, INVALID_ARGUMENT);
+                query = args[0].toString().trim().toLowerCase(Locale.ROOT);
+                if (query.isEmpty()) return jsonResult(INVALID_ARGUMENT);
+            } else return jsonResult(INVALID_ARGUMENT);
         }
-        boolean pull = args.length <= 1 || cx.toBoolean(args[1]);
+        boolean pull = args.length <= 1 || (boolean) args[1];
         Integer requestedSlot = slot;
         String itemQuery = query;
         Meal meal = ScriptEngine.submitToGameThread(() -> prepareMeal(requestedSlot, itemQuery, pull));
-        if (!meal.reason.isEmpty()) return result(cx, self, meal.reason);
+        if (!meal.reason.isEmpty()) return jsonResult(meal.reason);
         try {
             for (int i = 0; i < 60; i++) {
                 ScriptEngine.waitTicks(1);
-                Scriptable observed = ScriptEngine.submitToGameThread(() -> {
-                    if (!meal.session.current()) return result(cx, self, NO_WORLD);
+                JsonObject observed = ScriptEngine.submitToGameThread(() -> {
+                    if (!meal.session.current()) return jsonResult(NO_WORLD);
                     int hunger = MC.player.getFoodData().getFoodLevel();
                     ItemStack remaining = MC.player.getInventory().getItem(meal.slot);
                     if (hunger <= meal.hunger && (ItemStack.matches(meal.food, remaining) || MC.player.isUsingItem())) return null;
-                    return result(cx, self, OK, "item", BuiltInRegistries.ITEM.getKey(meal.food.getItem()).toString(),
+                    return jsonResult(OK, "item", BuiltInRegistries.ITEM.getKey(meal.food.getItem()).toString(),
                             "slot", meal.slot, "hungerBefore", meal.hunger, "hungerAfter", hunger,
                             "hpBefore", meal.hp, "hpAfter", MC.player.getHealth());
                 });
                 if (observed != null) return observed;
             }
-            return result(cx, self, TIMEOUT);
+            return jsonResult(TIMEOUT);
         } finally {
             ScriptEngine.runOnGameThread(() -> {
                 if (!meal.session.current()) return;
@@ -965,16 +875,16 @@ public final class PlayerApi {
         return new SleepOutcome(TIMEOUT, bed, slept, false);
     }
 
-    private static Scriptable serializeSleep(Context cx, Scriptable scope, SleepOutcome outcome) {
-        Scriptable res = result(cx, scope, outcome.reason, "slept", outcome.slept, "isDayAfter", outcome.day);
+    private static JsonObject serializeSleep(SleepOutcome outcome) {
+        JsonObject res = jsonResult(outcome.reason, "slept", outcome.slept, "isDayAfter", outcome.day);
         if (outcome.bedPos != null) {
             BlockPos bed = outcome.bedPos;
-            res.put(cx, "bedPos", res, vector(cx, scope, new Vec3(bed.getX(), bed.getY(), bed.getZ())));
+            res.add("bedPos", vector(new Vec3(bed.getX(), bed.getY(), bed.getZ())));
         }
         return res;
     }
 
-    public static Scriptable wakeUp(Context cx, Scriptable self, Object[] args, Function fn) {
+    public static JsonObject wakeUp(Object[] args) {
         PlayerSession session = ScriptEngine.submitToGameThread(() -> {
             PlayerSession current = PlayerSession.capture();
             if (current == null) return null;
@@ -982,52 +892,52 @@ public final class PlayerApi {
             if (MC.screen instanceof InBedChatScreen) MC.setScreen(null);
             return current;
         });
-        if (session == null) return result(cx, self, NO_WORLD);
+        if (session == null) return jsonResult(NO_WORLD);
         ScriptEngine.waitTicks(2);
-        return result(cx, self, ScriptEngine.submitToGameThread(() ->
+        return jsonResult(ScriptEngine.submitToGameThread(() ->
                 !session.current() ? NO_WORLD : verified(!MC.player.isSleeping() && !(MC.screen instanceof InBedChatScreen))));
     }
 
-    public static Scriptable sleepAt(Context cx, Scriptable self, Object[] args, Function fn) {
+    public static JsonObject sleepAt(Object[] args) {
         BlockPos pos = position(args);
-        if (pos == null) return result(cx, self, INVALID_ARGUMENT);
+        if (pos == null) return jsonResult(INVALID_ARGUMENT);
         PlayerSession session = ScriptEngine.submitToGameThread(PlayerSession::capture);
-        return session == null ? result(cx, self, NO_WORLD) : serializeSleep(cx, self, sleepAtInternal(session, pos));
+        return session == null ? jsonResult(NO_WORLD) : serializeSleep(sleepAtInternal(session, pos));
     }
 
-    public static Scriptable sleepNearestBed(Context cx, Scriptable self, Object[] args, Function fn) {
+    public static JsonObject sleepNearestBed(Object[] args) {
         if (args.length > 0 && (!integer(args[0]) || ((Number) args[0]).intValue() < 1)) {
-            return result(cx, self, INVALID_ARGUMENT);
+            return jsonResult(INVALID_ARGUMENT);
         }
         int radius = args.length > 0 ? ((Number) args[0]).intValue() : 32;
-        boolean walk = args.length <= 1 || cx.toBoolean(args[1]);
+        boolean walk = args.length <= 1 || (boolean) args[1];
         PlayerSession session = ScriptEngine.submitToGameThread(PlayerSession::capture);
-        if (session == null) return result(cx, self, NO_WORLD);
+        if (session == null) return jsonResult(NO_WORLD);
         var beds = ScriptEngine.submitToGameThread(() -> session.current()
                 ? WorldApi.findMatchingBlocks(st -> st.getBlock() instanceof BedBlock, radius, 1) : null);
-        if (beds == null) return result(cx, self, NO_WORLD);
+        if (beds == null) return jsonResult(NO_WORLD);
         if (beds.blocks().isEmpty()) {
-            return result(cx, self, beds.unloadedChunks() > 0 ? CHUNK_NOT_LOADED : BLOCKED);
+            return jsonResult(beds.unloadedChunks() > 0 ? CHUNK_NOT_LOADED : BLOCKED);
         }
 
         BlockPos bed = beds.blocks().get(0);
         if (walk && BaritoneBridge.isAnyAvailable()) {
             String status = ScriptEngine.submitToGameThread(() -> !session.current() ? NO_WORLD
                     : withinReach(Vec3.atCenterOf(bed)) ? OK : OUT_OF_REACH);
-            if (NO_WORLD.equals(status)) return result(cx, self, NO_WORLD);
+            if (NO_WORLD.equals(status)) return jsonResult(NO_WORLD);
             if (OUT_OF_REACH.equals(status)) {
                 String walkResult = walkNear(session, bed, 2, 18, () -> withinReach(Vec3.atCenterOf(bed)));
-                if (!walkResult.isEmpty()) return result(cx, self, walkResult);
+                if (!walkResult.isEmpty()) return jsonResult(walkResult);
             }
         }
-        return serializeSleep(cx, self, sleepAtInternal(session, bed));
+        return serializeSleep(sleepAtInternal(session, bed));
     }
 
-    public static Scriptable skipNight(Context cx, Scriptable self, Object[] args, Function fn) {
+    public static JsonObject skipNight(Object[] args) {
         Boolean day = ScriptEngine.submitToGameThread(() -> inWorld() ? MC.level.isDay() && !MC.level.isThundering() : null);
-        if (day == null) return result(cx, self, NO_WORLD);
-        if (day) return serializeSleep(cx, self, new SleepOutcome(OK, null, false, true));
-        return sleepNearestBed(cx, self, new Object[]{args.length == 0 ? 32 : args[0], true}, fn);
+        if (day == null) return jsonResult(NO_WORLD);
+        if (day) return serializeSleep(new SleepOutcome(OK, null, false, true));
+        return sleepNearestBed(new Object[]{args.length == 0 ? 32 : args[0], true});
     }
 
     private static String walkNear(PlayerSession session, BlockPos pos, int range, int seconds, Supplier<Boolean> reached) {
@@ -1047,19 +957,19 @@ public final class PlayerApi {
         }
     }
 
-    public static Scriptable attackNearestHostile(Context cx, Scriptable self, Object[] args, Function fn) {
+    public static JsonObject attackNearestHostile(Object[] args) {
         CombatGuard.get().noteManualCombat();
         if (args.length > 0 && (!finiteNumber(args[0]) || ((Number) args[0]).doubleValue() <= 0)) {
-            return result(cx, self, INVALID_ARGUMENT);
+            return jsonResult(INVALID_ARGUMENT);
         }
         double maxRange = args.length > 0 ? ((Number) args[0]).doubleValue() : 4.2;
         for (int tick = 0; tick < 15; tick++) {
             Boolean ready = ScriptEngine.submitToGameThread(() -> inWorld() ? MC.player.getAttackStrengthScale(0) >= 0.9F : null);
-            if (ready == null) return result(cx, self, NO_WORLD);
+            if (ready == null) return jsonResult(NO_WORLD);
             if (ready) break;
             ScriptEngine.waitTicks(1);
         }
-        return attackTarget(cx, self, () -> {
+        return attackTarget(() -> {
             double range = Math.min(maxRange, MC.player.getEntityReach() + 1);
             AABB box = MC.player.getBoundingBox().inflate(range);
             return MC.level.getEntities(MC.player, box, e -> e instanceof Enemy && e.isAlive()
@@ -1070,15 +980,15 @@ public final class PlayerApi {
 
     private record Loot(ItemEntity entity, ItemStack stack, Vec3 position, int previousCount) {}
 
-    public static Scriptable collectNearbyDrops(Context cx, Scriptable self, Object[] args, Function fn) {
+    public static JsonObject collectNearbyDrops(Object[] args) {
         if (args.length > 0 && !finiteNumber(args[0]) || args.length > 1 && !integer(args[1])) {
-            return result(cx, self, INVALID_ARGUMENT);
+            return jsonResult(INVALID_ARGUMENT);
         }
         double radius = args.length > 0 ? ((Number) args[0]).doubleValue() : 10;
         int maxItems = args.length > 1 ? ((Number) args[1]).intValue() : 10;
-        if (radius <= 0 || radius > 64 || maxItems <= 0) return result(cx, self, INVALID_ARGUMENT);
+        if (radius <= 0 || radius > 64 || maxItems <= 0) return jsonResult(INVALID_ARGUMENT);
         PlayerSession session = ScriptEngine.submitToGameThread(PlayerSession::capture);
-        if (session == null) return result(cx, self, NO_WORLD);
+        if (session == null) return jsonResult(NO_WORLD);
         int collected = 0;
         for (int i = 0; i < maxItems; i++) {
             Loot loot = ScriptEngine.submitToGameThread(() -> {
@@ -1090,22 +1000,22 @@ public final class PlayerApi {
             });
             if (loot == null) {
                 boolean sameWorld = ScriptEngine.submitToGameThread(session::current);
-                return result(cx, self, sameWorld ? OK : NO_WORLD, "collected", collected);
+                return jsonResult(sameWorld ? OK : NO_WORLD, "collected", collected);
             }
             if (!BaritoneBridge.isAnyAvailable()) {
-                return result(cx, self, BLOCKED, "collected", collected, "detail", "Baritone is unavailable");
+                return jsonResult(BLOCKED, "collected", collected, "detail", "Baritone is unavailable");
             }
             String approach = walkNear(session, BlockPos.containing(loot.position), 0, 6,
                     () -> !loot.entity.isAlive() || MC.player.position().distanceTo(loot.position) <= 1.2);
-            if (!approach.isEmpty()) return result(cx, self, approach, "collected", collected);
+            if (!approach.isEmpty()) return jsonResult(approach, "collected", collected);
             ScriptEngine.waitTicks(4);
             String pickedUp = ScriptEngine.submitToGameThread(() -> !session.current() ? NO_WORLD
                     : verified(countInventory(loot.stack) > loot.previousCount
                         && (!loot.entity.isAlive() || loot.entity.getItem().getCount() < loot.stack.getCount())));
-            if (!pickedUp.isEmpty()) return result(cx, self, pickedUp, "collected", collected);
+            if (!pickedUp.isEmpty()) return jsonResult(pickedUp, "collected", collected);
             collected++;
         }
-        return result(cx, self, OK, "collected", collected);
+        return jsonResult(OK, "collected", collected);
     }
 
     private static int countInventory(ItemStack item) {
@@ -1114,24 +1024,45 @@ public final class PlayerApi {
     }
 
 
-    public static Scriptable breakBlock(Context cx, Scriptable self, Object[] args, Function fn) {
-        if (args.length > 0) return result(cx, self, INVALID_ARGUMENT, "detail", "Use breakBlockAt(x, y, z) for coordinates");
-        return breakTarget(cx, self, () -> MC.hitResult instanceof BlockHitResult hit && hit.getType() == HitResult.Type.BLOCK
+    public static JsonObject breakBlock(Object[] args) {
+        if (args.length > 0) {
+            var failure = ActionResult.jsonResult(INVALID_ARGUMENT);
+            failure.addProperty("detail", "Use breakBlockAt(x, y, z) for coordinates");
+            return failure;
+        }
+        return breakTarget(() -> MC.hitResult instanceof BlockHitResult hit && hit.getType() == HitResult.Type.BLOCK
                 ? hit.getBlockPos() : null, -1);
     }
 
-    public static Scriptable breakBlockAt(Context cx, Scriptable self, Object[] args, Function fn) {
-        if (!NeuroConfig.get().allowBreak) return result(cx, self, CONFIG_DISABLED);
+    public static JsonObject breakBlockAt(Object[] args) {
+        if (!NeuroConfig.get().allowBreak) return ActionResult.jsonResult(CONFIG_DISABLED);
         BlockPos target = position(args);
-        if (target == null) return result(cx, self, INVALID_ARGUMENT);
+        if (target == null) return ActionResult.jsonResult(INVALID_ARGUMENT);
         int minDur = -1;
         if (args.length > 3) {
             if (args[3] instanceof Number) {
-                if (!integer(args[3]) || ((Number) args[3]).intValue() < 0) return result(cx, self, INVALID_ARGUMENT);
+                if (!integer(args[3]) || ((Number) args[3]).intValue() < 0) return ActionResult.jsonResult(INVALID_ARGUMENT);
                 minDur = ((Number) args[3]).intValue();
-            } else if (cx.toBoolean(args[3])) minDur = 5;
+            } else if (Boolean.TRUE.equals(args[3])) minDur = 5;
         }
-        return breakTarget(cx, self, () -> target, minDur);
+        if (args.length < 5) return breakTarget(() -> target, minDur);
+        // Optional guarded break. Check again on the very tick that starts mining.
+        String expected = (String) args[4];
+        boolean matureWheat = args.length > 5 && Boolean.TRUE.equals(args[5]);
+        int reserve = minDur;
+        return breakTarget(() -> {
+            if (!MC.level.hasChunkAt(target) || MC.screen != null) return null;
+            BlockState state = MC.level.getBlockState(target);
+            if (matureWheat && (!state.is(net.minecraft.world.level.block.Blocks.WHEAT) || !((net.minecraft.world.level.block.CropBlock) state.getBlock()).isMaxAge(state))) return null;
+            if (!expected.equals(WorldApi.blockId(state.getBlock())) || state.hasBlockEntity()
+                    || !state.getFluidState().isEmpty()
+                    || MC.player.getBoundingBox().expandTowards(0, -0.1, 0).intersects(new AABB(target))) return null;
+            if (reserve >= 0) InventoryApi.selectBestToolInternal(target, reserve);
+            ItemStack held = MC.player.getMainHandItem();
+            if ((held.isDamageableItem() && held.getMaxDamage() - held.getDamageValue() <= reserve)
+                    || !MC.player.hasCorrectToolForDrops(state)) return null;
+            return target;
+        }, -1);
     }
 
     private record BreakAttempt(PlayerSession session, BlockPos pos, MiningConfirmation confirmation, String reason) {
@@ -1140,12 +1071,12 @@ public final class PlayerApi {
         }
     }
 
-    static Scriptable breakScaffold(Context cx, Scriptable scope, BlockPos pos, Predicate<BlockPos> eligible) {
-        return breakTarget(cx, scope, () -> eligible.test(pos) ? pos : null, 5);
+    static JsonObject breakScaffold(BlockPos pos, Predicate<BlockPos> eligible) {
+        return breakTarget(() -> eligible.test(pos) ? pos : null, 5);
     }
 
-    private static Scriptable breakTarget(Context cx, Scriptable scope, Supplier<BlockPos> select, int minDur) {
-        if (!NeuroConfig.get().allowBreak) return result(cx, scope, CONFIG_DISABLED);
+    private static JsonObject breakTarget(Supplier<BlockPos> select, int minDur) {
+        if (!NeuroConfig.get().allowBreak) return ActionResult.jsonResult(CONFIG_DISABLED);
         BreakAttempt attempt = ScriptEngine.submitToGameThread(() -> {
             if (!inWorld()) return BreakAttempt.rejected(NO_WORLD);
             BlockPos pos = select.get();
@@ -1173,7 +1104,7 @@ public final class PlayerApi {
             if (confirmation == null) return BreakAttempt.rejected(BLOCKED);
             return new BreakAttempt(PlayerSession.capture(), pos, confirmation, OK);
         });
-        if (!attempt.reason.isEmpty()) return result(cx, scope, attempt.reason);
+        if (!attempt.reason.isEmpty()) return ActionResult.jsonResult(attempt.reason);
         try {
             for (int tick = 0; tick < 200; tick++) {
                 ScriptEngine.waitTicks(1);
@@ -1189,9 +1120,9 @@ public final class PlayerApi {
                         case PENDING -> NOT_VERIFIED;
                     };
                 });
-                if (!NOT_VERIFIED.equals(observed)) return result(cx, scope, observed);
+                if (!NOT_VERIFIED.equals(observed)) return ActionResult.jsonResult(observed);
             }
-            return result(cx, scope, TIMEOUT);
+            return ActionResult.jsonResult(TIMEOUT);
         } finally {
             ScriptEngine.runOnGameThread(() -> PlayerController.get().stopBreaking(attempt.confirmation));
         }
@@ -1201,23 +1132,23 @@ public final class PlayerApi {
         return MC.level.getBlockStatePredictionHandler().serverVerifiedStates.containsKey(pos.asLong());
     }
 
-    public static Scriptable placeBlock(Context cx, Scriptable self, Object[] args, Function fn) {
-        return place(cx, self, null, optionalHotbarSlot(args, 0));
+    public static JsonObject placeBlock(Object[] args) {
+        return place(null, optionalHotbarSlot(args, 0));
     }
 
-    public static Scriptable placeBlockAt(Context cx, Scriptable self, Object[] args, Function fn) {
-        if (!NeuroConfig.get().allowPlace) return result(cx, self, CONFIG_DISABLED);
+    public static JsonObject placeBlockAt(Object[] args) {
+        if (!NeuroConfig.get().allowPlace) return jsonResult(CONFIG_DISABLED);
         BlockPos target = position(args);
-        if (target == null) return result(cx, self, INVALID_ARGUMENT);
-        if (args.length <= 3 || args[3] == null || Undefined.isUndefined(args[3])) return place(cx, self, target, -1);
+        if (target == null) return jsonResult(INVALID_ARGUMENT);
+        if (args.length <= 3 || args[3] == null || args[3] == ScriptUndefined.VALUE) return place(target, -1);
         if (args[3] instanceof CharSequence itemId) {
             Item item = registeredItem(itemId);
-            if (item == null) return result(cx, self, UNKNOWN_ID, "detail", "Unknown item id: " + itemId);
-            return finishPlacement(cx, self, ScriptEngine.submitToGameThread(() -> startPlacement(target, -1, item)));
+            if (item == null) return jsonResult(UNKNOWN_ID, "detail", "Unknown item id: " + itemId);
+            return finishPlacement(ScriptEngine.submitToGameThread(() -> startPlacement(target, -1, item)));
         }
         int slot = optionalHotbarSlot(args, 3);
-        if (slot == -2) return result(cx, self, INVALID_ARGUMENT, "detail", "Expected an item id or hotbar slot 0..8");
-        return place(cx, self, target, slot);
+        if (slot == -2) return jsonResult(INVALID_ARGUMENT, "detail", "Expected an item id or hotbar slot 0..8");
+        return place(target, slot);
     }
 
     private static Item registeredItem(CharSequence itemId) {
@@ -1236,15 +1167,15 @@ public final class PlayerApi {
         }
     }
 
-    private static Scriptable place(Context cx, Scriptable scope, BlockPos target, int slot) {
-        if (!NeuroConfig.get().allowPlace) return result(cx, scope, CONFIG_DISABLED);
-        if (slot == -2) return result(cx, scope, INVALID_ARGUMENT);
-        return finishPlacement(cx, scope, ScriptEngine.submitToGameThread(() -> startPlacement(target, slot, null)));
+    private static JsonObject place(BlockPos target, int slot) {
+        if (!NeuroConfig.get().allowPlace) return jsonResult(CONFIG_DISABLED);
+        if (slot == -2) return jsonResult(INVALID_ARGUMENT);
+        return finishPlacement(ScriptEngine.submitToGameThread(() -> startPlacement(target, slot, null)));
     }
 
-    private static Scriptable finishPlacement(Context cx, Scriptable scope, PlacementAttempt attempt) {
-        if (attempt.detail() != null) return result(cx, scope, attempt.reason(), "detail", attempt.detail());
-        if (!attempt.reason.isEmpty()) return result(cx, scope, attempt.reason);
+    private static JsonObject finishPlacement(PlacementAttempt attempt) {
+        if (attempt.detail() != null) return jsonResult(attempt.reason(), "detail", attempt.detail());
+        if (!attempt.reason.isEmpty()) return jsonResult(attempt.reason);
 
         ScriptEngine.waitTicks(2);
         // Read the confirmed server state. The local BlockItem prediction can be rolled back.
@@ -1263,10 +1194,10 @@ public final class PlayerApi {
                         || (attempt.expected() == Blocks.TORCH && actual.is(Blocks.WALL_TORCH));
                 return verified(expectedBlock && !actual.equals(attempt.before()));
             });
-            if (observed != null) return result(cx, scope, observed);
+            if (observed != null) return jsonResult(observed);
             if (check < 10) ScriptEngine.waitTicks(1);
         }
-        return result(cx, scope, NOT_VERIFIED);
+        return jsonResult(NOT_VERIFIED);
     }
 
     private static int placementItemSlot(Inventory inventory, Item item) {
@@ -1332,29 +1263,45 @@ public final class PlayerApi {
             slot = hotbar;
         }
         if (slot >= 0) inventory.selected = slot;
-        var use = MC.gameMode.useItemOn(MC.player, InteractionHand.MAIN_HAND, hit);
+        var player = MC.player;
+        var supportState = MC.level.getBlockState(hit.getBlockPos());
+        boolean sneak = !player.isShiftKeyDown() && (supportState.hasBlockEntity()
+                || supportState.getMenuProvider(MC.level, hit.getBlockPos()) != null);
+        InteractionResult use;
+        try {
+            if (sneak) {
+                player.connection.send(new ServerboundPlayerCommandPacket(player, ServerboundPlayerCommandPacket.Action.PRESS_SHIFT_KEY));
+                player.setShiftKeyDown(true);
+            }
+            use = MC.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hit);
+        } finally {
+            if (sneak) {
+                player.setShiftKeyDown(false);
+                player.connection.send(new ServerboundPlayerCommandPacket(player, ServerboundPlayerCommandPacket.Action.RELEASE_SHIFT_KEY));
+            }
+        }
         if (use == InteractionResult.FAIL) return PlacementAttempt.rejected(BLOCKED);
         if (use.shouldSwing()) MC.player.swing(InteractionHand.MAIN_HAND);
         return new PlacementAttempt(PlayerSession.capture(), actualTarget, before, item.getBlock(), bedHead, OK, null);
     }
 
-    public static Scriptable placeNear(Context cx, Scriptable self, Object[] args, Function fn) {
-        if (!NeuroConfig.get().allowPlace) return result(cx, self, CONFIG_DISABLED);
+    public static JsonObject placeNear(Object[] args) {
+        if (!NeuroConfig.get().allowPlace) return jsonResult(CONFIG_DISABLED);
         Item item = null;
-        if (args.length > 0 && args[0] != null && !Undefined.isUndefined(args[0])) {
+        if (args.length > 0 && args[0] != null && args[0] != ScriptUndefined.VALUE) {
             if (!(args[0] instanceof CharSequence id) || id.toString().isBlank()) {
-                return result(cx, self, INVALID_ARGUMENT, "detail", "Expected an item id");
+                return jsonResult(INVALID_ARGUMENT, "detail", "Expected an item id");
             }
             item = registeredItem(id);
-            if (item == null) return result(cx, self, UNKNOWN_ID, "detail", "Unknown item id: " + id);
+            if (item == null) return jsonResult(UNKNOWN_ID, "detail", "Unknown item id: " + id);
         }
         int radius = 3;
-        if (args.length > 1 && args[1] != null && !Undefined.isUndefined(args[1])) {
-            if (!(args[1] instanceof Scriptable options)) return result(cx, self, INVALID_ARGUMENT, "detail", "Expected an options object");
-            Object value = options.get(cx, "radius", options);
-            if (value != Scriptable.NOT_FOUND && !Undefined.isUndefined(value)) {
+        if (args.length > 1 && args[1] != null && args[1] != ScriptUndefined.VALUE) {
+            if (!(args[1] instanceof java.util.Map<?,?> options)) return jsonResult(INVALID_ARGUMENT, "detail", "Expected an options object");
+            Object value = options.get("radius");
+            if (options.containsKey("radius") && value != ScriptUndefined.VALUE) {
                 if (!integer(value) || ((Number) value).intValue() < 1 || ((Number) value).intValue() > 5) {
-                    return result(cx, self, INVALID_ARGUMENT, "detail", "radius must be an integer from 1 to 5");
+                    return jsonResult(INVALID_ARGUMENT, "detail", "radius must be an integer from 1 to 5");
                 }
                 radius = ((Number) value).intValue();
             }
@@ -1362,8 +1309,8 @@ public final class PlayerApi {
         Item requested = item;
         int range = radius;
         PlacementAttempt attempt = ScriptEngine.submitToGameThread(() -> startNearPlacement(requested, range));
-        Scriptable placed = finishPlacement(cx, self, attempt);
-        if (attempt.target() != null) placed.put(cx, "pos", placed, vector(cx, self, Vec3.atLowerCornerOf(attempt.target())));
+        JsonObject placed = finishPlacement(attempt);
+        if (attempt.target() != null) placed.add("pos", vector(Vec3.atLowerCornerOf(attempt.target())));
         return placed;
     }
 
@@ -1427,26 +1374,26 @@ public final class PlayerApi {
         return best;
     }
 
-    public static Scriptable jumpAndPlaceBelow(Context cx, Scriptable self, Object[] args, Function fn) {
-        if (!NeuroConfig.get().allowPlace) return result(cx, self, CONFIG_DISABLED);
+    public static JsonObject jumpAndPlaceBelow(Object[] args) {
+        if (!NeuroConfig.get().allowPlace) return jsonResult(CONFIG_DISABLED);
         int slot = optionalHotbarSlot(args, 0);
-        if (slot == -2) return result(cx, self, INVALID_ARGUMENT);
+        if (slot == -2) return jsonResult(INVALID_ARGUMENT);
         Movement start = ScriptEngine.submitToGameThread(() -> inWorld()
                 ? new Movement(PlayerSession.capture(), MC.player.position(), new Vec3(0, 1, 0)) : null);
-        if (start == null) return result(cx, self, NO_WORLD);
-        Scriptable jump = jumpFor(cx, self, 2, false);
-        if (!Boolean.TRUE.equals(jump.get(cx, "ok", jump))) return jump;
+        if (start == null) return jsonResult(NO_WORLD);
+        JsonObject jump = jumpFor(2, false);
+        if (!jump.get("ok").getAsBoolean()) return jump;
         for (int tick = 0; tick < 7; tick++) {
             String status = ScriptEngine.submitToGameThread(() -> !start.session.current() ? NO_WORLD
                     : verified(MC.player.getY() >= start.start.y + 1.02));
-            if (NO_WORLD.equals(status)) return result(cx, self, NO_WORLD);
-            if (status.isEmpty()) return place(cx, self, BlockPos.containing(start.start), slot);
+            if (NO_WORLD.equals(status)) return jsonResult(NO_WORLD);
+            if (status.isEmpty()) return place(BlockPos.containing(start.start), slot);
             ScriptEngine.waitTicks(1);
         }
-        return result(cx, self, NOT_VERIFIED);
+        return jsonResult(NOT_VERIFIED);
     }
 
-    public static Scriptable swapHands(Context cx, Scriptable self, Object[] args, Function fn) {
+    public static JsonObject swapHands(Object[] args) {
         HandSwap before = ScriptEngine.submitToGameThread(() -> {
             PlayerSession session = PlayerSession.capture();
             if (session == null || MC.getConnection() == null) return null;
@@ -1458,35 +1405,35 @@ public final class PlayerApi {
             }
             return new HandSwap(session, main, off);
         });
-        if (before == null) return result(cx, self, NO_WORLD);
-        if (ItemStack.matches(before.main, before.off)) return result(cx, self, BLOCKED);
+        if (before == null) return jsonResult(NO_WORLD);
+        if (ItemStack.matches(before.main, before.off)) return jsonResult(BLOCKED);
         ScriptEngine.waitTicks(2);
-        return result(cx, self, ScriptEngine.submitToGameThread(() -> !before.session.current() ? NO_WORLD
+        return jsonResult(ScriptEngine.submitToGameThread(() -> !before.session.current() ? NO_WORLD
                 : verified(ItemStack.matches(MC.player.getMainHandItem(), before.off)
                 && ItemStack.matches(MC.player.getOffhandItem(), before.main))));
     }
 
     private record HandSwap(PlayerSession session, ItemStack main, ItemStack off) {}
 
-    public static Scriptable drop(Context cx, Scriptable self, Object[] args, Function fn) {
-        return dropSelected(cx, self, args.length > 0 && cx.toBoolean(args[0]));
+    public static JsonObject drop(Object[] args) {
+        return dropSelected(args.length > 0 && (boolean) args[0]);
     }
 
-    public static Scriptable dropSelectedStack(Context cx, Scriptable self, Object[] args, Function fn) {
-        return dropSelected(cx, self, true);
+    public static JsonObject dropSelectedStack(Object[] args) {
+        return dropSelected(true);
     }
 
-    private static Scriptable dropSelected(Context cx, Scriptable scope, boolean entireStack) {
+    private static JsonObject dropSelected(boolean entireStack) {
         return ScriptEngine.submitToGameThread(() -> {
-            if (!inWorld()) return result(cx, scope, NO_WORLD);
+            if (!inWorld()) return jsonResult(NO_WORLD);
             int count = MC.player.getMainHandItem().getCount();
-            if (count == 0 || !MC.player.drop(entireStack)) return result(cx, scope, BLOCKED);
+            if (count == 0 || !MC.player.drop(entireStack)) return jsonResult(BLOCKED);
             int dropped = count - MC.player.getMainHandItem().getCount();
-            return result(cx, scope, verified(dropped == (entireStack ? count : 1)), "dropped", dropped);
+            return jsonResult(verified(dropped == (entireStack ? count : 1)), "dropped", dropped);
         });
     }
 
-    public static Scriptable pickBlock(Context cx, Scriptable self, Object[] args, Function fn) {
+    public static JsonObject pickBlock(Object[] args) {
         PickAttempt attempt = ScriptEngine.submitToGameThread(() -> {
             if (!inWorld()) return PickAttempt.rejected(NO_WORLD);
             if (!(MC.hitResult instanceof BlockHitResult hit) || hit.getType() != HitResult.Type.BLOCK) {
@@ -1500,9 +1447,9 @@ public final class PlayerApi {
             MC.pickBlock();
             return new PickAttempt(PlayerSession.capture(), expected, OK);
         });
-        if (!attempt.reason.isEmpty()) return result(cx, self, attempt.reason);
+        if (!attempt.reason.isEmpty()) return jsonResult(attempt.reason);
         ScriptEngine.waitTicks(2);
-        return result(cx, self, ScriptEngine.submitToGameThread(() -> !attempt.session.current() ? NO_WORLD
+        return jsonResult(ScriptEngine.submitToGameThread(() -> !attempt.session.current() ? NO_WORLD
                 : verified(ItemStack.isSameItemSameTags(MC.player.getMainHandItem(), attempt.expected))));
     }
 
