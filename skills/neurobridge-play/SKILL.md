@@ -13,4 +13,7 @@ Use Node.js 22 or later from this folder. The CLI has no npm dependencies. Start
 4. Prefer managed play commands. Run local scripts only after reviewing their parameters and permissions. A file in scripts/ is not automatically registered in the world library. Check `lib source NAME` and the current version before saving or updating. Use the same UUID to inspect interrupted plans before resuming.
 5. Verify the actual position, inventory changes and idle status. Leave the client open unless asked to close it. The user can press F8 in the world to release or capture the mouse.
 
+6. Preview production with `play plan --file plan.json` before `play sequence --file plan.json`. Check missing supplies and reserves with `help plan`.
+7. If a route fails, read `nearby.blocked` (feet and head) and `nearby.sight` (eight eye-level rays) before retrying. A clear ray does not guarantee safe footing. Use `bstatus path=true` if the player moved.
+
 See [gameplay](references/gameplay.md), [flows](references/flow.md) and [saved scripts](references/script-library.md).

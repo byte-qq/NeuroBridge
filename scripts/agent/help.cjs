@@ -38,14 +38,17 @@ const api = [
 const topics = {
   exit:["gameplay","Mine exit"], scan:["gameplay","Field scan"], quick:["gameplay","Quick commands"],
   catalog:["gameplay","Local catalog"],
-  sequence:["gameplay","Sequence"], gather:["gameplay","Sequence"], smelt:["gameplay","Sequence"], store:["gameplay","Sequence"],
+  sequence:["gameplay","Sequence"], gather:["gameplay","Sequence"], smelt:["gameplay","Split smelting"],
+  plan:["gameplay","Production preview"], materials:["gameplay","Materials"],
+  fish:["gameplay","Routine actions"], drops:["gameplay","Routine actions"],
+  eat:["gameplay","Routine actions"], sleep:["gameplay","Routine actions"], watch:["gameplay","Routine actions"], store:["gameplay","Sequence"],
   terrain:["gameplay","Terrain"], route:["gameplay","Route"], boat:["gameplay","Boat"], travel:["gameplay","Travel"], build:["gameplay","Build"], fit:["gameplay","Fit"],
   iron:["gameplay","Iron"], farm:["gameplay","Farm"],
   flow:["flow","Run a private single-player task"], recovery:["flow","Recover with the original UUID"],
   library:["script-library","Contract"], wait:["script-library","Background runs"],
-  compact:["agent-cli","Краткий вывод"], water:["gameplay","Water"], points:["gameplay","Points"],
-  start:["gameplay","Start"], baritone:["field-guide","Baritone"], slots:["field-guide","Шаблоны"],
-  navigation:["field-guide","Навигация"], survival:["field-guide","Скрипты выживания"]
+  compact:["agent-cli","Compact output"], water:["gameplay","Water"], points:["gameplay","Points"],
+  start:["gameplay","Start"], baritone:["field-guide","Baritone"], slots:["field-guide","Slots"],
+  navigation:["field-guide","Navigation"], survival:["field-guide","Survival scripts"]
 };
 function lookup(cmd,args) {
   const q = args.join(" ").toLowerCase();

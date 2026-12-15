@@ -1,5 +1,27 @@
 # Changelog
 
+## 4.1.0
+
+**Smelt 16 iron, put 15 ingots away, keep one in your pocket and leave the last coal untouched.**
+
+An agent can now check that order before it takes a single step. Run `node scripts/mcp.cjs play plan --file iron.json` to see what’s missing, then give the same file to `play sequence` when you’re ready. [Try the furnace example](https://github.com/byte-qq/NeuroBridge/blob/v4.1.0/docs/gameplay.md#production-preview).
+
+### From the chest to the furnace
+
+- Preview gathering, collection, smelting and storage together. The preview checks the material budget without moving the player, spending items or starting a job. Chest access and free space still need a live check.
+- When indexed supplies fall short, collection looks for nearby containers once and checks again. An empty index can still underestimate stock during preview.
+- Opt into `supply` to fetch missing ingredients and fuel for a batch. Reserves are checked again before loading. An interrupted supply run can resume from its job ID.
+
+### When the last two blocks are the hard part
+
+- A failed route now shows eight lines of sight, obstacles at foot and head height, and the target column. The last active path is included when available. A clear view across a gap still means you need to check the ground.
+- After a short overshoot on a dry descent, the agent can make one bounded correction within the original deadline. The original arrival check still decides success.
+- The builder can descend, return within reach and remove its own temporary supports. Use `cleanup=false` for manual cleanup. Planting failures now identify unsuitable soil or a blocked placement face.
+
+### Install
+
+Use **Minecraft 1.20.1**, **Forge** and **Baritone 1.10.x**. Replace the previous NeuroBridge JAR in your mods folder. GraalJS is bundled. The optional **neurobridge-play-4.1.0.zip** includes the matching agent skill, CLI and examples. Extract it into your skills directory and run `node scripts/mcp.cjs start` from the extracted skill with Node.js 22 or newer.
+
 ## 4.0.0
 
 **Ten raw iron. One new pickaxe. Seven ingots in the chest. One run ID.**

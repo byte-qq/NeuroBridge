@@ -1,4 +1,4 @@
-# Gameplay procedures · 4.0
+# Gameplay procedures · 4.1
 
 Use these commands from the project root or the assembled skill root. Check the client, world and permissions first. Replace example coordinates with observed integer block positions. PowerShell examples assume PowerShell 7.3+ for inline JSON. Use `--file args.json` for larger arguments or older shells.
 
@@ -53,6 +53,48 @@ Use `play sequence --file plan.json` for one ordered job on a private single-pla
 - `play smelt 'station=$point:furnace' input=raw_iron fuel=coal count=10` accepts a single batch of 1–64 with one output per input. Input and output must initially be empty. Reserve space for the whole result before loading and again at pickup. A normal furnace needs about 10 seconds per iron ingot. Split long jobs to fit the deadline. Use matching smelt steps with the same parameters and batch name, first phase=load then phase=take, to do other work in between. The take step checks actual contents, including after chunk unload.
 - `play store '{"station":"$point:chest","items":{"coal":5},"keep":{"coal":2}}'` transfers exact counts into a chest or barrel while preserving the reserve.
 - Flow returns completed steps and a compact delta for this invocation. Omitted changes are counted. Use --full for a complete item delta on the original request. A delta summarizes net inventory changes, not intermediate production. A blocked or uncertain operation needs inspection. For multi-step runs, results holds previously verified steps. A status request with delta=brief returns this history without resampling the world. The delta on resume covers only the new invocation. Unknown means the snapshots cannot be compared.
+
+## Materials
+
+For a quick stock check use `find --best coal oak_log`. This returns one match per item. Check dimension, freshness and `more`. For alternatives use `call storage '{"action":"find","items":["coal","oak_log"],"limit":5}'`. A planned collect already scans once on shortage. Prefer `help plan` when calculating fuel for a batch.
+
+## Production preview
+
+Save as iron.json, bind furnace to your ordinary furnace, then run `play plan --file iron.json`. To authorize execution separately use `play sequence --file iron.json`.
+
+```json
+{"timeout":240,"steps":[
+  {"op":"smelt","station":"$point:furnace","input":"raw_iron","count":16,"fuel":"coal","supply":{"reserve":{"coal":1},"walk":false}}
+]}
+```
+
+Preview supports gather, collect, unsplit smelt with supply and store. Append `{"op":"store","station":"$point:chest","items":{"iron_ingot":15},"keep":{"iron_ingot":1}}` after the batch to put away 15 and retain one. Store spends projected inventory without collecting more. A shortage appears in `missing`. Coverage checks materials only. Destination access, capacity and reuse of deposited items are not simulated. Up to 32 steps and 32 distinct IDs. No movement, transfers, mining, furnace changes or Flow journal. It refreshes the existing index. An empty index can underestimate stock. Execution checks again and can discover nearby containers. Keep the UUID for recovery.
+
+- `inventory` is starting stock. `near` lists reachable sources within `available`. Only walk=true admits further loaded candidates within 65 blocks. Paths are unproven. Ignore unconfirmed sources. Positive `more` means truncated results (five per ID).
+- `collect` lists projected withdrawals. `missing` is additional stock needed after those picks. Later steps assume shortages supplied and explicit mining successful. `covered` concerns materials only. `mine` comes only from explicit gather steps. gain always requests additional units. until stops at the inventory target.
+- `supply:{}` opts into collecting input and the specified fuel before smelting. Reserve is a minimum left in inventory for that batch. Use coal or charcoal explicitly. A cold regular furnace needs two coal for 16 raw iron. With one coal reserved in hand and one in each of two chests, collect both. Matching fuel already in the slot counts. Residual flame is ignored. Recheck a changed, occupied or unloaded station before resuming.
+- No ore or fuel is mined automatically. To use stock first, remove unnecessary gather steps. A blocked run can resume with the original UUID after restocking. Follow `help recovery` for needs_check.
+
+## Split smelting
+
+For a single uninterrupted batch use `play smelt 'station=$point:furnace' input=raw_iron fuel=coal count=10 timeout=150`. See `help plan` for supply. To check a tool while the furnace runs, save this as split.json and run `play sequence --file split.json` near the furnace with a diamond pickaxe.
+
+```json
+{"timeout":240,"steps":[
+  {"op":"smelt","station":"$point:furnace","input":"raw_iron","count":16,"fuel":"coal","supply":{"reserve":{"coal":1}},"phase":"load","batch":"iron"},
+  {"op":"verify","items":{"diamond_pickaxe":1},"idle":true},
+  {"op":"smelt","station":"$point:furnace","input":"raw_iron","count":16,"fuel":"coal","supply":{"reserve":{"coal":1}},"phase":"take","batch":"iron"}
+]}
+```
+
+Keep all fields except phase identical. Keep the chunk loaded. Only take verifies the output. After interruption check `call procedure/flow action=status runId=UUID delta=brief` and the furnace. Never repeat load with a new UUID. Follow `help recovery`.
+
+## Routine actions
+
+- For food use `call player/eat item=minecraft:bread`. For a nearby bed use `call player/sleep radius=6 walk=false`. Check the result and actual hunger or time change.
+- With a rod and safe aim at water use `call player/fish action=start count=1 timeoutSeconds=90`. Save runId. Run `--until 95 call player/fish action=watch runId=UUID waitSeconds=15`. A wait_timeout leaves fishing active. Check result.running and result.caught before another cast. On disconnect use `call player/fish action=status` and compare the returned UUID.
+- In a versioned script use `mc.player.collectNearbyDrops(4,2)` for up to two nearby item entities of any type within four blocks. It can move the player. Check the target item count. The farm procedure already handles dropped seeds.
+- For an active script use `help wait`. Watch observes a specific run. A wait timeout alone does not confirm completion. The CLI may request cancellation on interrupted script waits. Check abortRequested and actual state. Flow uses status by UUID. Delta is net change during this invocation. Use results for intermediate steps. See `help sequence`.
 
 ## Travel
 
@@ -111,13 +153,15 @@ Search supports 1–12 IDs, radius 1–64 and limit 1–24 per ID. Sample up to 
 
 ## Route
 
-On no_safe_landing check suggestedLanding (help exit). On loaded dry goals with positive radius Baritone compares up to 16 safe cells using GoalComposite. The final position is checked independently. Use `bstatus path=true` to inspect native processes, goal type, calculation state, path index, next five cells and nearby collisions. On failure check `nearby.blocked` for obstacles at feet (@0) or head (@1), then change the approach.
+On no_safe_landing check suggestedLanding (help exit). On loaded dry goals with positive radius Baritone compares up to 16 safe cells using GoalComposite. The final position is checked independently. Use `bstatus path=true` to inspect native processes, goal type, calculation state, path index, next five cells and nearby collisions. On a failed route use the final `nearby` snapshot first. After moving or if it is missing, request `bstatus path=true` once and read `path`. In either object, `blocked` reports adjacent collisions at feet (@0) or head (@1). When available, `sight` samples eight compass directions horizontally from the eyes. N is -Z, E is +X. `stone@1.2` means a hit 1.2 blocks away, `clear@8` means no hit within eight blocks, and `?` means unknown. A single ray can miss steps, drops, narrow obstacles and fluids below the eyes.
+
+If E is clear but east is blocked at @0, check another direction. Verify support, feet, headroom and fluids at a short waypoint before retrying. Keep travel protections. For more detail or older clients use `mc.world.raycast360({mode:"scene",range:8})` once. Skip repeated scans from the same position.
 
 ```powershell
 node $cli play route 'home=$point:home' 'via=$point:exit' radius=1 seconds=80
 ```
 
-Use a horizontal `radius` of 0–8 and independent `maxDy` of 0–8 (default 1, or 0 for exact routes). The runner selects the closest supported cell near the destination and checks actual footing, fluids and clearance on arrival. Inspect `alternative`, `pos`, `footing` and `reason` on failure. `allowWater=true` explicitly permits swimming for this route. Crafting always requires dry footing.
+Use a horizontal `radius` of 0–8 and independent `maxDy` of 0–8 (default 1, or 0 for exact routes). The runner selects the closest supported cell near the destination and checks actual footing, fluids and clearance on arrival. After a dry descent ending within one block outside the requested radius at an allowed height, play route can retry once for up to six seconds within the original timeout. `landingRetry` records the stop position. Set `attempts=1` to skip this and detours. On failure check `targetColumn` (feet and head blocks at home), `lastPath` (last active segment when observed), `pos`, `footing` and `reason`. `alternative` is a candidate. Baritone can choose a different endpoint. `allowWater=true` explicitly permits swimming for this route. Crafting always requires dry footing.
 
 In private single-player, submerged eyes with at most 180 air ticks (60% of normal) trigger `low_air` even while the model waits. The client interrupts agent work, closes a container and jumps to surface. Under a ceiling it probes nearby passages within five blocks. A sealed enclosure may still trap the player. A manual press releases rescue input for 40 ticks. Guarded operations remain interrupted after recovery. Check `health --fields 'breath,hp'` and reach dry land before resuming.
 
@@ -145,7 +189,7 @@ Use the **returned planId** in place of 1. Only one plan lives in the current cl
 - `mc.build.startLayers(id)` temporarily enables bottom-up placement in single layers. It requires disabled breaking and no exceptions. Baritone's native `allowInventory` normally controls automatic transfers. This mode temporarily disables native transfers to protect tools. The **play script** handles transfers when `inventory=true` or when omitted and the original setting was true. Explicit false forbids them. The same choice governs equipping items in fit and farm.
 - `mc.inv.refillSlot(slot,id,expected)` checks the current destination again before swapping from slots 9–35. Empty string expects an empty slot. Otherwise only matching non-damageable block items can be displaced. The runner keeps all current layer materials, prefers empty slots, stops its own builder before transferring, then verifies each transfer. After an uncertain swap it resamples stock before one bounded retry. Stop on `inventory_disabled`, `no_safe_slot` or an unverified swap. The tool does not undo successful inventory moves.
 - `stall` is 3–90 seconds without matched, layer, stock or movement progress. An early idle builder gets a short grace period. On a stall or incomplete stop the runner records reachability of a sample target, cancels its own task, and can restart once. Reusing the live plan checks what remains. Inspect `firstGainMs` from procedure entry and the most recent `afterRefillMs` and `afterRestartMs` to the next observed gain. Absent values mean no such sample. Overlapping windows cannot isolate causality.
-- Check `ok`, `idle`, `restored`, `matched`, `missing`, `conflicts`, `obstructed`, `unverified` and `scaffolds`. With remaining scaffolds, inspect `mc.build.cleanup(id)` results and verify again. After hard interruption recheck settings and the world. The client restores temporary settings on builder stop and preserves settings changed externally. Use `br.settings("allowInventory","allowBreak","allowBreakAnyway","allowPlace","buildInLayers","layerOrder","layerHeight")` for a single-tick snapshot.
+- Check `ok`, `idle`, `restored`, `matched`, `missing`, `conflicts`, `obstructed`, `unverified` and `scaffolds`. Once only scaffolds remain, the builder attempts the planned descent when needed, cleans up reachable owned blocks and verifies again. A blocked scaffold can trigger one protected approach and another guarded cleanup. Use attempts=1 to disable repositioning. Use `cleanup=false` for manual handling. Check `cleanup.removedAt` and remaining `scaffoldAt`. On `cleanup_required`, approach safely and rerun the same id. After hard interruption recheck settings and the world. The client restores temporary settings on builder stop and preserves settings changed externally. Use `br.settings("allowInventory","allowBreak","allowBreakAnyway","allowPlace","buildInLayers","layerOrder","layerHeight")` for a single-tick snapshot.
 
 ## Fit
 
@@ -153,7 +197,7 @@ Use the **returned planId** in place of 1. Only one plan lives in the current cl
 node $cli play fit '{"cells":[[10,65,10,"minecraft:oak_stairs",{"facing":"west","half":"bottom"}],[11,65,10,"minecraft:oak_slab",{"type":"top"}],[12,65,10,"minecraft:oak_door"],[13,65,10,"minecraft:torch"],[14,65,10,"minecraft:air"]]}'
 ```
 
-Audit 1–64 absolute cells. Add `"place":true` only for intentional placement within reach. Occupied cells are never replaced. Recheck all states after neighbor updates. A torch can be wall-mounted. Specify the lower door cell to check both halves, stair facing and half, and slab type. Include additional properties such as shape when important. Placement uses ordinary aim and cannot force a particular orientation. Inspect `remaining`, `occupied` and up to four zero-based mismatches. Reposition or correct manually if needed.
+Audit 1–64 absolute cells. Add `"place":true` only for intentional placement within reach. Occupied cells are never replaced. Recheck all states after neighbor updates. A torch can be wall-mounted. Specify the lower door cell to check both halves, stair facing and half, and slab type. Include additional properties such as shape when important. Placement uses ordinary aim and cannot force a particular orientation. Inspect `remaining`, `occupied` and up to four zero-based mismatches. Sapling mismatches show `at` and `soil`. On blocked placement check `detail`, `soilAccess` and optional `blockedBy` before repositioning. The soil ray does not prove which support face was attempted. No automatic clearing.
 
 ## Farm
 

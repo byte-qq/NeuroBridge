@@ -32,6 +32,25 @@ final class RaycastScan {
 
     private RaycastScan() {}
 
+    static final int SIGHT_RANGE = 8;
+
+    // One horizontal ray per compass direction. A miss says nothing about footing.
+    static com.google.gson.JsonObject sight(Function<Ray, Sample> cast) {
+        var result = new com.google.gson.JsonObject();
+        for (int i = 0; i < SECTORS.size(); i++) {
+            Sample sample = cast.apply(new Ray(i * 45, 0));
+            Hit hit = sample.hit();
+            String value = sample.unknown() ? "?" : "clear@" + SIGHT_RANGE;
+            if (hit != null) {
+                String id = hit.id();
+                if (id.startsWith("minecraft:")) id = id.substring("minecraft:".length());
+                value = id + "@" + round(hit.distance());
+            }
+            result.addProperty(SECTORS.get(i), value);
+        }
+        return result;
+    }
+
     static int sector(String name) {
         int index = SECTORS.indexOf(name.toUpperCase(Locale.ROOT));
         if (index < 0) throw new ApiFailure("invalid_argument", "sector must be N, NE, E, SE, S, SW, W or NW");

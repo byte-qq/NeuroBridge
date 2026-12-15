@@ -109,7 +109,7 @@ final class ToolCatalog {
                 prop("watchDamage", "boolean", false, ">=2 HP", false), prop("compactTelemetry", "boolean", false),
                 prop("warningAfter", "string", false))));
         t.add(tool("script/abort", "Cancel matching startedAtMs. Omit only to stop any current script.", schema(prop("startedAtMs","integer",false))));
-        JsonObject flow = tool("procedure/flow", "run/status/resume/reconcile/retryScript/cancel by UUID; wait/verify.", schema(
+        JsonObject flow = tool("procedure/flow", "run/status/resume/reconcile/retryScript/cancel UUID; plan/wait/verify.", schema(
                 prop("action", "string", true), prop("runId", "string", false),
                 prop("steps", "array", false, "goto|mine_exit|visit|collect|craft|wait|verify|script|gather|travel|smelt|store"),
                 prop("delta","string",false), prop("goal", "object", false, "items,position,idle,event,anyOf,allOf"),

@@ -4,6 +4,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import java.util.*;
+import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 
 import static com.neurobridge.mcp.CollectCheckpoint.*;
@@ -66,6 +67,19 @@ final class FlowPlan {
     record Supply(Point source, Map<String,Integer> counts) {}
     record Pick(List<Step> steps, Map<String,Integer> missing) {}
 
+    // One discovery per collect attempt, shared across route retries.
+    static final class StockLookup {
+        private boolean scanned;
+
+        Pick plan(Map<String,Integer> missing, Supplier<List<Supply>> sources, Runnable scan) {
+            Pick plan = pick(missing, sources.get());
+            if (scanned || plan.missing().isEmpty()) return plan;
+            scanned = true;
+            scan.run();
+            return pick(missing, sources.get());
+        }
+    }
+
     static Pick pick(Map<String,Integer> missing, List<Supply> sources) {
         var need = new LinkedHashMap<>(missing);
         List<Step> steps = new ArrayList<>();
@@ -93,7 +107,7 @@ final class FlowPlan {
         throw new IllegalArgumentException("Expected integer " + min + ".." + max);
     }
 
-    private static boolean flag(JsonObject o, String name) {
+    static boolean flag(JsonObject o, String name) {
         if (!o.has(name)) return false;
         var v = o.get(name);
         if (!v.isJsonPrimitive() || !v.getAsJsonPrimitive().isBoolean())

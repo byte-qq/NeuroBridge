@@ -1,45 +1,37 @@
-# Сценарии из игровых прогонов
+# Field projects
 
-Перед первым запуском проверь имя и версию в библиотеке. Если шаблон ещё не зарегистрирован, сохрани соответствующий файл из `scripts/` через `lib save`.
+Check script versions before use. Adapt coordinates and materials to the current world. See [library contracts](script-library.md) for registration.
 
-Адаптировано с записей по NeuroBridge 2.6.1 под API 2.7.0. Координаты выбирай по текущему миру. Перед изменением мира сверяй цель, измерение и площадку.
+## General plan
 
-## Общий шаблон
+Use `@field_ground` to inspect the site. Give `@plan_build` v3 a relative plan and a terrain origin. Keep entries disjoint.
 
-Для выбора площадки передай в `@plan_build` v3 относительный план с `"terrain":{"origin":[10,80,369],"radius":12,"depth":32,"maxRise":0}` без фиксированного origin на верхнем уровне. Скрипт учтёт смещения, выберет площадку по размеру плана и вернёт `site`, `origin` и предварительную проверку. При `no_site` осмотри область через `help terrain`. Перед строительством проверь зазор, опору, растения и спуск.
-
-Один файл входных данных задаёт произвольную постройку. Скрипт `plan_build` и его [параметры](../scripts/survival.json) остаются общими. Передавай только нужные поля. Точка отсчёта `origin` — [x,y,z] или ссылка на точку. Оси Minecraft, смещения в блоках, допускаются отрицательные значения.
-
-| Поле | Формат элемента массива |
+| Field | Entry |
 |---|---|
-| `boxes` | `[[dx1,dy1,dz1],[dx2,dy2,dz2],"id"]` заполняет объём от минимума до максимума включительно |
-| `blocks` | `[dx,dy,dz,"id"]` задаёт одиночный блок |
-| `keepClear` | `[dx,dy,dz]` резервирует пустоту в плане полных блоков |
-| `details` | `[dx,dy,dz,"id",{"свойство":"значение"}]`, свойства необязательны для обычных деталей |
+| boxes | `[[dx1,dy1,dz1],[dx2,dy2,dz2],"id"]` fills an inclusive volume |
+| blocks | `[dx,dy,dz,"id"]` places one full block |
+| keepClear | `[dx,dy,dz]` reserves air |
+| details | `[dx,dy,dz,"id",{"facing":"north"}]` describes a finishing piece |
 
-Не пересекай записи. Под дверь указывай только нижнюю клетку. Ступени требуют `facing` и `half`, плиты — `type`. Такие элементы, а также записи со свойствами автоматически попадут в `fit`. Для прочих неполных блоков и блоков с особым поведением явно используй `details`. До 2048 клеток, из них до 64 деталей за вызов. Для больших партий деталей передавай их отдельно без полного плана.
+Use only the lower cell for a door. Specify stair facing and half. Check detail support, orientation and headroom.
 
-1. `$plan = node $mcp run '@plan_build' --file $inputFile | ConvertFrom-Json` готовит план без размещения. Проверь `ok`, `preview`, препятствия и нехватку ресурсов. Новый полный план заменяет предыдущий. Одни детали оставляют текущий план на месте.
-2. Если `preview.canPrepare`, допускается `ready=false`. Строитель сам уберёт траву, папоротники и обычные мелкие цветы в клетках плана и проёмах. Для свободных клеток двора укажи `keepClear`. При `foundationGaps` проверь опоры. При `descentRisk` добавь промежуточную площадку с перепадом до трёх блоков. Если есть `planId`, запусти `node $mcp play build "id=$($plan.planId)" inventory=true` и сверь итог. Для продолжения используй тот же ID.
-3. Если есть `fit`, выполни `node $mcp play fit ($plan.fit | ConvertTo-Json -Depth 10 -Compress)` для проверки. Подойди к доступным деталям. Для размещения задай `$plan.fit.place=$true` и при необходимости `$plan.fit.inventory=$true`, затем повтори команду. После установки верни `place` в false и сверь состояния. Ориентация проверяется по факту, автоматически развернуть уже поставленный блок шаблон не может.
+1. Run `$plan = node $mcp run '@plan_build' --file $inputFile | ConvertFrom-Json`. Review the preview, shortages, protected cells and descent.
+2. Keep the current plan ID. Another preview can replace it. If `preview.canPrepare` allows vegetation removal, let the builder prepare the site. Use `help build` to build bottom up. Verify the full blocks before adding details.
+3. Inspect `node $mcp play fit ($plan.fit | ConvertTo-Json -Depth 10 -Compress)` when fit data exists. Authorize placement only after inspection. Verify actual states and any remaining scaffolding.
 
-## Башня, пиксель-арт и гравийная дорога
+## Tower, mosaic and road
 
-- `node $mcp run '@plan_build' kind=tower x=120 y=65 z=-28` готовит план полой башни 5×5×7. Вход на стороне −X, проёмы и интерьер входят в `keepClear`. Материалы стен и отделки задаются через `wall` и `trim`.
-- Для мозаики на горизонтальной плоскости используй `node $mcp run '@plan_build' --file plan.json` с JSON вида `{"kind":"pixel","x":120,"y":65,"z":-28,"rows":[".AA.","ABBA",".AA."],"palette":{"A":"cobblestone","B":"cobbled_deepslate"}}`. Столбцы идут по +X, строки по +Z. Точки пропускаются. Подготовь опоры под рисунком.
-- Для дороги передай `{"kind":"road","points":[[120,64,-28],[127,64,-28]],"width":3,"flush":true}`. Y задаёт примерную высоту поверхности. В режиме `flush` проверь, что замена верхнего слоя дерна или земли входит в задачу. Для насыпи используй обычный режим и явно задай нужный `maxFill` при необходимости.
-- Сохрани `planId` из ответа с предпросмотром. В клиенте одновременно хранится один план. Не создавай следующий до приёмки текущего. Перед стартом проверь дефицит и препятствия. Для башни и дороги над подсыпкой настрой один слой снизу вверх по [полевым приёмам](field-guide.md#стройка-и-приёмка). Запиши фактические настройки Baritone перед изменением. В 2.7.0 `br.setting(name)` при чтении возвращает строку. После остановки пути сверяй фактическое восстановление, включая случай таймаута.
-- После `start(planId)` дождись завершения Baritone и проверь `verify`. Убирай через `cleanup` только леса, отслеживаемые планом, и запускай `verify` ещё раз. Для ручной доводки мелкой коробки сначала выбери удобную точку обзора на весь объём. Для проверки мозаики часто хватает кадра с существующей возвышенности и `mc.player.lookAt(x,y,z)`.
+- `node $mcp run '@plan_build' kind=tower x=120 y=65 z=-28` previews a hollow tower.
+- For horizontal pixel art pass a palette and rows to the mosaic template. Check dimensions and orientation on the ground first.
+- For a road start with `{"kind":"road","points":[[120,64,-28],[127,64,-28]],"width":3,"flush":true}`. Inspect the base under gravity blocks. Place support first. Check each segment for gaps and collateral changes.
+- For direct builder calls wait for Baritone after `start(planId)`. Inspect `verify` and use the plan’s cleanup only. Restore temporary settings even on timeout.
 
-## Разведка деревни
+## Village scouting
 
-1. Запусти `node $mcp run '@scan_village'` для одного просмотра загруженной зоны. Если база может дать ложные совпадения, передай JSON вида `{"exclude":[120,-28],"excludeRadius":40}` через `--file`. Задавай радиус зоны так, чтобы не захватить искомое поселение.
-2. Если локально пусто, запусти `baritone/command` с `explore` и проверь `accepted`. Скрипт с `seconds=60` делает повторные проверки и заканчивает на жителе или колоколе. Запускай его через `run-async`, следи через `script/watch`. Для полного вывода есть `script/status` с `fullResult=true`.
-3. По окончании останови **свой** `explore`, проверь, что Baritone свободен, и подойди к кандидату для подтверждения по нескольким признакам. Кровать или голем без других признаков — слабая зацепка. При `limited: true` скан видел неполную зону. При `dimension_changed` начни проверку заново в нужном измерении.
+Run `@scan_village` once in loaded terrain. If needed, start `explore` through `baritone/command`, check acceptance and rescan after new terrain loads. Stop only your exploration. Verify idle state and approach confirmed candidates safely.
 
-## Склад, экипировка и точечный снос
+## Storage, equipment and removal
 
-- Забор припасов реализован через индекс и `container/takeItem`. Если сундук закрывает стена, сначала попробуй подойти с другой стороны. Координаты `blockedBy.pos` помогают диагностировать преграду. Убирай её только в рамках разрешённой расчистки.
-- Для возврата конкретных остатков открой нужный сундук или бочку, затем вызови `node $mcp run '@store_items' --file deposit.json` с JSON вида `{"items":[["cobblestone",64],["minecraft:tuff",32]]}`. Сверь `requested` и `moved` по каждой строке, потом закрой контейнер. При неполном переносе учитывай уже перемещённое.
-- Для замены надетой брони открой инвентарь, получи слот предмета заново через `findSlot`, затем вызови `swapSlots` с `{menu: mc.inv.toMenuSlot(38)}` для нагрудника. Проверь итоговый слот после операции. Для пустого слота подойдёт `quickMove`.
-- Для согласованного сноса коробки `mc.build.clear(a,b)` в 2.7.0 сразу пытается **запустить** Baritone. Сначала проверь границы и состояние зоны. Сохрани ID, дождись окончания и проверь `remaining`, `unverified` и `complete`. `start(planId)` нужен для повторной попытки. Для отдельных остатков внутри разрешённых границ проверяй ID и доступ, работай сверху вниз с устойчивой опоры и повторно осмотри участок. Если поднимаешься на временных блоках, сохраняй их подтверждённые координаты и предусмотренный путь спуска.
+- Check container headroom and access. Keep nearby builds intact. Open the intended chest or barrel before `@store_items` and verify both inventories afterward.
+- Refresh the item slot with `findSlot` after each equipment change. Check the equipped item before closing.
+- Treat `mc.build.clear(a,b)` as an immediate destructive action. Confirm permission and exact bounds first. Check completion and neighboring cells afterward.

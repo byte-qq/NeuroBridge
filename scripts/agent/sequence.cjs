@@ -22,7 +22,7 @@ function plan(name, input, full = false) {
     if (typeof dig!=="boolean") throw Error("Expected boolean dig");
     steps=[dig ? {op:"mine_exit",position:position(exit)} : {op:"goto",position:position(exit),radius:1,maxDy:1},
            {op:"goto",position:position(home),radius,maxDy}];
-  } else if (name === "sequence") {
+  } else if (name === "sequence" || name === "plan") {
     if (Object.keys(body).some(k => k !== "steps")) throw Error("Expected steps, runId and timeout only");
     steps = body.steps;
   } else {
@@ -31,6 +31,7 @@ function plan(name, input, full = false) {
     steps = [{op:name,...body}];
   }
   if (!Array.isArray(steps) || steps.length < 1 || steps.length > 32) throw Error("Expected 1-32 steps");
+  if (name === "plan") return {action:"plan",timeout,steps};
   return {action:"run",runId,timeout,steps,delta:full?"full":"brief"};
 }
 

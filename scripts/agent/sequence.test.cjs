@@ -27,6 +27,13 @@ test("single operation uses a pinned flow with an explicit deadline",t=>{
   assert.throws(()=>plan("sequence",{steps:p.steps,timeout:301}));
 });
 
+test("preview does not issue a run ID and preserves supply",()=>{
+  const steps=[{op:"smelt",station:[1,2,3],input:"raw_iron",count:16,fuel:"coal",supply:{reserve:{coal:1}}}];
+  assert.deepEqual(plan("plan",{steps}),{action:"plan",timeout:280,steps});
+  assert.throws(()=>plan("plan",{steps,execute:true}));
+  assert.deepEqual(plan("sequence",{steps}).steps,steps);
+});
+
 test("catalog validates bytes and endpoint and falls back on damage or changed server",t=>{
   const d=dir(t),file=path.join(d,"catalog.json");
   const tools=[{name:"inv/furnaceLoad",description:"Heat ore",inputSchema:{properties:{fuel:{}}}}];

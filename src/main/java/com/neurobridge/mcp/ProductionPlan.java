@@ -35,7 +35,7 @@ final class ProductionPlan {
     static void validate(String op, JsonObject o, UnaryOperator<String> normalize) {
         var keys = switch (op) {
             case "gather" -> Set.of("op","item","gain","until","block","seconds","minY");
-            case "smelt" -> Set.of("op","station","input","count","fuel","phase","batch");
+            case "smelt" -> Set.of("op","station","input","count","fuel","phase","batch","supply");
             case "store" -> Set.of("op","station","items","keep");
             case "travel" -> { TravelProcedure.parse(args(o)); yield o.keySet(); }
             default -> throw new IllegalArgumentException("Unknown production operation");
@@ -56,8 +56,23 @@ final class ProductionPlan {
                 throw new IllegalArgumentException("Reserve must refer to a stored item");
         }
         if (op.equals("smelt")) {
-            normalize.apply(id(o,"input"));
-            normalize.apply(id(o,"fuel"));
+            String input = normalize.apply(id(o,"input"));
+            String fuel = normalize.apply(id(o,"fuel"));
+            if (o.has("supply")) {
+                if (input.equals(fuel)) throw new IllegalArgumentException("Supply requires separate input and fuel");
+                if (!o.get("supply").isJsonObject()) throw new IllegalArgumentException("Expected supply object");
+                var supply=o.getAsJsonObject("supply");
+                if (!Set.of("walk","reserve").containsAll(supply.keySet()))
+                    throw new IllegalArgumentException("Unknown supply field");
+                FlowPlan.flag(supply,"walk");
+                if (supply.has("reserve")) {
+                    var reserve = counts(supply,"reserve",normalize);
+                    if (!Set.of(input,fuel).containsAll(reserve.keySet()))
+                        throw new IllegalArgumentException("Reserve must refer to input or fuel");
+                    if (reserve.values().stream().anyMatch(n -> n>2240))
+                        throw new IllegalArgumentException("Leave room for a stack in the supply target");
+                }
+            }
             number(o.get("count"),1,64);
             if (o.has("phase") || o.has("batch")) {
                 if (!Set.of("load","take").contains(id(o,"phase")) || !id(o,"batch").matches("[a-zA-Z0-9_-]{1,32}"))

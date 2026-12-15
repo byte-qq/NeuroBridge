@@ -1,7 +1,7 @@
 // Absolute [x,y,z,block,optional properties] rows. Audit again after all placements
 // because adjacent stairs and doors can change previously placed states.
 function main() {
-  var rows=a.cells, failures=[], work=[], i, pos;
+  var rows=a.cells, failures=[], work=[], details=[], i, pos;
   if (!Array.isArray(rows) || !rows.length || rows.length>64 ||
       (a.place!==undefined && typeof a.place!=="boolean")) throw Error("Expected 1-64 cells and boolean place");
   function info(p,dy) { return mc.world.getBlockInfo(p[0],p[1]+dy,p[2]); }
@@ -43,15 +43,30 @@ function main() {
     var placed=mc.player.placeBlockAt(pos[0],pos[1],pos[2],pos[3]);
     mc.waitTick(3);
     if (matches(pos,info(pos,0))) out.placed++;
-    else work[i]=placed.reason || "placement_unverified";
+    else {
+      work[i]=placed.reason || "placement_unverified";
+      details[i]=placed.detail;
+    }
   }
   for (i=0;i<rows.length;i++) {
     pos=rows[i];
     var b=info(pos,0);
     if (matches(pos,b)) { out.matched++; continue; }
     if (b.ok!==false && !b.air) out.occupied++;
-    if (failures.length<4) failures.push({index:i,actual:b.id,reason:b.reason || work[i] || (b.air?"missing":"conflict"),
-      properties:b.air?undefined:b.properties});
+    if (failures.length<4) {
+      var failure={index:i,at:pos.slice(0,3),actual:b.id,reason:b.reason || work[i] || (b.air?"missing":"conflict"),
+        detail:details[i],properties:b.air?undefined:b.properties};
+      if (/_sapling$/.test(pos[3]) && b.ok!==false) {
+        var soil=info(pos,-1);
+        failure.soil=soil.id || soil.reason;
+        if (b.air && soil.ok!==false && a.place && /^(blocked|out_of_reach|not_verified|placement_unverified)$/.test(failure.reason)) {
+          var access=mc.player.canInteract(pos[0],pos[1]-1,pos[2]);
+          failure.soilAccess=access.ok ? "reachable" : access.reason;
+          if (access.blockedBy) failure.blockedBy=access.blockedBy;
+        }
+      }
+      failures.push(failure);
+    }
   }
   out.remaining=rows.length-out.matched;
   if (failures.length) out.sample=failures;

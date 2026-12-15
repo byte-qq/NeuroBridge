@@ -1,4 +1,4 @@
 interface:
   display_name: "NeuroBridge Play"
-  short_description: "Play Minecraft with NeuroBridge 4.0 and Baritone"
+  short_description: "Play Minecraft with NeuroBridge 4.1 and Baritone"
   default_prompt: "Use $neurobridge-play to help me in my Minecraft world."

@@ -362,10 +362,11 @@ async function main(client) {
     const condition = goal.anyOf || goal.allOf || goal.event || Object.hasOwn(goal,"chat") ? goal : {allOf:[goal]};
     return show(await callTool("procedure/flow", {action:"wait", goal:condition, timeout}));
   }
-  if (cmd==="play" && ["sequence","exit","gather","smelt","store"].includes(rest[0])) {
+  if (cmd==="play" && ["plan","sequence","exit","gather","smelt","store"].includes(rest[0])) {
     if (options.until) throw Error("Use timeout in the plan for Flow operations");
     const sequence=require("./sequence.cjs");
     const request=sequence.plan(rest[0],parseToolArgs(rest.slice(1)),options.full);
+    if (request.action==="plan") return show(await callTool("procedure/flow",request));
     sequence.remember(request,directory || (rest[1]==="--file" && path.dirname(rest[2])),connectionEndpoint());
     try {
       return show(await callTool("procedure/flow",request));

@@ -1048,6 +1048,10 @@ public final class BaritoneBridge {
     }
 
     private static StateCheck queryBaritoneState(boolean observeGuardPause) {
+        return queryBaritoneState(observeGuardPause,null);
+    }
+
+    private static StateCheck queryBaritoneState(boolean observeGuardPause, JsonObject trace) {
         if (!isAnyAvailable()) {
             return StateCheck.unavailable("Baritone is not installed.");
         }
@@ -1083,6 +1087,15 @@ public final class BaritoneBridge {
                         return new StateCheck(BaritoneState.GUARD_PAUSED, "");
                     }
                     boolean pathing = (boolean) pb.getClass().getMethod("isPathing").invoke(pb);
+                    if (pathing && trace != null) {
+                        try {
+                            var sample = new JsonObject();
+                            describePath(br,pb,sample);
+                            if (sample.has("index")) trace.add("lastPath",sample);
+                        } catch (ReflectiveOperationException | RuntimeException ignored) {
+                            // Optional telemetry cannot change the outcome of navigation.
+                        }
+                    }
                     if (pathing) return StateCheck.active();
                     Object curPath = pb.getClass().getMethod("getCurrent").invoke(pb);
                     if (curPath != null) return StateCheck.active();
@@ -1190,6 +1203,10 @@ public final class BaritoneBridge {
      * active sample or a verified coordinate goal before reporting completion.
      */
     public static JsonObject waitUntil(Object[] args) {
+        return waitWithTrace(args,null);
+    }
+
+    public static JsonObject waitWithTrace(Object[] args, JsonObject trace) {
         double timeoutSec = args.length > 0 && args[0] instanceof Number n ? n.doubleValue() : 15.0;
         double stallSec = args.length > 1 && args[1] instanceof Number n2 ? n2.doubleValue() : 4.0;
         boolean failOnWarning = args.length <= 2 || (boolean) args[2];
@@ -1248,7 +1265,7 @@ public final class BaritoneBridge {
                             break;
                         }
                     }
-                    StateCheck stateCheck = queryBaritoneState(true);
+                    StateCheck stateCheck = queryBaritoneState(true,trace);
                     if (stateCheck.state() == BaritoneState.UNAVAILABLE) {
                         ok = false;
                         reason = "baritone_unavailable";
@@ -1664,6 +1681,11 @@ public final class BaritoneBridge {
             }
             out.add("blocked",sides);
             try {
+                out.add("sight", com.neurobridge.api.WorldApi.navigationSight(p));
+            } catch (RuntimeException ignored) {
+                // A modded collision shape must not hide the navigation failure.
+            }
+            try {
                 Object br = getPrimaryBaritone();
                 if (br == null) return out;
                 Object behavior = read(br,"getPathingBehavior");
@@ -1677,27 +1699,38 @@ public final class BaritoneBridge {
                     if (state.active()) active.add(name);
                 }
                 out.add("processes",active);
-                Object executor = read(behavior,"getCurrent");
-                if (executor == null) return out;
-                Object path = read(executor,"getPath");
-                int index = (int)read(executor,"getPosition");
-                // Path itself is package-private in 1.10.5. Invoke its public contract.
-                var contract=Class.forName("baritone.api.pathing.calc.IPath",true,br.getClass().getClassLoader());
-                var nodes = (List<?>)contract.getMethod("positions").invoke(path);
-                out.addProperty("index",index);
-                out.addProperty("length",nodes.size());
-                out.addProperty("expanded",(int)contract.getMethod("getNumNodesConsidered").invoke(path));
-                var ahead = new com.google.gson.JsonArray();
-                for (int i=Math.max(0,index);i<Math.min(nodes.size(),index+5);i++) {
-                    var q = (BlockPos)nodes.get(i);
-                    var xyz = new com.google.gson.JsonArray();
-                    xyz.add(q.getX()); xyz.add(q.getY()); xyz.add(q.getZ());
-                    ahead.add(xyz);
-                }
-                out.add("ahead",ahead);
+                describePath(br,behavior,out);
             } catch (ReflectiveOperationException | RuntimeException e) { out.addProperty("nativeUnavailable",true); }
             return out;
         });
+    }
+
+    private static void describePath(Object br, Object behavior, JsonObject out) throws ReflectiveOperationException {
+        Object executor = read(behavior,"getCurrent");
+        if (executor == null) return;
+        Object path = read(executor,"getPath");
+        int index = (int)read(executor,"getPosition");
+        // Path itself is package-private in 1.10.5. Invoke its public contract.
+        var contract=Class.forName("baritone.api.pathing.calc.IPath",true,br.getClass().getClassLoader());
+        var nodes = (List<?>)contract.getMethod("positions").invoke(path);
+        out.addProperty("index",index);
+        out.addProperty("length",nodes.size());
+        out.addProperty("expanded",(int)contract.getMethod("getNumNodesConsidered").invoke(path));
+        var ahead = new com.google.gson.JsonArray();
+        for (int i=Math.max(0,index);i<Math.min(nodes.size(),index+5);i++) {
+            var q = (BlockPos)nodes.get(i);
+            var xyz = new com.google.gson.JsonArray();
+            xyz.add(q.getX()); xyz.add(q.getY()); xyz.add(q.getZ());
+            ahead.add(xyz);
+        }
+        out.add("ahead",ahead);
+        if (!nodes.isEmpty()) {
+            var end = (BlockPos)nodes.get(nodes.size()-1);
+            var xyz = new com.google.gson.JsonArray();
+            xyz.add(end.getX()); xyz.add(end.getY()); xyz.add(end.getZ());
+            out.add("segmentEnd",xyz);
+        }
+
     }
 
     public static JsonObject buildStatusReport() {

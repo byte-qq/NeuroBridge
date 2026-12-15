@@ -47,6 +47,19 @@ final class Flow {
         String delta=args.has("delta")?LocalWorldMemory.field(args,"delta",10,true):"off";
         if (!Set.of("off","brief","full").contains(delta)) throw new IllegalArgumentException("Expected off, brief or full");
         int seconds = args.has("timeout") ? number(args.get("timeout"), 1, 300) : 60;
+        if (mode.equals("plan")) {
+            if (!args.has("steps") || !args.get("steps").isJsonArray())
+                throw new IllegalArgumentException("Expected steps array");
+            var world = LocalWorldMemory.current();
+            var places = new ScriptPlaces(world);
+            var steps = args.getAsJsonArray("steps").deepCopy();
+            for (var entry:steps) {
+                var step = entry.getAsJsonObject();
+                if (step.has("station")) step.add("station",places.resolve(step.get("station")));
+            }
+            var guard = new FlowGuard(null,seconds);
+            return SupplyPlan.preview(steps,guard,new Flow(guard,null,null),world);
+        }
         if (mode.equals("wait") || mode.equals("verify")) {
             if (!args.has("goal") || !args.get("goal").isJsonObject()) throw new IllegalArgumentException("Expected goal");
             var goal = args.getAsJsonObject("goal").deepCopy();
@@ -213,7 +226,11 @@ final class Flow {
                 }
                 journal = journal.state("pending", null).save(file);
                 switch (step.op()) {
-                    case "smelt","store","travel","gather" -> new Production(this,guard,journal,file,details).run(step.op());
+                    case "smelt","store","travel","gather" -> {
+                        var raw = journal.planSteps().get(journal.completed()).getAsJsonObject();
+                        if (raw.has("supply")) supply(raw);
+                        new Production(this,guard,journal,file,details).run(step.op());
+                    }
                     case "script" -> {
                         var bound = LibraryRuntime.bound(journal.planSteps().get(journal.completed()).getAsJsonObject());
                         var result = LibraryRuntime.execute(bound,guard,journal.target());
@@ -395,20 +412,29 @@ final class Flow {
     }
 
     private List<Supply> sources(Set<String> ids, boolean walk, Set<Point> excluded) {
+        return available(index(ids),walk,excluded);
+    }
+
+    static StorageMemory.CompactSearch index(Set<String> ids) {
         JsonObject query = new JsonObject();
         query.add("items", JSON.toJsonTree(ids));
         query.addProperty("compact", true);
         query.addProperty("limit", 5);
-        var index = (StorageMemory.CompactSearch) StorageMemory.find(query);
+        return (StorageMemory.CompactSearch) StorageMemory.find(query);
+    }
+
+    List<Supply> available(StorageMemory.CompactSearch index, boolean walk, Set<Point> excluded) {
         return guard.read(() -> {
             List<Supply> found = new ArrayList<>();
             for (var c : index.containers()) {
-                if (!c.fresh() || !c.dimension().equals(journal.dimension())) continue;
+                if (!c.fresh() || !c.dimension().equals(guard.level.dimension().location().toString())) continue;
                 var p = c.pos();
                 BlockPos pos = new BlockPos(p.get(0), p.get(1), p.get(2));
                 if (!guard.level.hasChunkAt(pos)) continue;
-                if (!(guard.level.getBlockState(pos).getBlock() instanceof ChestBlock)
-                        && !(guard.level.getBlockEntity(pos) instanceof BarrelBlockEntity)) continue;
+                var state = guard.level.getBlockState(pos);
+                if (state.getBlock() instanceof ChestBlock chest) {
+                    if (ChestBlock.getContainer(chest,state,guard.level,pos,false)==null) continue;
+                } else if (!(guard.level.getBlockEntity(pos) instanceof BarrelBlockEntity)) continue;
                 Point point = new Point(pos.getX(),pos.getY(),pos.getZ());
                 if (!excluded.contains(point) && (PlayerApi.canReachBlock(pos) ||
                         (walk && pos.closerThan(guard.player.blockPosition(),65))))
@@ -436,6 +462,7 @@ final class Flow {
             if (result.pending() != null) conflict = "transfer_conflict";
             else {
                 var goal = parse(journal.planSteps(), Flow::normalize).get(journal.completed()).goal();
+                if (journal.progress().has(supplyKey())) goal = savedSupply();
                 if (!journal.matchesRemaining(result.remaining(), goal.missing(sample(goal).counts)))
                     conflict = "inventory_changed";
             }
@@ -448,10 +475,37 @@ final class Flow {
         return reply(journal.event(), journal.reason());
     }
 
+    private String supplyKey() { return "supply:"+journal.completed(); }
+
+    private Goal savedSupply() {
+        return new Goal(ProductionPlan.counts(journal.progress(),supplyKey(),Flow::normalize),null,0,false,false);
+    }
+
+    private void supply(JsonObject raw) throws Exception {
+        if (raw.has("phase") && raw.get("phase").getAsString().equals("take")) return;
+        String key = raw.has("batch") ? "batch:"+raw.get("batch").getAsString() : "step:"+journal.completed();
+        var state = journal.progress().getAsJsonObject(key);
+        // After load intent is durable, only Production may reconcile the furnace.
+        if (state!=null && state.has("before")) return;
+        boolean walk = flag(raw.getAsJsonObject("supply"),"walk");
+        if (journal.child()==null) {
+            var oven = SupplyPlan.inspect(LocalWorldMemory.current(),raw);
+            var target = oven.batch().target(oven.slot(),SupplyPlan.reserve(raw));
+            journal.progress().add(supplyKey(),JSON.toJsonTree(target));
+            journal.save(file);
+        }
+        var goal = savedSupply();
+        collect(goal,walk);
+        if (!goal.missing(sample(goal).counts).isEmpty())
+            throw new ApiFailure("inventory_changed","Check inventory after supply");
+        journal = journal.releasePlan().save(file);
+    }
+
     private void collect(Goal goal, boolean walk) throws Exception {
+        var stock = new StockLookup();
         Set<Point> excluded = new LinkedHashSet<>();
         for (;;) {
-            Point failed = collectFromPlan(goal,walk,excluded);
+            Point failed = collectFromPlan(goal,walk,excluded,stock);
             if (failed == null) {
                 closeStorage();
                 return;
@@ -467,11 +521,17 @@ final class Flow {
         }
     }
 
-    private Point collectFromPlan(Goal goal, boolean walk, Set<Point> excluded) throws Exception {
+    private Point collectFromPlan(Goal goal, boolean walk, Set<Point> excluded, StockLookup stock) throws Exception {
         var missing = goal.missing(sample(goal).counts);
         if (journal.child() == null) {
             if (missing.isEmpty()) return null;
-            Pick plan = pick(missing, sources(missing.keySet(),walk,excluded));
+            Pick plan = stock.plan(missing, () -> sources(missing.keySet(),walk,excluded), () -> {
+                guard.check();
+                var scan = new JsonObject();
+                scan.addProperty("radius", walk ? 32 : 6);
+                StorageMemory.scan(scan);
+                guard.check();
+            });
             if (!plan.missing().isEmpty()) {
                 details.add("missing", JSON.toJsonTree(plan.missing()));
                 throw new ApiFailure("insufficient_reachable_stock", "Check index, reach and available counts");

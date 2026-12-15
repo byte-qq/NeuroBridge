@@ -196,7 +196,7 @@ public final class BuildApi {
         Predicate<BlockPos> eligible = candidate ->
                 (plan == null || planLevel.get() != MC.level || !plan.cells().containsKey(candidate))
                         && BuildScaffolds.removable(id, candidate);
-        JsonArray blocked = new JsonArray();
+        JsonArray blocked = new JsonArray(), removedAt = new JsonArray();
         int removed = 0, attempts = 0;
         for (BlockPos pos : targets) {
             boolean reachable = ScriptEngine.submitToGameThread(() -> MC.player != null && MC.player.canReach(pos, 0));
@@ -212,6 +212,7 @@ public final class BuildApi {
             JsonObject result = PlayerApi.breakScaffold(pos, eligible);
             if (result.get("ok").getAsBoolean()) {
                 removed++;
+                removedAt.add(coordinates(pos));
             } else {
                 String reason = result.get("reason").getAsString();
                 sample(blocked, pos, "out_of_reach".equals(reason) ? "blocked_or_out_of_reach" : reason);
@@ -225,6 +226,7 @@ public final class BuildApi {
         report.addProperty("ok", true);
         report.addProperty("planId", id);
         report.addProperty("removed", removed);
+        if (removed > 0) report.add("removedAt",removedAt);
         report.addProperty("remaining", remaining);
         report.add("examples", blocked);
         return report;
@@ -429,6 +431,11 @@ public final class BuildApi {
         result.addProperty("obstructed", obstructed);
         int scaffolds = plan.kind() == Kind.CLEAR ? 0 : BuildScaffolds.count(plan.id());
         result.addProperty("scaffolds", scaffolds);
+        if (scaffolds > 0 && !layers) {
+            var positions = new JsonArray();
+            BuildScaffolds.targets(plan.id()).stream().limit(MAX_EXAMPLES).forEach(p -> positions.add(coordinates(p)));
+            result.add("scaffoldAt",positions);
+        }
         if (vegetation > 0) result.addProperty("vegetation", vegetation);
         if (replacements > 0) result.addProperty("replacements", replacements);
         if (plan.kind() == Kind.CLEAR) result.addProperty("remaining", missing);

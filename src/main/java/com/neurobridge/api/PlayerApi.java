@@ -1234,8 +1234,11 @@ public final class PlayerApi {
         } else {
             if (!MC.level.getBlockState(target).canBeReplaced()) return PlacementAttempt.rejected(BLOCKED);
             if (!MC.player.canReach(target, 0)) return PlacementAttempt.rejected(OUT_OF_REACH);
+            if (item.getBlock() instanceof net.minecraft.world.level.block.SaplingBlock
+                    && !item.getBlock().defaultBlockState().canSurvive(MC.level,target))
+                return PlacementAttempt.rejected(BLOCKED, "invalid_soil");
             hit = support == null ? supportFace(target) : support;
-            if (hit == null) return PlacementAttempt.rejected(BLOCKED);
+            if (hit == null) return PlacementAttempt.rejected(BLOCKED, "no_visible_support");
         }
         if (!chunkLoaded(hit.getBlockPos())) return PlacementAttempt.rejected(CHUNK_NOT_LOADED);
         if (!withinReach(hit.getLocation())) return PlacementAttempt.rejected(OUT_OF_REACH);

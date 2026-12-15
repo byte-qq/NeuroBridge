@@ -1,17 +1,15 @@
-# Возобновление работы и припасы
+# Resume work and reuse supplies
 
-## Подхват задачи и припасы
+## Resume a job
 
-- При продолжении проекта в новой сессии сначала вызови `task` с `action=get`. Сверь сохранённую цель с текущей просьбой. Для указанного в задаче имени вызови `world/checkpoints` и сравни измерение точки с текущим перед `baritone/goto`. В активной сессии используй уже известные координаты и статус задачи.
-- На этап составь общий список недостающих материалов и вызови `storage` с `action=find` и массивом `items` (до 32 ID). По умолчанию один лучший результат на предмет. Увеличь `limit` до 2–5 при нехватке или необходимости выбрать другой сундук. Используй результаты для всего этапа, пока запасы или требования не изменятся.
-- Предпочитай `fresh: true` в текущем измерении. `fresh: false` означает последнее известное состояние. Пустой результат относится только к индексу. Для новой кладовой или добавленных сундуков и бочек один раз вызови `storage` с `action=scan` рядом. Поиск сам обновляет доступные индексированные контейнеры.
-- Дойди до нужных координат и открой **именно этот** сундук или бочку. Для открытия по координатам есть `open_station.js`. Если нужно уточнить остаток, вызови `container/countItem`. Для забора вызови `container/takeItem` с `item` и `count` и проверь `moved`. После забора закрой меню. Полный список содержимого нужен только по явному запросу или для диагностики.
-- После проверенного рубежа сохрани опорную точку через `world/checkpoint/save` и запиши `task` с `action=save`, `goal`, `next` и при необходимости `done` и `checkpoint`. В мире хранится одна активная задача. Очищай её через `action=clear` после завершения или отмены этой задачи.
+- On a new session for an existing job, read `call task action=get`. Match the UUID in `flows.jsonl` to the current world and goal. Check status and reconcile uncertain steps with the original UUID before continuing. See `help recovery`.
+- Check `find --best coal oak_log` and `more`. Budget the whole batch, including fuel and reserves. Prefer fresh records in the current dimension. Stale entries are leads. An empty index does not prove a shortage.
+- Use Flow collect to reach an inventory target. If stock appears short, execution can discover nearby containers. A preview only refreshes existing records. Confirm access, free space and actual counts at the station.
+- For manual retrieval approach the selected container, open it with `@open_station`, check the menu, take the deficit with `container/takeItem` and close the GUI. Verify changes before repeating a transfer.
+- At a verified milestone save a useful point with `world/checkpoint/save`. Record remaining work, inventory, location and blockers in the task.
 
-## Повторное использование скриптов
+## Reuse scripts
 
-- Перед написанием JS проверь `lib list` один раз за сессию, при большом каталоге используй `query=...`. Если подходит готовый скрипт, посмотри `lib info NAME` и вызови `run '@NAME'`. Для простых действий используй штатные команды.
-- Если заранее ожидаешь серию похожих действий или второй раз пишешь ту же логику, выдели общий код. Например, для добычи дерева, камня и угля меняются блок, предмет для подсчёта и целевое количество. Передавай их через `ARGS`. Координаты передавай параметром, точкой или регионом.
-- Для повторяемого сценария сохрани код через `lib save` и запускай по имени уже со следующего нужного действия. Используй [пример и контракт](script-library.md). Подтверди сохранение по ответу с версией. Не повторяй выполненное игровое действие ради проверки. Исправляй сохранённый код через `lib patch` с актуальной версией.
-- Для долгих процедур используй ту же библиотеку и `run-async '@NAME'` с параметрами. Из ответа возьми `startedAtMs`, затем вызови `node scripts/mcp.cjs --script-started-at $start.startedAtMs --until 60 call script/watch timeoutSeconds=20`, где `$start` — ответ после `ConvertFrom-Json`. При таймауте продолжай наблюдение за тем же запуском. Проверь `running`, `lastError` и `ok` внутри `lastResult`. Остановка через `script/abort` действует на текущий скрипт, сначала сверь его идентификатор. Время выполнения ограничено 300 секундами. Не затирай разные процедуры общим `stage.js`.
-- Разовые проверки сохранять не нужно. Если создал или обновил процедуру, в итоге укажи имя и версию в библиотеке либо путь к локальному файлу.
+Use the versions returned by `start` or inspect `lib list` once. Check `lib info NAME` and compare `lib source NAME` against the local file. Preserve conflicting versions. Prefer improving an existing routine over adding a duplicate.
+
+Parameterize repeated actions. Include a version, description, parameters, preconditions, stop conditions and a compact verified result. Test before reuse, save with `lib save` and call `run '@NAME'` or `run-async '@NAME' --until 120`. Keep one-off observations out of the library. Report changed routines and their versions. See [library contracts](script-library.md).

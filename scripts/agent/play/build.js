@@ -1,5 +1,6 @@
 // A live plan is the resume token. Never infer completion from an idle process.
 function main() {
+  if (a.cleanup!==undefined && typeof a.cleanup!=="boolean") throw Error("Expected boolean cleanup");
   var id=integer(a.id,null,1,2147483647), stall=integer(a.stall,12,3,90)*1000;
   var keys=["allowInventory","allowBreak","allowBreakAnyway","allowPlace","buildInLayers","layerOrder","layerHeight"];
   function settings() {
@@ -154,6 +155,43 @@ function main() {
   out.restored=settings()===saved;
   var v=mc.build.verify(id);
   if (v.ok===false) return v.reason || "verify_failed";
+  function cleanupOnly() {
+    return v.ready && !v.missing && v.scaffolds>0 && !v.conflicts && !v.obstructed && !v.unverified;
+  }
+  if (out.restored && reason==="cleanup_required" && cleanupOnly() && a.cleanup!==false) {
+    var denied=stopped();
+    if (denied || !br.isIdle()) return denied || "navigation_busy";
+    if (exit && (a.exit || Math.floor(mc.player.getPos().y)>ground)) {
+      out.exit=exit;
+      out.routeReason=walk(exit,0,20);
+      out.descended=!out.routeReason;
+      v=mc.build.verify(id);
+      if (v.ok===false) return v.reason || "verify_failed";
+    }
+    for (var pass=0;pass<attempts && cleanupOnly();pass++) {
+      if (stopped() || !br.isIdle() || settings()!==saved || out.routeReason) break;
+      if (pass) {
+        var issue=out.cleanup.examples && out.cleanup.examples[0];
+        if (!issue || !/^(blocked|blocked_or_out_of_reach|out_of_reach)$/.test(issue.reason)
+            || protectedWalk() || left()<2) break;
+        var q=issue.pos;
+        out.cleanupApproach=q;
+        if (!br.approachBlock(q[0],q[1],q[2],Math.min(8,Math.floor(left())),true)
+            || protectedWalk() || settings()!==saved) break;
+        v=mc.build.verify(id);
+        if (v.ok===false) return v.reason || "verify_failed";
+        if (!cleanupOnly()) break;
+        out.firstCleanup=out.cleanup;
+      }
+      out.cleanup=mc.build.cleanup(id);
+      v=mc.build.verify(id);
+      if (v.ok===false) return v.reason || "verify_failed";
+    }
+    out.restored=settings()===saved;
+    if (v.complete) reason=out.routeReason ? "descent_failed" : null;
+    else if (!cleanupOnly()) reason="incomplete";
+  }
+  if (v.scaffoldAt) out.scaffoldAt=v.scaffoldAt;
   sample(v.matched);
   out.matched=v.matched; out.missing=v.missing; out.conflicts=v.conflicts;
   out.unsupported=v.unsupported; out.keepClear=v.keepClear;
@@ -161,7 +199,7 @@ function main() {
   if (!v.ready) { out.shortage=v.shortage; out.examples=v.examples.slice(0,2); }
   if (!out.restored) return "settings_changed";
   if (!v.complete) return reason || "incomplete";
-  if (!reason && exit && (a.exit || Math.floor(mc.player.getPos().y)>ground)) {
+  if (!reason && !out.descended && exit && (a.exit || Math.floor(mc.player.getPos().y)>ground)) {
     out.exit=exit;
     var travelError=walk(exit,0,20);
     if (travelError) { out.routeReason=travelError; return "descent_failed"; }

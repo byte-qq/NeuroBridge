@@ -99,6 +99,27 @@ class RaycastScanTest {
         assertEquals(32, result.rays());
     }
 
+    @Test void sightUsesWorldHeadingsAndDistinguishesUnloadedFromClear() {
+        var rays = new ArrayList<RaycastScan.Ray>();
+        var sight = RaycastScan.sight(ray -> {
+            rays.add(ray);
+            return switch ((int) ray.heading()) {
+                case 0 -> hit(1.24, "minecraft:stone");
+                case 90 -> RaycastScan.UNKNOWN;
+                case 225 -> hit(4.5, "mod:ore");
+                case 270 -> hit(2.1, "minecraft:water");
+                default -> RaycastScan.MISS;
+            };
+        });
+        assertEquals(8, rays.size());
+        for (int i=0; i<8; i++) assertEquals(new RaycastScan.Ray(i*45,0), rays.get(i));
+        assertEquals("stone@1.2", sight.get("N").getAsString());
+        assertEquals("?", sight.get("E").getAsString());
+        assertEquals("clear@8", sight.get("S").getAsString());
+        assertEquals("mod:ore@4.5", sight.get("SW").getAsString());
+        assertEquals("water@2.1", sight.get("W").getAsString());
+    }
+
     private static RaycastScan.Sample westWall(double distance, int z, String block) {
         return new RaycastScan.Sample(new RaycastScan.Hit(distance, -939, 67, z, block, "east", false), false);
     }

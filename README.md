@@ -1,4 +1,4 @@
-# NeuroBridge 4.0
+# NeuroBridge 4.1
 
 Client-side Minecraft automation for Forge 1.20.1, designed for AI agents to inspect and control the game through MCP. It bundles GraalJS Community 23.1.13, and its navigation runs on Baritone.
 
@@ -111,9 +111,9 @@ Read the task first, look up the whole materials list with `items`, then resume 
 If a storage match has `fresh: false`, verify the amount after opening the container. An empty search covers only indexed containers. `unverified` counts indexed containers that could not be refreshed, and `more` counts matches omitted for a given item. Both search forms accept a per-item `limit` of 1–5. A scan frees slots for containers confirmed missing in the scan area and preserves entries in unloaded chunks. It reports `unloadedChunks` and sets `full` if a scan or index limit prevented registration. The index holds up to 2,048 containers. Double chests count once, and each MineColonies rack block is indexed separately. Unopened loot tables are left untouched.
 
 
-### NeuroBridge 4.0
+### NeuroBridge 4.1
 
-Send a [sequence](docs/gameplay.md#sequence) to gather, smelt, craft and store supplies. Use `play exit` with an open surface point away from buildings. It permits excavation up to that point and then walks home without terrain edits. Use `dig=false` to stay on an existing path.
+Check materials and reserves with a [production preview](docs/gameplay.md#production-preview). Send a [sequence](docs/gameplay.md#sequence) to gather, smelt, craft and store supplies. Use `play exit` with an open surface point away from buildings. It permits excavation up to that point and then walks home without terrain edits. Use `dig=false` to stay on an existing path.
 
 Press **F8** in the world to toggle mouse capture. Start with `-Dneurobridge.freeCursor=true` to watch automation with the pointer free. Turn off pause on focus loss for background play.
 

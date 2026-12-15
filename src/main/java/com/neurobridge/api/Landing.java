@@ -86,6 +86,13 @@ public final class Landing {
         out.addProperty("reason",arrived ? "verified" : !horizontal ? "goal_unmet"
                 : !height ? "height_mismatch" : actual);
         if (actual != null) out.addProperty("footing",actual);
+        if (!arrived && !search && p.level().hasChunkAt(target)) {
+            var column = new JsonArray();
+            for (var cell : java.util.List.of(target,target.above()))
+                column.add(net.minecraft.core.registries.BuiltInRegistries.BLOCK
+                        .getKey(p.level().getBlockState(cell).getBlock()).toString());
+            out.add("targetColumn",column);
+        }
         if (arrived || !search) return out;
         if (!p.level().hasChunkAt(target)) {
             out.addProperty("unloaded",true);

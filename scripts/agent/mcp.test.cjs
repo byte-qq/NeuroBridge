@@ -752,6 +752,22 @@ test("an interrupted managed play preserves the observed delta",async()=>{
   assert.equal(r.calls.length,2);
 });
 
+test("play plan only previews the file, with no execution journal",async t=>{
+  const dir=fs.mkdtempSync(path.join(require("node:os").tmpdir(),"nb-preview-"));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const file=path.join(dir,"iron.json");
+  const steps=[{op:"smelt",station:"$point:furnace",input:"raw_iron",fuel:"coal",count:16,supply:{reserve:{coal:1}}}];
+  fs.writeFileSync(file,JSON.stringify({steps,timeout:240}));
+  const reply={ok:true,covered:false,missing:{"minecraft:coal":1},more:{"minecraft:coal":2}};
+  const result=await invoke(["play","plan","--file",file],()=>reply);
+  assert.equal(result.code,0,result.stderr);
+  assert.equal(result.calls.length,1);
+  assert.equal(result.calls[0].name,"procedure/flow");
+  assert.deepEqual(result.calls[0].arguments,{action:"plan",timeout:240,steps});
+  assert.deepEqual(JSON.parse(result.stdout),reply);
+  assert.deepEqual(fs.readdirSync(dir),["iron.json"]);
+});
+
 test("play exit excavates only the first leg and supports a dry opt-out",async()=>{
   const args=["play","exit","exit=$point:mine_exit","home=$point:workshop","timeout=90","radius=3","maxDy=0"];
   const result=await invoke(args,()=>({ok:true,completed:2}));

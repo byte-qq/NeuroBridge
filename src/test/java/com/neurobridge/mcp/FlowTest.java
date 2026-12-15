@@ -16,6 +16,29 @@ import static org.junit.jupiter.api.Assertions.*;
 class FlowTest {
     private static final Point A = new Point(1,2,3), B = new Point(4,5,6);
     private static final String PLAN = "[{\"op\":\"collect\",\"items\":{\"coal\":6}},{\"op\":\"verify\",\"idle\":true}]";
+    @Test void stockDiscoveryOnlyOnShortageAndOnceAcrossRetries() {
+        var stock = new StockLookup();
+        var need = Map.of("coal", 4);
+        var supplies = new ArrayList<>(List.of(new Supply(A, need)));
+        Runnable unexpected = () -> fail("unexpected scan");
+        assertTrue(stock.plan(need, () -> supplies, unexpected).missing().isEmpty());
+        supplies.set(0, new Supply(A, Map.of("coal", 2)));
+        var plan = stock.plan(need, () -> supplies, () -> supplies.add(new Supply(B, Map.of("coal", 2))));
+        assertTrue(plan.missing().isEmpty());
+        assertEquals(2, plan.steps().size());
+        supplies.remove(0);
+        var retry = stock.plan(need, () -> supplies, unexpected);
+        assertEquals(Map.of("coal", 2), retry.missing());
+        assertTrue(retry.steps().isEmpty());
+    }
+
+    @Test void emptyIndexCanDiscoverStock() {
+        var supplies = new ArrayList<Supply>();
+        var need = Map.of("coal", 1);
+        var plan = new StockLookup().plan(need, () -> supplies, () -> supplies.add(new Supply(A, need)));
+        assertEquals(1, plan.steps().size());
+    }
+
     private static List<Action> parsePlan(String s) {
         return parse(JsonParser.parseString(s), id -> id.contains(":") ? id : "minecraft:" + id);
     }

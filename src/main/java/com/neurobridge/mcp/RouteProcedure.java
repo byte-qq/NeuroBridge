@@ -29,6 +29,7 @@ final class RouteProcedure {
     private final boolean swim;
     private final JsonObject out = new JsonObject();
     private long start;
+    private boolean retryLanding = true;
 
     private RouteProcedure(Point home, Point via, int radius, int maxDy, int seconds, boolean swim) {
         this.home = home;
@@ -53,12 +54,14 @@ final class RouteProcedure {
             if (a.has(key) && (!a.get(key).isJsonPrimitive() || !a.getAsJsonPrimitive(key).isBoolean()))
                 throw new IllegalArgumentException("Expected boolean " + key);
         var via = a.has("via") && !a.get("via").isJsonNull() ? point(a.get("via")) : null;
-        if (a.has("attempts") && number(a.get("attempts"),1,2)==1) via = null;
-        return new RouteProcedure(point(a.get("home")),via,
+        boolean retry = !a.has("attempts") || number(a.get("attempts"),1,2)>1;
+        var route = new RouteProcedure(point(a.get("home")),retry ? via : null,
                 a.has("radius") ? number(a.get("radius"),0,8) : 1,
                 a.has("maxDy") ? number(a.get("maxDy"),0,8) : -1,
                 a.has("seconds") ? number(a.get("seconds"),1,280) : 90,
                 a.has("allowWater") && a.get("allowWater").getAsBoolean());
+        route.retryLanding = retry;
+        return route;
     }
 
     static Point point(JsonElement value) {
@@ -83,7 +86,7 @@ final class RouteProcedure {
         if (reason != null) {
             out.addProperty("routeStop",reason);
             out.add("constraints",nav.settings());
-            if (RETRY.contains(reason)) out.add("nearby",nav.diagnostics());
+
             if (via != null && RETRY.contains(reason)) {
                 out.addProperty("detour",true);
                 reason = walk(nav,via,1,15,false);
@@ -93,12 +96,21 @@ final class RouteProcedure {
         var end = inspect(nav,home,radius,false);
         boolean reached = end.get("ok").getAsBoolean(), idle = nav.idle();
         if (reason == null && !reached) reason = end.get("reason").getAsString();
+        if (needsSnapshot(reason)) {
+            out.add("nearby", nav.diagnostics());
+            if (end.has("targetColumn")) out.add("targetColumn",end.get("targetColumn"));
+        } else out.remove("lastPath");
         out.addProperty("reached",reached);
         out.addProperty("idle",idle);
         out.addProperty("ok",reason == null && idle);
         out.addProperty("reason",reason != null ? reason : idle ? "verified" : "navigation_busy");
         out.addProperty("elapsedMs",(System.nanoTime()-start)/1_000_000);
         return out;
+    }
+
+    private static boolean needsSnapshot(String reason) {
+        return reason != null && (RETRY.contains(reason) || "baritone_warning".equals(reason)
+                || "navigation_failed".equals(reason) || "no_safe_landing".equals(reason));
     }
 
     private JsonObject inspect(Navigation nav, Point t, int r, boolean search) {
@@ -109,7 +121,20 @@ final class RouteProcedure {
         return v;
     }
 
+    private boolean shortLanding(JsonObject before, JsonObject after, Point target, int r) {
+        if (after.has("footing") || !"goal_unmet".equals(field(after,"reason"))) return false;
+        var pos = after.getAsJsonObject("pos");
+        var from = before.getAsJsonObject("pos");
+        int x = (int)Math.floor(pos.get("x").getAsDouble()) - target.x();
+        int y = (int)Math.floor(pos.get("y").getAsDouble());
+        int z = (int)Math.floor(pos.get("z").getAsDouble()) - target.z();
+        int dy = maxDy < 0 ? Math.min(1,r) : maxDy;
+        return Math.floor(from.get("y").getAsDouble()) > y && Math.abs(y-target.y()) <= dy
+                && (long)x*x+(long)z*z <= (r+1)*(r+1);
+    }
+
     private String walk(Navigation nav, Point t, int r, double cap, boolean excavate) {
+        out.remove("lastPath");
         var settings = nav.settings();
         if (!protectedSettings(settings)) return "unsafe_navigation_settings";
         if (!nav.idle()) return "navigation_busy";
@@ -145,6 +170,7 @@ final class RouteProcedure {
                 maxDy<0 ? Math.min(1,r) : maxDy);
         if (denied != null) return denied;
         JsonObject result;
+        nav.trace = new JsonObject();
         try {
             result = nav.await(Math.min(cap,left()));
         } finally {
@@ -153,11 +179,19 @@ final class RouteProcedure {
         if (!nav.idle()) return "navigation_busy";
         var after = inspect(nav,t,r,false);
         if (after.get("ok").getAsBoolean()) return null;
+        if (retryLanding && !excavate && !swim && !unloaded && t.equals(home) && left()>1
+                && (result.get("ok").getAsBoolean() || "goal_not_reached".equals(field(result,"reason")))
+                && shortLanding(before,after,t,r)) {
+            retryLanding = false;
+            out.add("landingRetry",after.get("pos"));
+            return walk(nav,t,r,6,false);
+        }
         if (unloaded && left()>1 && !out.has("retargeted")
                 && (after.has("footing") || "height_mismatch".equals(field(after,"reason")))) {
             out.addProperty("retargeted",true);
             return walk(nav,t,r,Math.min(cap,left()),excavate);
         }
+        if (nav.trace.has("lastPath")) out.add("lastPath",nav.trace.get("lastPath"));
         String detail = field(result,"detail");
         if (!detail.isEmpty()) out.addProperty("routeDetail",detail.substring(0,Math.min(160,detail.length())));
         if (result.get("ok").getAsBoolean()) return field(after,"reason");
@@ -193,10 +227,12 @@ final class RouteProcedure {
                 result.addProperty("stopped",BaritoneBridge.idle());
             }
         }
+        if (needsSnapshot(field(result,"reason"))) result.add("nearby", BaritoneBridge.pathReport());
         return result;
     }
 
     static class Navigation {
+        private JsonObject trace;
         JsonObject diagnostics() { return BaritoneBridge.pathReport(); }
         JsonObject settings() { return BaritoneBridge.settings(new Object[]{"allowBreak","allowPlace","allowBreakAnyway"}); }
         boolean idle() { return BaritoneBridge.idleForFlow(); }
@@ -235,7 +271,7 @@ final class RouteProcedure {
         }
         private static String id(ItemStack stack) { return BuiltInRegistries.ITEM.getKey(stack.getItem()).toString(); }
         private static boolean bucket(ItemStack stack) { return BUCKET.matcher(id(stack)).find(); }
-        JsonObject await(double timeout) { return BaritoneBridge.waitUntil(new Object[]{timeout,6,true}); }
+        JsonObject await(double timeout) { return BaritoneBridge.waitWithTrace(new Object[]{timeout,6,true},trace); }
         void stopOwned() {
             BaritoneBridge.cancelOwned(new Object[0]);
             ScriptEngine.waitTicks(3);

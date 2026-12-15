@@ -1,4 +1,4 @@
-# Local goals and recovery in 4.0
+# Local goals and recovery in 4.1
 
 See [saved scripts](script-library.md) for `op=script`, pinned parameters and interrupted scripts.
 
@@ -19,7 +19,6 @@ Standalone `verify` samples once. `wait` checks about every 200 ms. All requeste
 ## Run a private single-player task
 
 ```powershell
-node scripts/agent/mcp.cjs call storage action=scan radius=4
 $id = [guid]::NewGuid().ToString()
 $plan = @{action='run'; runId=$id; steps=@(
   @{op='collect'; items=@{'minecraft:oak_log'=1}}
@@ -28,14 +27,16 @@ $plan = @{action='run'; runId=$id; steps=@(
 node scripts/agent/mcp.cjs call procedure/flow $plan
 ```
 
-Scan once at a new stockroom or after changes. Keep the UUID before sending the plan. A run accepts 1–32 ordered steps. Each verifies its result. The response includes completed step count and the last step's evidence when available.
+If indexed supplies fall short, `collect` scans loaded storage once per attempt and retries planning. The radius is 6 blocks by default or 32 with `walk:true`. Reach checks still apply. Use `node scripts/agent/mcp.cjs call storage action=scan radius=64` for a wider search. Keep the UUID before sending the plan. A run accepts 1–32 ordered steps. Each verifies its result. The response includes completed step count and the last step's evidence when available.
 
 - In 4.0 use `{"op":"mine_exit","position":[70,66,383]}` only for an excavation target in open terrain. Baritone can break and place blocks until this step ends. Use a separate ordinary goto for the surface leg.
 - Visit a known waypoint with `{"op":"goto","position":[12,64,-8],"radius":2}`. Managed goto and `play route` share a Java procedure that verifies dry footing. Horizontal radius is 0–64 for Flow (default 2), maxDy 0–8 (default 1, or 0 for exact travel). When a move is needed the route searches up to 8 blocks around the target. For swimming set allowWater=true explicitly. Simple observation goals still use 3D distance.
 - A background `play route` reports `target.engine=java`. Cancel it using its own `startedAtMs`. The Flow journal still pins the JS engine for saved scripts. The separate low-level `baritone/goto` tool uses Baritone's arrival test and supports `keepRunning`. Use managed routes when dry footing matters.
-- `collect` takes the deficit up to each minimum (1–32 IDs, 1–2304 each). It considers up to five indexed matches per item, using fresh, loaded and reachable chests or barrels in the current dimension. Unknown or insufficient reachable stock stops planning. Split plans exceeding 32 transfers. Use `walk:true` for local travel or explicit routes for distant containers.
+- `collect` takes the deficit up to each minimum (1–32 IDs, 1–2304 each). It considers up to five indexed matches per item, using fresh, loaded and reachable chests or barrels in the current dimension. If reachable stock is still insufficient after discovery, planning stops before any transfer. Split plans exceeding 32 transfers. Use `walk:true` for local travel or explicit routes for distant containers.
 - `craft` takes one target total. Recipes may yield extra items in a batch. Plan intermediates explicitly unless opting into `autoIntermediate` for planks and sticks.
 - `wait` and `verify` steps take goal fields directly, e.g. `{"op":"verify","items":{"minecraft:oak_planks":4},"idle":true}`. Use these for additional conditions.
+
+Use [play plan](gameplay.md#production-preview) for a material preview. It calls procedure/flow with action=plan and steps, without a run ID. For execution add supply to an ordinary smelt step. The parent records the required inventory before collect and keeps its child UUID through reconciliation. After a load intent, resume checks that batch instead of supplying it again. [Split smelting](gameplay.md#split-smelting) allows verified work before take.
 
 See [Sequence](gameplay.md#sequence) for gather, travel, smelt and store. With delta=brief or delta=full, completed steps retain compact evidence by index. Older journals may have null entries for steps without evidence.
 

@@ -389,7 +389,8 @@ final class Production {
             state.addProperty("output",output);
             save();
             guard.check();
-            var loaded=ScriptEngine.get().action("flow.load",() -> InventoryApi.furnaceLoad(new Object[]{input,n,fuel}));
+            var keep = step.has("supply") ? SupplyPlan.reserve(step) : null;
+            var loaded=ScriptEngine.get().action("flow.load",() -> InventoryApi.furnaceLoad(new Object[]{input,n,fuel},keep));
             f=furnace();
             if (!loaded.get("ok").getAsBoolean() && f.left+f.ready==0 && count(input)==state.get("before").getAsInt()) {
                 state.remove("before");

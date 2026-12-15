@@ -104,10 +104,31 @@ class RouteProcedureTest {
         assertEquals(List.of(HOME,VIA,HOME),nav.goals);
         assertTrue(out.get("ok").getAsBoolean());
         assertTrue(out.get("detour").getAsBoolean());
+        assertFalse(out.has("nearby"));
         assertEquals("stalled",out.get("routeStop").getAsString());
         var once = new Fake();
         assertFalse(route(",via:[5,68,365],attempts:1").run(once).get("ok").getAsBoolean());
         assertEquals(List.of(HOME),once.goals);
+    }
+
+    @Test void failureReportsOnlyTheFinalDetourLocation() {
+        var nav = new Fake() {
+            int snapshots;
+            @Override JsonObject diagnostics() {
+                snapshots++;
+                assertEquals(VIA, current);
+                return json("{sight:{N:'stone@1.2'}}");
+            }
+            @Override JsonObject await(double timeout) {
+                if (goals.size() != 3) return super.await(timeout);
+                busy = false;
+                return json("{ok:false,reason:baritone_warning}");
+            }
+        };
+        var out = route(",via:[5,68,365]").run(nav);
+        assertEquals(1, nav.snapshots);
+        assertEquals("baritone_warning", out.get("reason").getAsString());
+        assertEquals("stone@1.2", out.getAsJsonObject("nearby").getAsJsonObject("sight").get("N").getAsString());
     }
 
     @Test void rejectsUnsafeSettingsAndNeverCancelsBusyNavigation() {
@@ -144,6 +165,53 @@ class RouteProcedureTest {
             var result = route(",radius:7").run(nav);
             assertFalse(result.get("reached").getAsBoolean());
             assertEquals(reason,result.get("reason").getAsString());
+        }
+    }
+
+    private static class Descent extends Fake {
+        String stop = "completed";
+        int distance = 2, startY = 73;
+        boolean wet, miss;
+        @Override JsonObject inspect(Point p,int r,int dy,boolean swim,boolean search) {
+            assertEquals(HOME,p);
+            assertEquals(1,r);
+            assertEquals(1,dy);
+            if (goals.size()>1 && !miss) return json("{ok:true,pos:{x:10,y:68,z:369}}");
+            int y = goals.isEmpty() ? startY : 69;
+            var state=json("{ok:false,pos:{x:"+(10+distance)+",y:"+y+",z:369},reason:goal_unmet,target:[9,68,369]}");
+            if (wet) state.addProperty("footing","in_water");
+            return state;
+        }
+        @Override JsonObject await(double timeout) {
+            busy=false;
+            if (goals.size()>1) assertTrue(timeout<=6);
+            return json("{ok:"+stop.equals("completed")+",reason:"+stop+"}");
+        }
+    }
+
+    @Test void landingCorrectionIsBoundedAndUsesOriginalGoal() {
+        var nav=new Descent();
+        var result=route("").run(nav);
+        assertTrue(result.get("ok").getAsBoolean());
+        assertTrue(result.has("landingRetry"));
+        assertEquals(2,nav.goals.size());
+        nav=new Descent();
+        nav.stop="goal_not_reached";
+        nav.miss=true;
+        assertFalse(route("").run(nav).get("ok").getAsBoolean());
+        assertEquals(2,nav.goals.size());
+    }
+
+    @Test void noLandingCorrectionOnHazardDistanceLevelWalkOptOutOrWarning() {
+        for (String mode:List.of("wet","far","flat","once","warning","swim")) {
+            var nav=new Descent();
+            nav.wet=mode.equals("wet");
+            if (mode.equals("far")) nav.distance=3;
+            if (mode.equals("flat")) nav.startY=69;
+            if (mode.equals("warning")) nav.stop="baritone_warning";
+            var result=route(mode.equals("once")?",attempts:1":mode.equals("swim")?",allowWater:true":"").run(nav);
+            assertFalse(result.get("ok").getAsBoolean(),mode);
+            assertEquals(1,nav.goals.size(),mode);
         }
     }
 

@@ -1,153 +1,64 @@
-# Полевые приёмы NeuroBridge 2.7+
+# NeuroBridge field guide
 
 ## CLI
 
-Node.js, без внешних пакетов. Путь к CLI берётся из папки этого скилла. По умолчанию он обращается к `127.0.0.1:25566`. Для отдельного локального клиента задай `$env:NEUROBRIDGE_PORT` в той же PowerShell-сессии. Если активный мир или клиент неизвестен, начни с `health`.
+Run Node.js 22+ inside the skill directory. Set `$mcp='scripts/mcp.cjs'` in PowerShell. Use namespaced IDs for modded items.
 
 ```powershell
-$mcp = 'scripts/mcp.cjs'
 node $mcp health
-node $mcp status
 node $mcp call task action=get
 node $mcp call world/checkpoints
-node $mcp find gravel iron_ingot coal
 node $mcp find --limit 2 gravel iron_ingot coal
-node $mcp goto 120 64 -28 2 45
 node $mcp run '@open_station' x=120 y=64 z=-28 dimension=minecraft:overworld
 node $mcp call container/takeItem item=gravel count=32
 node $mcp call gui action=close
 ```
 
-Для списков материалов с точным идентификатором указывай namespace, если предмет из мода. Для сложных аргументов передавай `node $mcp call <tool> --file <args.json>` с UTF-8 JSON. Сначала сохрани файл в библиотеку. Запускай через `run '@NAME' --file <args.json>` или `run-async '@NAME'`. При необходимости прочитать полный результат вызови `script/status` с `fullResult=true`. Настоящий успех определяется полями ответа. Например, `accepted` говорит о принятии команды, а `moved` подтверждает фактический перенос.
+## Scouting
 
-`node $mcp shot ./frame.png maxWidth=480 grid=false` сохраняет кадр локально. При `format=jpeg` укажи расширение `.jpg`. Для GUI сначала используй `gui` с `enumerateWidgets` или `clickButton` и смысловой целью. Низкоуровневые координаты клика и сетки скриншота измеряются в пикселях фреймбуфера.
+Prefer `help scan` and `help terrain`. For a small read-only query return just the relevant cells from `mc.world.findBlocks("minecraft:cobblestone",24,8)` or `mc.world.raycast360({mode:"scene"})`. Use `node $mcp shot aimed.png maxWidth=480 grid=false 'lookAt=[120.5,65,-28.5]'` for one aimed frame. Check the returned lookAt.
 
-## Поиск и ориентация
+## Navigation and survival
 
-Для поиска через `script/eval` возвращай только то, что нужно для следующего действия. Примеры для NeuroBridge 2.8.0:
+Prefer `play route` for verified dry footing. A low-level `baritone/goto` with `keepRunning:true` only starts the path. Check actual distance and reach before interacting. On a stall inspect position and block changes. Use `nearby.blocked`, `nearby.sight` and the last path to choose a safe intermediate point. Check support underfoot and room for both feet and head. A suggested alternative may differ from the actual endpoint. Change approach after two identical failures.
 
-```js
-JSON.stringify(mc.world.findBlocks("minecraft:cobblestone", 24, 8))
-JSON.stringify(mc.world.raycast360({mode: "scene"}))
-JSON.stringify(mc.world.findMapSpots({radius: 48, limit: 3, at: [{is: "minecraft:gravel"}]}))
-JSON.stringify(mc.world.mapLayers(-984, 473))
-```
+Save a safe exit before mining. Use `help exit` to return, `help travel` for crossings and `help boat` for docking. Stop on manual intervention, damage, world changes or guard warnings.
 
-Для кадра с заданным направлением выполни `node $mcp shot ./aimed.png maxWidth=480 grid=false 'lookAt=[-930.5,68.5,471.5]'`. Подставь нужные координаты. Если параметры уже лежат в файле, используй `--file`. Для этого сохрани в UTF-8 файл `aim.json` параметры `{"lookAt":[-930.5,68.5,471.5],"grid":false,"maxWidth":480}` и вызови `node $mcp shot aimed.png --file aim.json`. Проверь, что ответ содержит `lookAt`. Обычный вызов `shot` сохраняет кадр с текущим направлением камеры.
+## Mining and exit
 
-## Навигация и выживание
+Check food, health, tool durability, inventory space and a dry surface point away from buildings. Use Baritone for resources including wood. Check actual gains. For an existing return path set `dig=false`. Otherwise `play exit` permits edits up to the exit, then walks home without edits. Inspect `suggestedLanding` before retrying. For interaction use `br.approachBlock(x,y,z,12)` and check visibility.
 
-Основной маршрут — `play route` с проверкой сухой опоры (`help route`). `baritone/goto` ниже — низкоуровневый вызов без подтверждения сухой площадки. `completed` от Baritone сам по себе недостаточен для начала крафта.
+## Hunting
 
-- `baritone/goto` подходит для известной точки. Проверяй `completed`, а перед взаимодействием саму достижимость. При `keepRunning: true` вызов только запускает маршрут. По умолчанию таймаут останавливает маршрут. Выбирай достижимую точку на безопасной поверхности.
-- В тесной шахте или узком входе Baritone может не начать движение или копку, даже если команда принята. Проверь позицию и изменения блоков; если прогресса нет, останови маршрут, проверь путь выхода по инструкции ниже и только затем пробуй снова. `completed` у маршрута не заменяет проверку точной позиции и досягаемости.
-- Для добычи или исследований используй `baritone/command` (`bcmd` в CLI), затем `baritone/watch` (`bwatch`). Сначала проверь подходящий инструмент. Выставляй игровые таймауты ниже настроенного `mcpEvalTimeoutSeconds` (обычно 120с; 45–90с хватает на команду). `baritone/watch` пережидает паузу CombatGuard в своём лимите. Пропуск одиночной цели (`blacklisting`) сам по себе не доказывает провал задачи. По достижении цели или лимита останови запущенный тобой фоновый маршрут и проверь итог.
-- CombatGuard в `auto` берёт на себя обычные угрозы. Для ручного теста боя используй `combat/status` и короткую проверку до и после. Для еды и сна есть `player/eat` и `player/sleep`.
-- Перед ходьбой или добычей закрой экран. Если `gui close` возвращает `blocked` при `windowFocused: false`, сфокусируй окно доступным способом или сообщи пользователю. Если Baritone менял инструмент, повторно выбери нужный слот перед ручным действием.
+Use `@hunt_food` v5+ only away from pens and settlements. Choose a species, a small target limit and timeout. With `aura=true id=0` the script can change targets within the species. Follow tracks the species too. Avoid named animals and young. Verify `gained`, `idle` and `restored`. Do not overlap manual hunting with scripts.
 
-## Установка скриптов
+## Baritone
 
-Файлы из scripts/ регистрируются в библиотеке мира отдельно. Проверь `node $mcp lib source field_ore`. Если записи нет, используй base=0. Если запись существует, сверь её версию и код перед обновлением. Пример для новой записи:
+Confirm `br.isIdle()` before starting. Read `br.setting(name)` as a string for each setting you intend to change, including `allowBreak`, `allowPlace` and `failureTimeoutMS`. Respect terrain restrictions near builds. A vein may require digging through stone. Do not relax permissions to recover a protected walk.
 
-```powershell
-node $mcp lib save field_ore scripts/field_ore.js '{"base":0,"description":"Baritone wilderness mining to inventory total","params":{"block":"minecraft:coal_ore","item":"minecraft:coal","until":12,"seconds":90}}'
-```
+Check acceptance, movement and actual inventory progress. In a finally block cancel only your active operation, restore your temporary settings unless manually changed and verify restoration even on timeout.
 
-## Добыча и выход из шахты
+## Slots and inventory
 
-1. В одиночной игре вдали от построек выбери свободное место на поверхности с безопасным подходом. Сохрани позицию ног через `node $mcp call world/checkpoint/save name=mine_exit` у входа до спуска. Проверь прочность кирки, еду и запас дешёвых блоков для подъёма. Не используй метку печи или дома как цель прокопки.
-2. Ресурсы добывай только Baritone. Например, `node $mcp run-async '@field_ore' block=minecraft:coal_ore item=minecraft:coal until=16 seconds=75 --until 100`. Для дерева укажи брёвна в обоих параметрах, для железа считай raw_iron. until означает итоговый запас, максимум 64. Сверь before/after, idle и restored. `@field_ore` v3 переключает кирки в хотбаре с учётом itemSaver. На `tool_exhausted` положи подходящую кирку в хотбар. На `mine_timeout` проверь фактическую позицию и настройки. Если нет прогресса, проверь инструмент, блок, доступность и смени участок. Не переходи на ручную добычу.
-3. В 4.0 для подъёма в дикой местности сразу используй `node $mcp play exit 'exit=$point:mine_exit' 'home=$point:workshop' timeout=150`. Baritone может ломать и ставить блоки до выхода. Проверь место подъёма и путь к нему. Не копай через постройки, ферму, воду или лаву. Для готового пути укажи dig=false.
-4. Домой персонаж идёт без копки и установки. Проверь completed и позицию. При completed=1 повторяй только путь домой. При таймауте проверь состояние по UUID. При уроне или ручном вмешательстве остановись.
+Read the current menu and slot indices. Compact slots are `[slot,id,count,extra?]`. Empty slots retain indices. Count available items and free output space. Preserve equipped gear, food and reserves. Refresh after each transfer. Confirm the selected hotbar item and actual changes. Close your menu before moving.
 
-Для взаимодействия с блоком из сохранённого скрипта вызови `br.approachBlock(x,y,z,12)`. Он перебирает стороны без копки и установки и проверяет досягаемость. После подхода перепроверь цель. `@shore_sow` v3 делает это сам. Для семян используй `@grass_seeds` v3 с until и max. При установке блока на печь или контейнер `placeBlockAt` сам временно приседает.
+## Construction
 
-## Охота
+Inspect terrain, support, overhead clearance and neighboring structures. Preview, budget and build bottom up. Keep fall limits and provide a safe descent. Verify details separately with `play fit`. For `cleanup_required` inspect remaining plan-owned supports. See [field projects](run-playbook.md).
 
-В одиночной игре пользователь может открыть `/nb hunt`, выбрать враждебных или всех мобов и радиус 4–32 блока от старта. Режим работает до 1200 тиков с предметом в руке. Любое нажатие клавиши, клик, урон или `/nb hunt off` останавливает его. В режиме всех мобов под удар могут попасть жители, фермерские животные и детёныши. Не запускай параллельно игровой скрипт. Для задачи агента с конкретной добычей используй скрипт ниже.
+## Procedures and compact reads
 
-Вне загонов и базы проверь окружение, здоровье, инструмент в хотбаре и свободный Baritone. Пример для двух диких куриц:
+Use `help sequence` for multi-step work. For `procedure/collect` or `procedure/smeltIron` retain one UUID across start, advance, status and reconcile. After interruption verify effects before advancing. See [flows](flow.md).
 
-```powershell
-node $mcp run-async '@hunt_food' animal=chicken id=0 aura=true follow=true weapon=minecraft:iron_sword limit=2 seconds=30 --until 50
-```
+Use `chat/read` with a cursor, `storage` with compact item filters, `gui` with one slot target and `script/watch` with compact telemetry. Pin fishing waits to the original run ID.
 
-- aura=true выбирает ближайшую видимую цель в пределах удара заново. Только chicken, cow, sheep или pig указанного вида. limit от 1 до 8 разных целей, seconds от 1 до 60 на поиск и удары. Подбор и завершение могут занять ещё несколько секунд. Без follow работает только рядом. Если целей нет, скрипт завершается.
-- follow преследует вид, а не ID. Для конкретной особи используй aura=false, положительный id и follow=false вблизи. Скрипт не различает детёнышей и именных животных. Учитывай побочный урон меча. Не запускай в смешанной группе рядом с питомцами или игроками.
-- Проверь gained, hits, targets, idle и restored. gained показывает прирост сырого мяса, hits и targets не доказывают убийство. Не повторяй вслепую при частичном результате.
+## Survival scripts
 
-## Baritone в тестах выживания
+Check library versions and parameter contracts first.
 
-- В одиночной игре для обычной добычи вдали от построек используй `br.mine("minecraft:coal_ore", 16)` или аналогичный вызов с нужным блоком и целевым количеством. Учитывай уже имеющиеся предметы. Дождись результата с ограничением времени, проверь прирост по инвентарю. Состояние `idle` само по себе не подтверждает успех.
-- Перед серией таких действий проверь `br.isIdle()`, сохрани через `br.setting(name)` исходные строки `allowBreak`, `allowPlace`, `failureTimeoutMS` и проверь `allowBreakAnyway`. Если значения неизвестны, список исключений не пуст или идёт чужая задача, не меняй настройки. Для свободной добычи временно установи `br.setting("allowBreak", true)`, `br.setting("allowPlace", true)`, `br.setting("failureTimeoutMS", 2000)`. Перечитай значения и сравни со строками `"true"`, `"true"`, `"2000"`. При запуске и после reload NeuroBridge может выставить 1000 мс.
-- Не ограничивай обычную добычу только рудой через `allowBreakAnyway`. Для доступа к жиле часто нужно прорыть камень. При отказе проверь настройки и доступность цели до повторной попытки.
-- В `finally` останови собственную незавершённую операцию, восстанови изменённые настройки из сохранённых значений и проверь их даже при ошибке. Не перезаписывай ручные изменения пользователя. Не сбрасывай все настройки Baritone.
-- В других мирах, возле базы, при точечных работах и запрете на изменение окружения сохраняй ограничения. Для защищённой ходьбы в `@mine` и `@region` нужны `allowBreak=false`, `allowPlace=false` и пустой `allowBreakAnyway`. Заверши свободную добычу и восстанови ограничения до запуска таких шаблонов.
-
-## Шаблоны и инвентарь
-
-Для игрового действия сначала сохрани шаблон в библиотеку и запускай по имени.
-
-| Шаблон | Когда применять |
-| --- | --- |
-| [open_station.js](../scripts/open_station.js) | По `x/y/z` с `dimension` открывает сундук или бочку по точным координатам. Добавь `block` для точных координат верстака или печи. Режим `block=minecraft:furnace radius=10` ищет ближайшую станцию, `place=true` разрешает поставить её из инвентаря. При необходимости подходит через Baritone. |
-| [craft_with_table.js](../scripts/craft_with_table.js) | `item=… count=1 auto=true closeAfter=true`. Начинает с доступной сетки, при ответе «need 3x3 crafting table» находит или ставит верстак и крафтит только остаток. Сначала используй прямой `inv/craftRecipe`, если сетка уже доступна. |
-| [equip_offhand.js](../scripts/equip_offhand.js) | `item=minecraft:shield`. Надевает предмет в оффхенд и возвращает его фактическое содержимое. |
-| [mine_vein.js](../scripts/mine_vein.js) | Только подбор уже выпавших предметов через `collectOnly=true`. |
-| [build_box.js](../scripts/build_box.js) | Небольшая ручная постройка по двум углам `x1/y1/z1` и `x2/y2/z2`, с `block` и опциональным `hollow=true`. До 125 клеток в ограничивающем объёме. Разрешай `replace=true` или `clearGrass=true`, когда расчистка подходит под задачу. Итог показывает `missing`. |
-
-Плавка с открытой печью: `inv/furnaceLoad` с `input`, `count` и `fuel`, затем `inv/furnaceStatus` по ожидаемой длительности и `inv/furnaceTake`. Для склада предпочтительны целевые MCP-вызовы. Для возврата припасов в открытый контейнер используй `mc.inv.depositItem(id, count)` и проверяй фактическое изменение.
-
-Для открытой стойки MineColonies забор может работать через `mc.inv.withdrawItem(id, count)`; проверяй фактическое перемещение и не считай, что операции для обычного сундука обязательно поддерживаются её меню.
-
-Для операций со слотами передавай объект от `mc.inv.findSlot` или `{menu: index}`. Номера инвентаря и меню различаются. При смене экрана заново получи ссылку на слот. `quickMove` подходит для экипировки в пустой слот. Для замены предмета используй `swapSlots` и проверь результат. В GraalJS доступны let, const и стрелочные функции. У MCP нет доступа к Java.type, Node.js и npm. Проверяй `res.ok` и `reason` для API, возвращающих результат действия. Для ожидания игровых тиков используй `mc.waitTick(n)`; для массового поиска `mc.world.findBlocks*`.
-
-## Стройка и приёмка
-
-Сначала посмотри [послойный режим](gameplay.md#build). Для обычного плана используй `play build id=… inventory=true`, если разрешён перенос материалов. Дай строителю закончить и проверь `matched`, проходы, остатки лесов и `restored`. Baritone может развернуть ступени иначе. Проверяй их через `play fit` с `facing` и `half`, плиты с `type`, дверь по нижней клетке с проверкой обеих половин. Учитывай `wall_torch` при проверке факела.
-
-В ручном режиме `mc.build.start` доступ к запасам регулирует `allowInventory`. Сними исходное значение, включай лишь при разрешённом переносе, сверь после изменения и восстанови после остановки. Нативный выбор слота может вытеснить инструмент. В управляемом режиме этот выбор временно отключён, скрипт пополняет хотбар сам. Остальные рекомендации ниже относятся к ручному режиму.
-
-- Для структур используй `mc.build.create(origin, blocks, keepClear?)`, для дорог `mc.build.road(points, width?, maxFill?, {flush: true})` при требовании покрытия вровень с землёй. `mc.build.clear([x1,y1,z1], [x2,y2,z2])` сразу запускает снос до 2048 клеток, если проверки прошли. Используй только для согласованной расчистки.
-- Схема для `create` и `road` начинается с `preview(planId)` → `start(planId)` → ожидание Baritone → `verify(planId)`. При необходимости убери леса через `cleanup(planId)` после остановки Baritone и повтори `verify`. Для `create` и `road` проверь `ready`, материалы, опоры, проходы и конфликты; включи `allowPlace`, отключи `allowBreak`, очисти `allowBreakAnyway`. Для сноса нужен разрешённый `allowBreak`. Снимай значения изменяемых настроек заранее и восстанавливай после остановки процесса. Высокие конструкции и подсыпку строй снизу вверх (`buildInLayers=true`, `layerOrder=false`, `layerHeight=1`).
-- Завершение подтверждается `complete: true` и `scaffolds: 0`. Для дорожек и крупных этапов добавь кадры с контрольных точек, если важен вид или проходимость. Отдельно проверяй стыки. Если леса вне досягаемости, на время подхода запрети Baritone ставить и ломать блоки.
-- При ручном копании или открытии блока сверяй координаты, тип и доступ. `mc.player.breakBlockAt(x, y, z, true)` выбирает лучший инструмент с хотбара. Для строительства разбивай крупную работу на проверяемые участки. После сбоя переиспользуй план и проверяй уже построенное перед повтором.
-- Перед подземной расчисткой проверь не только объём постройки, но и поверхность, опоры и пустоты под ней. Гравий и песок обрушатся при удалении опоры: если покрытие требуется сохранить, заранее зафиксируй координаты и материалы, предусмотрев временную опору или восстановление снизу вверх. Не раскапывай всю поверхность, если пользователь просит сохранить её; при неожиданном обрушении сообщи и восстанови согласованное покрытие.
-- Освещённая полость, факелы или признаки обжитого прохода могут указывать на чужую инфраструктуру. Если нельзя сохранить её без уточнения и назначение неизвестно, остановись на этом участке и спроси пользователя; остальные безопасные работы можно продолжать.
-- Для подземного маяка заранее проверь место пирамиды и свободный путь луча вверх, а также как пользователь откроет интерфейс после закрытия поверхности. Полная пирамида состоит из слоёв 9×9, 7×7, 5×5 и 3×3 — всего 164 минеральных блока. Сверяй каждый слой и наличие луча; установленный маяк и выбранный в его интерфейсе эффект — разные этапы.
-
-Для параметризованных башни, пиксель-арта, гравийной дороги, разведки деревни и выгрузки припасов см. [сценарии из прогонов](run-playbook.md).
-
-## Процедуры и компактные ответы в 3.0
-
-Эти инструменты требуют NeuroBridge 3.0. На старой версии используй существующие шаблоны и объединённые скрипты. Примеры ниже — аргументы MCP `tools/call`, не команды локального CLI.
-
-### Сбор и плавка
-
-- `procedure/collect`: `{"action":"start","runId":"<UUID>","steps":[{"item":"minecraft:raw_iron","count":8,"source":{"x":100,"y":64,"z":200}}]}`. Точные ID, положительное количество, отдельный шаг на предмет и источник. Все источники — загруженные сундуки или бочки в пределах взаимодействия. При необходимости подойди заранее.
-- `procedure/smeltIron`: `{"action":"start","runId":"<UUID>","count":8,"source":{"x":100,"y":64,"z":200},"furnace":{"x":101,"y":64,"z":200},"destination":{"x":102,"y":64,"z":200}}`. Партия 1–64 raw iron, пустая печь, отдельный выходной контейнер; достаточно угля в инвентаре, все станции доступны с текущей позиции.
-- Для выбранной процедуры: `{"action":"advance","runId":"<same UUID>"}`. У сбора можно ограничить `maxTransfers` (1–32); у плавки задать `waitSeconds` (1–15). Проверяй `event` и фактический прогресс. Пустой источник или полный инвентарь сохраняют прогресс; устрани причину и продолжи тот же запуск.
-- `status` с тем же UUID читает сохранённое состояние. Повторный `start` с тем же UUID и теми же параметрами возвращает существующий запуск. Не создавай новый UUID вместо восстановления старого.
-- После прерывания: `{"action":"reconcile","runId":"<same UUID>"}`. Сверка не перемещает предметы: подтверждает согласованные изменения с обеих сторон либо разрешает повтор при неизменных количествах. При `needs_check` не повторяй перенос вслепую. Пока сверяешь, не изменяй затронутые предметы и контейнеры. Сохранение мира и файла процедуры независимо, аварийное завершение может оставить противоречивые данные.
-- Процедуры доступны в личном одиночном мире. Они не выполняют произвольные сохранённые скрипты и не ходят автоматически между удалёнными станциями. Контрольные точки процедуры дополняют `task` и именованные координаты мира.
-
-### Короткие чтения
-
-- `chat/read` без `afterId` и `limit` возвращает до трёх последних сообщений в хронологическом порядке. Чтобы прочитать предыдущие без повтора превью, возьми `olderAfterId`, передай его как `afterId`, а `limit` задай `min(olderCount,50)`. Для следующих страниц вычитай число полученных и используй `nextAfterId`. Буфер хранит 128 сообщений до отключения; `gap` сообщает потерю истории. Для новых сообщений используй `nextAfterId`; явный `limit` без курсора читает с начала буфера. `maxTextChars` (4096–204800) ограничивает текст страницы, но сам по себе не гарантирует экономию.
-- `storage`: `{"action":"find","items":["minecraft:raw_iron","minecraft:coal"],"compact":true}` группирует совпадения по контейнерам. Учитывай измерение, `fresh`, `more` и `missingFromIndex`; не считай индекс доказательством фактического наличия.
-- `gui`: `{"action":"enumerateWidgets","widgetKind":"slot","target":"0"}` читает нужный слот; также доступны `button` и `field`. `target` передавай строкой. Полное описание экрана нужно при неизвестной структуре, а не для каждого чтения слота.
-- `script/status` и `script/watch`: `compactTelemetry:true` убирает повтор логов; передавай полученный `warningCursor` как `warningAfter`, чтобы предупреждение возвращалось только при изменении. Не теряй новые предупреждения при восстановлении.
-- `player/fish`: после `start` сохрани `runId`, затем `{"action":"watch","runId":"<UUID>","waitSeconds":15}`. Ответ содержит `result` и `event`; `wait_timeout` не отменяет рыбалку. Завершение определяй по `result.running` и причине, улов — по `result.caught`. На одном соединении вызовы ждут по очереди.
-
-Оценивай экономию на одинаковой задаче с одинаковой проверкой результата. Считай ошибки и восстановление; сравнивай процедуру с объединённым скриптом, а не только с отдельными вызовами. Число обращений к агенту, корректность, своевременность остановки и стоимость восстановления важнее длины одного ответа.
-
-## Скрипты выживания
-
-Сначала проверь версии в библиотеке. Для регистрации используй поля `description` и `params` из [survival.json](../scripts/survival.json). Все аргументы должны быть объявлены. Значение `null` делает параметр обязательным. Координаты в примерах условные. Для массивов передавай один JSON-объект или UTF-8 файл через `--file`. Сверяй инвентарь и местность перед действием.
-
-- `field_scan` принимает `{"ids":["oak_log","water"],"radius":24,"limit":3}`, `{"points":[[1,64,2]]}` или `{"origin":[1,64,2],"size":[5,2,4]}`. Срезы идут снизу вверх, строки по Z, столбцы по X.
-- `field_hand` выбирает предмет. Для переноса используй `{"item":"shears","slot":7,"expected":"minecraft:oak_slab"}`. Пустому слоту соответствует пустая строка. `@field_hand` v2 допускает обмен с занятым слотом по точному ID, проверяет обе стопки. Для охоты `@hunt_food` v5+ сам ищет пустой слот или слот с блоком.
-- Для подбора без добычи передай `collectOnly=true item=apple`. Для добычи дерева используй Baritone вдали от построек.
-- `field_water` принимает `{"action":"fill","target":[1,63,2]}` для источника и `{"action":"pour","target":[4,64,2],"dig":true}` для будущей воды. Заранее выбери ведро через `field_hand`. Для лунки нужны факел в хотбаре, земля или дёрн и замкнутые стенки.
-- `shore_sow` принимает `{"crop":"pumpkin_stem","tiles":[[3,64,2]]}`. Передавай координаты почвы. Доступны также `wheat` и `sugar_cane`. Держи семена и мотыгу в хотбаре.
-- `open_station` открывает нужное меню. В открытом сундуке `store_items` кладёт указанные количества. Для обратного переноса передай `{"take":true,"items":[["stone_hoe",1]]}`. При частичном результате сверяй `moved` перед продолжением.
+- `field_scan` accepts `{"ids":["oak_log","water"],"radius":24,"limit":3}`. Use `field_ground` for sites.
+- `field_hand` selects an item. Check expected slot contents before moving it.
+- Use `collectOnly=true item=apple` for loose drops. Gather logs with Baritone.
+- `field_water` takes `{"action":"fill","target":[1,63,2]}` for a source. Stow the bucket before walking.
+- `shore_sow` takes `{"crop":"pumpkin_stem","tiles":[[3,64,2]]}` with soil coordinates.
+- `open_station` opens the target menu. Use `store_items` only after verifying the destination.

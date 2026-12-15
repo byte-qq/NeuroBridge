@@ -1836,6 +1836,10 @@ public final class InventoryApi {
     }
 
     public static JsonObject furnaceLoad(Object[] args) {
+        return furnaceLoad(args, null);
+    }
+
+    public static JsonObject furnaceLoad(Object[] args, java.util.Map<String,Integer> reserve) {
         if (args.length == 0 || !(args[0] instanceof CharSequence input) || input.toString().isBlank()) {
             return furnaceLoadResult(ActionResult.INVALID_ARGUMENT, 0, 0, "Expected an input item id");
         }
@@ -1867,7 +1871,7 @@ public final class InventoryApi {
         int requested = count;
         int requestedFuel = fuelCount;
         String fuelId = fuel;
-        FurnaceLoad load = ScriptEngine.submitToGameThread(() -> planFurnaceLoad(inputId, requested, fuelId, requestedFuel));
+        FurnaceLoad load = ScriptEngine.submitToGameThread(() -> planFurnaceLoad(inputId, requested, fuelId, requestedFuel, reserve));
         if (!load.reason().isEmpty()) return furnaceLoadResult(load.reason(), 0, 0, load.detail());
         int loaded = 0;
         int fueled = 0;
@@ -1887,7 +1891,7 @@ public final class InventoryApi {
         return id != null && BuiltInRegistries.ITEM.getOptional(id).isPresent() ? id.toString() : null;
     }
 
-    private static FurnaceLoad planFurnaceLoad(String input, int count, String fuel, int fuelCount) {
+    private static FurnaceLoad planFurnaceLoad(String input, int count, String fuel, int fuelCount, java.util.Map<String,Integer> keep) {
         if (MC.player == null || MC.level == null || MC.gameMode == null) {
             return FurnaceLoad.rejected(ActionResult.NO_WORLD, "No world loaded");
         }
@@ -1918,6 +1922,20 @@ public final class InventoryApi {
             fuelCount = BatchFuel.required(count + menu.getSlot(AbstractFurnaceMenu.INGREDIENT_SLOT).getItem().getCount(),
                     recipe.getCookingTime(), stored, burn);
             if (fuelCount < 0) return FurnaceLoad.rejected(ActionResult.BLOCKED, "Missing or unsuitable fuel");
+        }
+        if (keep != null) {
+            var slot = menu.getSlot(AbstractFurnaceMenu.FUEL_SLOT).getItem();
+            if (menu.getRecipeBookType() != net.minecraft.world.inventory.RecipeBookType.FURNACE
+                    || !menu.getSlot(0).getItem().isEmpty() || !menu.getSlot(2).getItem().isEmpty()
+                    || (!slot.isEmpty() && !itemId(slot).equals(fuel)))
+                return FurnaceLoad.rejected(ActionResult.BLOCKED, "Supplied furnace changed");
+            for (var entry : keep.entrySet()) {
+                int available = menu.slots.stream().filter(s -> isPlayerStorage(s) && itemId(s.getItem()).equals(entry.getKey()))
+                        .mapToInt(s -> s.getItem().getCount()).sum();
+                int cost = entry.getKey().equals(input) ? count : fuelCount;
+                if (available - cost < entry.getValue())
+                    return FurnaceLoad.rejected(ActionResult.BLOCKED, "Protected reserve changed");
+            }
         }
         if (fuel != null && fuelCount > 0 && !planFurnaceSlot(menu, AbstractFurnaceMenu.FUEL_SLOT, fuelCount, fuel, reserved, moves,
                 stack -> net.minecraftforge.common.ForgeHooks.getBurnTime(stack, recipeType) > 0)) {

@@ -643,6 +643,14 @@ public final class WorldApi {
         throw new ApiFailure("invalid_argument", name + " must be an integer in range");
     }
 
+    /** Called on the client thread alongside the adjacent collision report. */
+    public static JsonObject navigationSight(Player player) {
+        var level = player.level();
+        var eye = player.getEyePosition();
+        return RaycastScan.sight(ray -> RaycastWorld.cast(level, player, eye, RaycastScan.SIGHT_RANGE,
+                ray, pos -> level.hasChunkAt(pos) ? level.getBlockState(pos) : null));
+    }
+
     public static com.google.gson.JsonElement raycast360(Object[] args) {
         double range = RaycastScan.DEFAULT_RANGE;
         boolean rangeSpecified = false;

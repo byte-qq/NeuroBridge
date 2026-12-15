@@ -130,6 +130,16 @@ test("fit accepts wall torch and both door halves, rejects wrong stairs, slabs a
   f.mc.world.getBlockInfo=()=>({id:"minecraft:oak_door",properties:{half:"lower"}});
   assert.equal(f.run("fit",{cells:[cells[1]]}).ok,false);
 });
+test("fit samples sapling soil, target and actual obstruction without breaking anything",()=>{
+  const f=fixture(), sapling="minecraft:birch_sapling";
+  f.mc.world.getBlockInfo=(x,y)=>y===67?{id:"minecraft:dirt"}:{id:air,air:true};
+  f.mc.inv.selectHotbar=()=>true;
+  f.mc.player.placeBlockAt=()=>({ok:false,reason:"blocked",detail:"no_visible_support"});
+  f.mc.player.canInteract=(x,y,z)=>{assert.equal(y,67);return {ok:false,reason:"blocked",blockedBy:{x:-71}};};
+  const r=f.run("fit",{cells:[[-70,68,297,sapling]],place:true});
+  assert.deepEqual(r.sample,[{index:0,at:[-70,68,297],actual:air,reason:"blocked",
+    soil:"minecraft:dirt",soilAccess:"blocked",blockedBy:{x:-71},detail:"no_visible_support"}]);
+});
 test("zero random drops remain separate from successful grass breaks",()=>{
   const f=fixture();
   Object.assign(f.mc.inv,{countItem:()=>0,getItemInHand:()=>null});
@@ -193,6 +203,51 @@ test("a rejected swap gets one retry while idle",()=>{
   f.mc.inv.refillSlot=(...args)=>++clicks===1?{ok:false}:refill(...args);
   f.tick=()=>{f.matched=f.size;};
   assert.ok(f.build().ok); assert.equal(clicks,2);
+});
+test("completed roof descends before guarded cleanup, verifies ownership report and supports opt-out",()=>{
+  for (const mode of ["success","blocked","manual","stale"]) {
+    const f=fixture(),progress=f.mc.build.progress;
+    let calls=0,remaining=1;
+    f.mc.build.progress=()=>({...progress(),complete:false,scaffolds:remaining});
+    f.mc.build.verify=()=>({...progress(),examples:[],exit:[1,64,0],groundY:64,scaffolds:remaining,
+      complete:remaining===0 && mode!=="stale"});
+    f.tick=()=>{if(f.settings.allowPlace){f.pos.y=70;f.matched=f.size;}};
+    f.arrive=()=>{f.pos={x:1,y:64,z:0};};
+    f.mc.build.cleanup=plan=>{
+      assert.equal(plan,1); assert.ok(!f.own && !f.settings.allowPlace); assert.equal(f.pos.y,64);
+      calls++; if(mode!=="blocked") remaining=0;
+      return {ok:true,remaining,removed:1-remaining};
+    };
+    const r=f.build(mode==="manual"?{cleanup:false}:{});
+    assert.equal(r.reason,mode==="success"?"verified":mode==="stale"?"incomplete":"cleanup_required");
+    assert.equal(calls,mode==="manual"?0:1);
+    assert.equal(f.moves.length,calls);
+    assert.equal(r.scaffolds,remaining);
+  }
+});
+test("scaffold retry needs protected movement, a live plan and a confirmed approach",()=>{
+  for (const mode of ["success","busy","once","blocked","changed"]) {
+    const f=fixture(),progress=f.mc.build.progress;
+    let calls=0,moves=0;
+    f.matched=f.size;
+    f.mc.build.progress=()=>({...progress(),complete:false,scaffolds:1});
+    f.mc.build.verify=()=>({...progress(),examples:[],scaffolds:calls<2?1:0,complete:calls===2,
+      ready:!(moves && mode==="changed")});
+    f.mc.build.cleanup=()=>{
+      calls++;
+      if(mode==="busy") f.own=true;
+      return {ok:true,remaining:2-calls,examples:[{pos:[1,65,2],reason:"blocked"}]};
+    };
+    f.br.approachBlock=(x,y,z,seconds,force)=>{
+      assert.deepEqual([x,y,z,seconds,force],[1,65,2,8,true]);
+      moves++;
+      return mode!=="blocked";
+    };
+    const r=f.build({attempts:mode==="once"?1:2});
+    assert.equal(r.ok,mode==="success");
+    assert.equal(calls,mode==="success"?2:1);
+    assert.equal(moves,mode==="once"||mode==="busy"?0:1);
+  }
 });
 test("completed roof uses protected exit and reports a failed descent separately",()=>{
   for(const stuck of [false,true]) {
