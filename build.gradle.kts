@@ -18,13 +18,25 @@ repositories {
     mavenCentral()
 }
 
+// NeoForm remaps the development classes, so upstream signature digests do not match them.
+// Give the plain JVM unit tests their own archive; do not modify game or release artifacts.
+val mappedForge = sourceSets.main.get().compileClasspath.filter { it.name.startsWith("forge-") }
+val forgeUnitTestJar by tasks.registering(Zip::class) {
+    dependsOn("createMinecraftArtifacts")
+    inputs.files(mappedForge)
+    destinationDirectory.set(layout.buildDirectory.dir("test-libs"))
+    archiveFileName.set("forge-unit-test-fixture.jar")
+    from({ mappedForge.files.map { zipTree(it) } }) {
+        exclude("META-INF/*.SF", "META-INF/*.RSA", "META-INF/*.DSA", "META-INF/*.EC", "META-INF/SIG-*")
+    }
+}
+
 dependencies {
     annotationProcessor("org.spongepowered:mixin:0.8.5:processor")
 
     testImplementation("org.junit.jupiter:junit-jupiter:5.10.3")
     testImplementation("com.google.code.gson:gson:2.10.1")
-    // BotInput extends the game's Input. Reuse the mapped Forge jar without launching a client.
-    testImplementation(files(sourceSets.main.get().compileClasspath.filter { it.name.startsWith("forge-") }))
+    testImplementation(files(forgeUnitTestJar))
     testRuntimeOnly("org.apache.commons:commons-lang3:3.12.0")
     testRuntimeOnly("org.apache.logging.log4j:log4j-api:2.19.0")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
