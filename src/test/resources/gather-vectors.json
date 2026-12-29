@@ -1,0 +1,137 @@
+{
+  "valid": [
+    {
+      "block": "example:custom_rock",
+      "count": 1,
+      "maxRadius": 32,
+      "minY": 40
+    },
+    {
+      "block": "crafting_table",
+      "count": 2304,
+      "seconds": 280
+    },
+    {
+      "item": "raw_copper",
+      "block": "copper_ore",
+      "until": 12
+    },
+    {
+      "item": "raw_iron",
+      "gain": 2
+    },
+    {
+      "item": "mod:x",
+      "block": "mod:foo/bar",
+      "gain": 2304
+    }
+  ],
+  "invalid": [
+    {},
+    {
+      "block": "stone"
+    },
+    {
+      "count": 1
+    },
+    {
+      "block": "",
+      "count": 1
+    },
+    {
+      "item": "",
+      "gain": 1
+    },
+    {
+      "block": "air",
+      "count": 1
+    },
+    {
+      "block": "minecraft:air",
+      "count": 1
+    },
+    {
+      "block": "Mod:X",
+      "count": 1
+    },
+    {
+      "item": "raw_iron",
+      "gain": 2,
+      "count": 1,
+      "block": "iron_ore"
+    },
+    {
+      "item": "iron",
+      "block": "iron_ore",
+      "count": 1
+    },
+    {
+      "item": "iron",
+      "gain": 2,
+      "until": 3
+    },
+    {
+      "item": "iron",
+      "block": "",
+      "gain": 2
+    },
+    {
+      "block": "rock",
+      "count": 0
+    },
+    {
+      "block": "rock",
+      "count": -1
+    },
+    {
+      "block": "rock",
+      "count": 2305
+    },
+    {
+      "block": "rock",
+      "count": 1.25
+    },
+    {
+      "block": "rock",
+      "count": null
+    },
+    {
+      "block": "rock",
+      "count": "1"
+    },
+    {
+      "block": "rock",
+      "count": true
+    },
+    {
+      "block": "rock",
+      "count": 1,
+      "gain": 1
+    },
+    {
+      "block": "rock",
+      "count": 1,
+      "until": 1
+    },
+    {
+      "block": "rock",
+      "count": 1,
+      "minY": 320
+    },
+    {
+      "block": "rock",
+      "count": 1,
+      "maxRadius": 33
+    },
+    {
+      "block": "rock",
+      "count": 1,
+      "seconds": 0
+    },
+    {
+      "block": "rock",
+      "count": 1,
+      "executor": "exact"
+    }
+  ]
+}

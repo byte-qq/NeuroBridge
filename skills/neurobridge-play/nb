@@ -1,0 +1,43 @@
+"use strict";
+// Keep the profile local to this Node process, including when the shell targets another client.
+const fs = require("node:fs");
+const path = require("node:path");
+
+const packagedEndpoint = path.join(__dirname, "scripts/endpoint.cjs");
+const { resolveBenchProfile } = require(fs.existsSync(packagedEndpoint)
+  ? packagedEndpoint
+  : "../../scripts/agent/endpoint.cjs");
+
+const rawArgs = process.argv.slice(2);
+const forwarded = [];
+let profileName;
+for (let i = 0; i < rawArgs.length; i++) {
+  const arg = rawArgs[i];
+  if (arg === "--profile") {
+    if (i + 1 >= rawArgs.length || !rawArgs[i + 1] || rawArgs[i + 1].startsWith("--")) {
+      throw new Error("--profile requires a profile name");
+    }
+    profileName = rawArgs[++i];
+  } else if (arg.startsWith("--profile=")) {
+    profileName = arg.slice("--profile=".length);
+  } else {
+    forwarded.push(arg);
+  }
+}
+process.argv = [process.argv[0], process.argv[1], ...forwarded];
+
+const profile = resolveBenchProfile({
+  skillRoot: __dirname,
+  profileName,
+});
+
+Object.assign(process.env, {
+  NEUROBRIDGE_HOST: profile.host,
+  NEUROBRIDGE_PORT: String(profile.port),
+  NEUROBRIDGE_STATE: profile.stateDir,
+  NEUROBRIDGE_DELTA: profile.delta,
+});
+
+// Source checkout and Gradle playSkill package have different CLI locations.
+const packaged = path.join(__dirname, "scripts/mcp.cjs");
+require(fs.existsSync(packaged) ? packaged : "../../scripts/agent/mcp.cjs");

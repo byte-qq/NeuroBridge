@@ -1,0 +1,46 @@
+modLoader = "javafml"
+loaderVersion = "${loader_version}"
+license = "MIT"
+
+[[mods]]
+modId = "${mod_id}"
+version = "${mod_version}"
+displayName = "${mod_name}"
+authors = "byte-qq & Gemini"
+description = '''Full-featured client scripting, GUI/inventory control, Baritone bridge, and MCP automation server for Forge 1.20.1.'''
+
+# Verified baseline: Forge 47.4.12 on Minecraft 1.20.1.
+# Other versions within these ranges are unverified compatibility; ranges are centralized in gradle.properties.
+[[dependencies.${mod_id}]]
+modId = "forge"
+mandatory = true
+versionRange = "${forge_version_range}"
+ordering = "NONE"
+side = "CLIENT"
+
+[[dependencies.${mod_id}]]
+modId = "minecraft"
+mandatory = true
+versionRange = "${minecraft_version_range}"
+ordering = "NONE"
+side = "CLIENT"
+
+# Baritone is required to navigate: mine, build, farm, explore and follow are its processes, and the
+# combat guard hands routeing back to it between fights. It still cannot be a mandatory dependency,
+# because some distributions ship it as a plain library jar without mods.toml - Forge then does not
+# know it as a mod at all, and a mandatory entry would stop the game from loading. Ordering is
+# declared so a normal mod install loads first; absence is reported at startup and in health.
+# Verified baseline: Baritone 1.10.x. Earlier 1.9.x or newer versions in [1.9,) are unverified compatibility.
+[[dependencies.${mod_id}]]
+modId = "baritone"
+mandatory = false
+versionRange = "${baritone_version_range}"
+ordering = "AFTER"
+side = "CLIENT"
+
+[[dependencies.${mod_id}]]
+modId = "baritones"
+mandatory = false
+versionRange = "${baritone_version_range}"
+ordering = "AFTER"
+side = "CLIENT"
